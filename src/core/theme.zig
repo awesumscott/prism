@@ -193,6 +193,12 @@ pub const Bevel = struct { light: Color, dark: Color };
 /// The inset of a native tab control's display rect. See `PixelMetrics.tab_display_inset`.
 pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u16 };
 
+/// The smallest size a native month calendar draws one month in, in device px. See `PixelMetrics.calendar_min`.
+pub const CalendarMin = struct { w: u16, h: u16 };
+
+/// The size a native date or time picker draws its one line in, in device px. See `PixelMetrics.date_picker_min`.
+pub const DateTimeMin = struct { w: u16, h: u16 };
+
 /// How a bevel edge is inked: a single colour, or a highlight/shadow gradient. A MODE, not a length, so
 /// `PixelMetrics.scaledFor` carries it through unscaled.
 pub const BevelDepth = enum(u8) { solid, gradient };
@@ -261,6 +267,18 @@ pub const PixelMetrics = struct {
     /// plus the frame's top edge. Null (the default, and every drawn projection) = `TabControl` estimates it from
     /// `line_height + control_pad` and a 3 px frame.
     tab_display_inset: ?TabDisplayInset = null,
+    /// A native month calendar's own minimum size (win32: `MCM_GETMINREQRECT` on a probe calendar with the window's font), in DEVICE px, so
+    /// `scaledFor` leaves it alone: the host sets it after scaling. Null (the default, and every drawn projection) = `Calendar` measures its
+    /// own text grid.
+    calendar_min: ?CalendarMin = null,
+    /// A native date picker's and time picker's own size (win32: `DTM_GETIDEALSIZE` on a probe picker with the window's font), in DEVICE px, set by
+    /// the host after scaling like `calendar_min`. Null (the default, and every drawn projection) = the control measures its own text grid.
+    date_picker_min: ?DateTimeMin = null,
+    time_picker_min: ?DateTimeMin = null,
+    /// A native separator's thickness across its axis (win32: `SM_CYEDGE` for a horizontal rule, `SM_CXEDGE` for a vertical one, at the window's DPI), in
+    /// DEVICE px, set by the host after scaling like `calendar_min`. Null (the default, and every drawn projection) = `Separator` measures its own rule.
+    separator_thick_h: ?u16 = null,
+    separator_thick_v: ?u16 = null,
 
     // ── hover face ─────────────────────────────────────────────────────────────────────────────
     /// How far a hovered Button / Checkbox / RadioButton's face (the lit gradient stop; the indicator box
@@ -274,7 +292,7 @@ pub const PixelMetrics = struct {
     pub const reference_dpi: u16 = 96;
 
     /// `u16` fields that are NOT reference-dpi lengths and so stay as written. Empty today: every `u16`
-    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`) are
+    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`, `date_picker_min`, `time_picker_min`, `separator_thick_h`, `separator_thick_v`) are
     /// other types, which `scaledFor` skips by type. A future `u16` that is not a length is listed here.
     const unscaled = [_][]const u8{};
 
@@ -335,6 +353,8 @@ pub const Theme = struct {
     /// themes leave this null; a "native" theme sets it to a `PixelMetrics` value. The dual-mode
     /// invariant: the CELL token fields above are UNCHANGED by the presence or absence of `pixel`.
     pixel: ?PixelMetrics = null,
+    /// What a native target's own controls are told beside the colours (`NativeHints`). Cell and prism-drawn renders ignore it.
+    native_hints: NativeHints = .{},
 
     /// Which cues a content ink answers to; see `ink`.
     pub const InkCue = struct { lit: bool = false, hovered: bool = false };
@@ -347,10 +367,26 @@ pub const Theme = struct {
         return self.fg;
     }
 
-    /// The ink a control's content (label / value text) is drawn in: the accent when focus-lit, else the
-    /// per-instance `override` (null = unset), else the theme foreground. The one focus-lit/content-ink rule.
-    pub fn contentInk(self: *const Theme, override: ?Color, lit: bool) Color {
-        return if (lit) self.accent else override orelse self.fg;
+    /// True when a role is a host colour (a `sys_*` member): the theme is the system theme, or a copy of it adjusted. `.default`
+    /// alone does not make it so: under any other theme it keeps its palette meaning.
+    pub fn isSystem(self: *const Theme) bool {
+        inline for (@typeInfo(ColorToken).@"enum".field_names) |tok_name| {
+            if (@backingInt(@field(self, tok_name)) > @backingInt(Color.white)) return true;
+        }
+        return false;
+    }
+
+    /// Light or dark: `native_hints.scheme` when the author fixed it, else dark when `bg` is darker than `fg` (luminance of the
+    /// default palette, `.default` as background black and as foreground light grey). A system theme (`isSystem`) names no
+    /// palette colour to measure: it is `.light` here, and the host's own report (`SystemColors.scheme`) says which it is.
+    pub fn scheme(self: *const Theme) Scheme {
+        switch (self.native_hints.scheme) {
+            .light => return .light,
+            .dark => return .dark,
+            .auto => {},
+        }
+        if (self.isSystem()) return .light;
+        return if (ansiLuma(self.bg, true) < ansiLuma(self.fg, false)) .dark else .light;
     }
 
     /// Resolve a semantic color token to a concrete `Color`. Controls call this during render so the
@@ -413,6 +449,89 @@ pub const default = Theme{
     .bevel_light = .white,
     .bevel_dark = .black,
     .density = .{ .pad = 0, .gap = 0 },
+};
+
+/// Light or dark: the one scheme fact a host reports beside its colours.
+pub const Scheme = enum { light, dark };
+
+/// What a native target's own controls are asked beside a theme's colours: the one thing a toolkit asks that a universal theme does
+/// not state outright (a theme's colours are applied where the target allows; nothing else here has a native lever to map to).
+pub const NativeHints = struct {
+    /// Which of a platform's own light and dark looks its native controls take. `.auto`: dark when `bg` is darker than `fg`
+    /// (`Theme.scheme`).
+    scheme: enum { auto, light, dark } = .auto,
+};
+
+/// A palette colour's luminance in 0..255000 (Rec. 601 weights) through the eight-colour default palette the cell look rasterizes with
+/// (`framebuffer.default_palette`, pinned by a test in `win32_theme.zig`). `.default` is the background black or the foreground grey.
+fn ansiLuma(c: Color, is_bg: bool) u32 {
+    const rgb: u32 = switch (c) {
+        .default => if (is_bg) 0x000000 else 0xAAAAAA,
+        .black => 0x000000,
+        .red => 0xAA0000,
+        .green => 0x00AA00,
+        .yellow => 0xAA5500,
+        .blue => 0x0000AA,
+        .magenta => 0xAA00AA,
+        .cyan => 0x00AAAA,
+        .white => 0xAAAAAA,
+        // A host colour is not in the palette; the system theme never gets here (`scheme` answers it first).
+        else => if (is_bg) 0x000000 else 0xAAAAAA,
+    };
+    return 299 * ((rgb >> 16) & 0xFF) + 587 * ((rgb >> 8) & 0xFF) + 114 * (rgb & 0xFF);
+}
+
+/// What a host reports as its own colours, `0x00RRGGBB`: the values the `sys_*` cell colours (and `.default`, under
+/// `system`) resolve to. The host owns one and rewrites it in place; the surface holds a pointer and is told with
+/// `PixelSession.systemColorsChanged()`. `classic_system_colors` is the built-in set used when no host reports one.
+pub const SystemColors = struct {
+    bg: u32,
+    fg: u32,
+    accent: u32,
+    danger: u32,
+    hover: u32,
+    border: u32,
+    bevel_light: u32,
+    bevel_dark: u32,
+    scheme: Scheme = .light,
+    high_contrast: bool = false,
+};
+
+/// The built-in set a surface uses until a host supplies its own: the classic light Windows palette
+/// (BTNFACE, BTNTEXT, HIGHLIGHT, a fixed red, HOTLIGHT, WINDOWFRAME, 3DHIGHLIGHT, 3DSHADOW).
+pub const classic_system_colors = SystemColors{
+    .bg = 0xF0F0F0,
+    .fg = 0x000000,
+    .accent = 0x0078D7,
+    .danger = 0xC00000,
+    .hover = 0x0066CC,
+    .border = 0x646464,
+    .bevel_light = 0xFFFFFF,
+    .bevel_dark = 0xA0A0A0,
+};
+
+/// `system` — the theme a program gets when its author writes none: the host's own colours (the OS's, a terminal's,
+/// the page's), as a VB form takes the desktop's. Every role is a "host colour" cell colour, so it holds no palette
+/// value; the surface that rasterizes the cell supplies it (`SystemColors`; a terminal's SGR default / ANSI roles).
+/// Cell-only, density 0. `theme.default` (black/green) stays available by name and is not this.
+pub const system = Theme{
+    .bg = .sys_bg,
+    .fg = .sys_fg,
+    .accent = .sys_accent,
+    .danger = .sys_danger,
+    .hover = .sys_hover,
+    .border = .sys_border,
+    .bevel_light = .sys_bevel_light,
+    .bevel_dark = .sys_bevel_dark,
+};
+
+/// `system_native` — `system` for the pixel hosts: the same colours with the Win9x box metrics and the classic
+/// density (what `native` is to `classic`), so a program with no theme keeps the native look and takes the host's
+/// colours.
+pub const system_native = blk: {
+    var t = nativeFrom(system);
+    t.density = classic.density;
+    break :blk t;
 };
 
 /// `light` — a conventional light scheme: white field, black ink, blue accent. The proof the contract
@@ -511,14 +630,6 @@ test "Theme.ink: lit beats hovered beats fg (the override)" {
     try testing.expectEqual(t.accent, t.ink(.{ .lit = true, .hovered = true }));
     try testing.expectEqual(t.hover, t.ink(.{ .hovered = true }));
     try testing.expectEqual(Color.red, t.ink(.{}));
-}
-
-test "Theme.contentInk: focus-lit wins (accent), then the override, then the theme foreground" {
-    const t = default;
-    try testing.expectEqual(t.accent, t.contentInk(null, true));
-    try testing.expectEqual(t.accent, t.contentInk(.red, true));
-    try testing.expectEqual(Color.red, t.contentInk(.red, false));
-    try testing.expectEqual(t.fg, t.contentInk(null, false));
 }
 
 test "Theme: a custom theme resolves its own tokens (the seam is data, not policy)" {
@@ -831,4 +942,29 @@ test "fillBackground: paints a region in the theme's bg token (the bg consumer)"
     try testing.expectEqual(Color.blue, s.at(2, 1).bg);
     try testing.expectEqual(Color.default, s.at(0, 0).bg); // outside ⇒ untouched (blank default)
     try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), " ")); // a blank cell on the bg
+}
+
+test "Theme.scheme: auto follows bg against fg for each preset, and both overrides win" {
+    try testing.expectEqual(Scheme.dark, default.scheme()); // green on black
+    try testing.expectEqual(Scheme.dark, high_contrast.scheme()); // white on black
+    try testing.expectEqual(Scheme.light, light.scheme());
+    try testing.expectEqual(Scheme.light, classic.scheme());
+    try testing.expectEqual(Scheme.light, native.scheme());
+    // The system theme names no palette colour: the host's own report says dark or light, so the theme says light.
+    try testing.expectEqual(Scheme.light, system.scheme());
+    try testing.expectEqual(Scheme.light, system_native.scheme());
+    var forced_light = default;
+    forced_light.native_hints.scheme = .light;
+    try testing.expectEqual(Scheme.light, forced_light.scheme());
+    var forced_dark = light;
+    forced_dark.native_hints.scheme = .dark;
+    try testing.expectEqual(Scheme.dark, forced_dark.scheme());
+    var sys_dark = system;
+    sys_dark.native_hints.scheme = .dark;
+    try testing.expectEqual(Scheme.dark, sys_dark.scheme());
+    // Equal luminance is light; a copy of a preset with `.default` roles keeps its palette meaning (not a system theme).
+    var flat = light;
+    flat.fg = light.bg;
+    try testing.expectEqual(Scheme.light, flat.scheme());
+    try testing.expect(!default.isSystem() and system.isSystem() and system_native.isSystem());
 }

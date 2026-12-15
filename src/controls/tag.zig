@@ -41,15 +41,13 @@ pub const Tag = struct {
     control: Control,
     /// The label text of the tag chip.
     label: []const u8,
-    /// Per-instance color. null ⇒ theme tokens (border/fg/danger).
-    fg: ?Color = null,
     /// Chosen at init: a plain label, or closable with the close `Action` (its `cap` gates it, its `handler` closes).
     kind: Kind = .label,
     /// The cap set the keyboard path invokes the close action with. PUBLIC by default.
     invoke_caps: CapSet = .{},
     pub const Kind = union(enum) { label, closable: Action };
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -77,6 +75,11 @@ pub const Tag = struct {
 
     fn isClosable(self: *const Tag) bool {
         return self.kind == .closable;
+    }
+
+    /// `c` as the `Tag` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Tag {
+        return core.downcast(Tag, c);
     }
 
     /// Create a non-closable label tag.
@@ -128,9 +131,9 @@ pub const Tag = struct {
 
         // Color resolution: the explicit fg override, else chrome = border, label = fg, close = danger. Focus is not an
         // ink here (an ink an unstyled tag may already wear shows no change): `render.focusCue` reverses the whole tag.
-        const chrome: Color = self.fg orelse s.theme.color(.border);
-        const label_col: Color = self.fg orelse s.theme.color(.fg);
-        const close_col: Color = self.fg orelse s.theme.color(.danger);
+        const chrome: Color = c.style.fg orelse s.theme.color(.border);
+        const label_col: Color = s.theme.ink(.{});
+        const close_col: Color = c.style.fg orelse s.theme.color(.danger);
 
         var x = render.drawText(s, r.x, r.y, end, "[ ", chrome);
         x = render.drawText(s, x, r.y, end, self.label, label_col);
@@ -161,13 +164,15 @@ pub const Tag = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const bevel = painter.bevelPairPx(theme, .raised);
+        const bevel = painter.bevelPairPx(theme, c.style.elevationOr(.raised));
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
-        // The chip face: the per-instance fg override, else accent. Focus is the bg-inked ring drawn last, not a face colour.
-        const face_color: Color = self.fg orelse theme.color(.accent);
+        // The chip face: `style.bg`, else `style.fg`, else accent. Focus is the bg-inked ring drawn last, not a face
+        // colour. The label inks the theme bg (light on the accent chip) unless `style.bg` set the face itself, where
+        // the bg would vanish into it and the label inks `fg` instead.
+        const face_color: Color = c.style.bg orelse c.style.fg orelse theme.color(.accent);
         const face_rgba = painter.resolveColor(face_color, true);
-        const label_rgba = painter.ink(theme, .bg);
+        const label_rgba = if (c.style.bg != null) painter.contentInk(theme, .{}) else painter.ink(theme, .bg);
 
         // 1) The RAISED accent-filled chip face.
         painter.fillRect(r, face_rgba);

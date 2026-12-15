@@ -29,6 +29,7 @@
 const std = @import("std");
 const unicode = @import("../text/unicode.zig");
 const PixelMetrics = @import("theme.zig").PixelMetrics;
+const mnemonic = @import("mnemonic.zig");
 
 pub const LayoutContext = struct {
     /// The internal text-width implementation. Takes an opaque per-projection context (e.g. a
@@ -77,6 +78,12 @@ pub const LayoutContext = struct {
     /// ctx-pointer plumbing.
     pub inline fn textWidth(self: LayoutContext, str: []const u8) u16 {
         return self.textWidthFn(self.text_ctx, str);
+    }
+
+    /// Width of the label as drawn: `textWidth` of `mnemonic.display(raw, marked).text`, so a marked label
+    /// measures without its `&`.
+    pub fn labelWidth(self: LayoutContext, raw: []const u8, marked: bool) u16 {
+        return mnemonic.labelWidth(self, raw, marked); // spans: any length, no buffer
     }
 
     /// Row height for a bevel-framed control (button, badge, tag, text field, progress bar …).
@@ -260,4 +267,9 @@ test "sashGripPx: a bevel stroke each side, never under 4 px, saturating" {
     try std.testing.expectEqual(@as(u16, 4), sashGripPx(2));
     try std.testing.expectEqual(@as(u16, 6), sashGripPx(3));
     try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), sashGripPx(std.math.maxInt(u16)));
+}
+
+test "labelWidth: a marked label measures without its marker" {
+    try std.testing.expectEqual(cell.textWidth("Save"), cell.labelWidth("&Save", true));
+    try std.testing.expectEqual(cell.textWidth("&Save"), cell.labelWidth("&Save", false));
 }

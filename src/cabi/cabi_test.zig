@@ -893,11 +893,11 @@ test "cabi: wire colour byte 0 (default) is the unset override (null); a RichTex
     defer tree.deinit();
     const t = ts.treePtr(&tree);
     const tb = generated.prism_textblock_new(t, "x", 1).?;
-    const body = cabi.nodeOf(tb).?.bodyOf(.textblock).?;
+    const ctl = cabi.nodeOf(tb).?.control();
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @backingInt(prism.Color.red)));
-    try testing.expectEqual(@as(?prism.Color, .red), body.fg);
+    try testing.expectEqual(@as(?prism.Color, .red), ctl.style.fg);
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, 0));
-    try testing.expectEqual(@as(?prism.Color, null), body.fg);
+    try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
     const runs = [_]generated.PrismRichTextRun{.{ .text_ptr = "a", .text_len = 1, .fg = 0, .bg = @backingInt(prism.Color.blue) }};
     const rt = generated.prism_richtext_new(t, &runs, runs.len).?;
     const rbody = cabi.nodeOf(rt).?.bodyOf(.richtext).?;
@@ -916,6 +916,49 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     const border = generated.prism_border_new(t, child).?;
     try testing.expectEqual(PRISM_OK, generated.prism_border_set_fg(border, @backingInt(prism.Color.blue)));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
+}
+
+test "cabi: the colour enum accepts the eight sys_* host roles (9..16) and rejects 17 (5.3 batch, Y1)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var v: u8 = @backingInt(prism.Color.sys_accent);
+    while (v <= @backingInt(prism.Color.sys_fg)) : (v += 1)
+        try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, v));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_set_fg(tb, v));
+}
+
+test "cabi: prism_textblock_set_fg / prism_textinput_set_fg write the control's style.fg; 0 unsets" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const ti = generated.prism_textinput_new(t).?;
+    inline for (.{ tb, ti }, .{ &generated.prism_textblock_set_fg, &generated.prism_textinput_set_fg }) |h, set| {
+        const ctl = cabi.nodeOf(h).?.control();
+        try testing.expectEqual(PRISM_OK, set(h, @backingInt(prism.Color.blue)));
+        try testing.expectEqual(@as(?prism.Color, .blue), ctl.style.fg);
+        try testing.expectEqual(PRISM_OK, set(h, 0));
+        try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
+    }
+}
+
+test "cabi: prism_border_set_fg / prism_radiobutton_set_fg write the control's style.fg; 0 unsets" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const child = generated.prism_textblock_new(t, "y", 1).?;
+    const border = generated.prism_border_new(t, child).?;
+    const group = cabi.prism_signal_u32_new(t, 0).?;
+    const radio = generated.prism_radiobutton_new(t, "A", 1, 0, group).?;
+    inline for (.{ border, radio }, .{ &generated.prism_border_set_fg, &generated.prism_radiobutton_set_fg }) |h, set| {
+        const ctl = cabi.nodeOf(h).?.control();
+        try testing.expectEqual(PRISM_OK, set(h, @backingInt(prism.Color.blue)));
+        try testing.expectEqual(@as(?prism.Color, .blue), ctl.style.fg);
+        try testing.expectEqual(PRISM_OK, set(h, 0));
+        try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
+    }
 }
 
 test "cabi: prism_signal_str_get reads back the current value" {
@@ -4074,6 +4117,114 @@ test "pixel seam: a host-owned surface receives the pixels prism drew" {
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 0, 120, PRISM_THEME_NATIVE));
 }
 
+const dark_system = [8]u32{ 0x121212, 0xEEEEEE, 0x3584E4, 0xFF6B6B, 0x9EB1FF, 0x8E8E8E, 0x3A3A3A, 0x000000 };
+
+test "pixel seam: PRISM_THEME_SYSTEM paints the host's colours, repaints on prism_tree_set_system_colors with no layout, and a fixed theme does not react (Y2)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const PRISM_THEME_SYSTEM: u8 = @backingInt(cabi.ThemeTag.system);
+
+    // Before the host reports: the built-in classic light set (BTNFACE grey).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_SYSTEM));
+    var v = try pxView(t);
+    try testing.expectEqual(prism.theme.classic_system_colors.bg, pxAt(v.pixels, v.pitch, 0, v.h - 1));
+
+    // The host reports a dark set: the next frame repaints in it, and no layout ran.
+    const r_before = try ctrlRect(btn);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x121212), pxAt(v.pixels, v.pitch, 0, v.h - 1));
+    const r_after = try ctrlRect(btn);
+    try testing.expectEqual(r_before, r_after);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted); // idle again
+
+    // A set the host reports BEFORE the first layout is taken by the session it creates.
+    var tree2 = ts.tree();
+    defer tree2.deinit();
+    const t2 = ts.treePtr(&tree2);
+    const b2 = generated.prism_button_new(t2, "OK", 2).?;
+    const kids2 = [_]?*PrismControl{b2};
+    const panel2 = generated.prism_stackpanel_new(t2, 0, &kids2, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t2, &dark_system, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t2, panel2, 240, 120, PRISM_THEME_SYSTEM));
+    v = try pxView(t2);
+    try testing.expectEqual(@as(u32, 0x121212), pxAt(v.pixels, v.pitch, 0, v.h - 1));
+
+    // A tree on a fixed theme: byte-identical before and after a report.
+    var tree3 = ts.tree();
+    defer tree3.deinit();
+    const t3 = ts.treePtr(&tree3);
+    const b3 = generated.prism_button_new(t3, "OK", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t3, b3, 120, 60, PRISM_THEME_NATIVE));
+    v = try pxView(t3);
+    const snap = try testing.allocator.dupe(u32, v.pixels[0 .. v.pitch * v.h]);
+    defer testing.allocator.free(snap);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t3, &dark_system, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t3, &painted));
+    v = try pxView(t3);
+    try testing.expectEqualSlices(u32, snap, v.pixels[0 .. v.pitch * v.h]);
+
+    // Arguments: NULL tree / colours, an unknown flag bit (nothing changes).
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_set_system_colors(null, &dark_system, 0));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_set_system_colors(t, null, 0));
+    var other = dark_system;
+    other[0] = 0x445566;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_set_system_colors(t, &other, 4));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+}
+
+test "pixel seam: a fixed theme's sys_* colours are the host's PUSHED colours (F1)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "xxxxxxxx", 8).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, @backingInt(prism.Color.sys_accent)));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, tb, 120, 40, PRISM_THEME_NATIVE));
+    var v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x3584E4), pxAt(v.pixels, v.pitch, 0, 0));
+    // A later push repaints the accent with no layout.
+    var other = dark_system;
+    other[2] = 0x11AA33;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &other, 0));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x11AA33), pxAt(v.pixels, v.pitch, 0, 0));
+}
+
+test "pixel seam: Themed(SYSTEM) inside a fixed theme paints the host's bg and fg (F2)" {
+    const PRISM_THEME_SYSTEM: u8 = @backingInt(cabi.ThemeTag.system);
+    for ([_]u8{ PRISM_THEME_DEFAULT, PRISM_THEME_NATIVE }) |tag| {
+        var tree = ts.tree();
+        defer tree.deinit();
+        const t = ts.treePtr(&tree);
+        const tb = generated.prism_textblock_new(t, "xxxxxxxx", 8).?;
+        const th = generated.prism_themed_new(t, tb, PRISM_THEME_SYSTEM).?;
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, th, 120, 40, tag));
+        const v = try pxView(t);
+        const n = v.pitch * v.h;
+        var host_bg: u32 = 0;
+        var host_fg: u32 = 0;
+        for (v.pixels[0..n]) |p| {
+            if (p == 0x121212) host_bg += 1;
+            if (p == 0xEEEEEE) host_fg += 1;
+        }
+        try testing.expect(host_bg > 0); // the scope's field is the host's bg, not DEFAULT's black / NATIVE's grey
+        try testing.expect(host_fg > 0); // and the ink the host's fg
+    }
+}
+
 test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -5651,6 +5802,51 @@ const OpenFromCtx = struct {
     }
 };
 
+/// A row-context callback that itself makes a POINTER context request on the same view (a nested request), then opens
+/// `NestedCtx.menu` the way a C host does.
+const NestedCtx = struct {
+    var menu: ?*PrismControl = null;
+    var tree: ?*PrismTree = null;
+    var view: ?*PrismControl = null;
+    var depth: u32 = 0;
+    var after_nested: ?prism.ContextRequest.Source = null;
+    fn cb(_: ?*PrismControl, _: u32, x: u16, y: u16, _: ?*anyopaque) callconv(.c) void {
+        depth += 1;
+        defer depth -= 1;
+        if (depth != 1) return; // the nested request: nothing
+        var flags: u32 = 0;
+        _ = ctxPointer(tree, PK_CONTEXT, @backingInt(prism.MouseButton.primary), 0, 10, tvRowY(view, 1), &flags);
+        after_nested = cabi.treeOf(tree).?.pending_context_source;
+        _ = generated.prism_contextmenu_open(menu, x, y);
+    }
+};
+
+test "F4: a nested row-context request restores the outer request's source, not null" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Paste", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    NestedCtx.menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    NestedCtx.tree = t;
+    NestedCtx.view = h;
+    NestedCtx.depth = 0;
+    NestedCtx.after_nested = null;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, NestedCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    var focus = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    // Back in the outer (keyboard) callback after the nested pointer request: still a keyboard request, so its open highlights row 0.
+    try testing.expectEqual(@as(?prism.ContextRequest.Source, .keyboard), NestedCtx.after_nested);
+    try testing.expectEqual(@as(?usize, 0), cabi.nodeOf(NestedCtx.menu).?.bodyOf(.contextmenu).?.highlight);
+    try testing.expect(cabi.treeOf(t).?.pending_context_source == null); // and cleared once the outermost returns
+}
+
 test "prism_contextmenu_open from a row-context callback carries the request's source: the Menu key opens on the first item, a pointer request on none (fix-menus 3)" {
     var tree = ts.tree();
     defer tree.deinit();
@@ -5687,6 +5883,71 @@ test "prism_contextmenu_open from a row-context callback carries the request's s
     cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.close(); // the model close (no C export)
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(OpenFromCtx.menu, 1, 1));
     try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
+}
+
+fn listRowY(h: ?*PrismControl, row: i32) i32 {
+    const b = cabi.nodeOf(h).?.bodyOf(.list).?;
+    return @as(i32, b.geo.inset) + @as(i32, b.geo.pitch) * row + @divTrunc(@as(i32, b.geo.pitch), 2);
+}
+
+test "List context (01M9VDHAT): the Menu key reports the selected row and opens a menu on its first item, a pointer request the row under it on none; no hook is not taken" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Paste", .label_len = 5, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+    };
+    OpenFromCtx.menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    defer OpenFromCtx.menu = null;
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
+    var focus = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 1, 0));
+
+    var consumed: u8 = 0;
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
+
+    // The same hook opening a menu: a keyboard request highlights row 0, a pointer request none.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, OpenFromCtx.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(?usize, 0), OpenFromCtx.highlight());
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.tree.pending_context_source == null);
+    cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.close();
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, listRowY(h, 2), &flags));
+    try testing.expect(flags & PF_CONSUMED != 0);
+    try testing.expect(cabi.nodeOf(OpenFromCtx.menu).?.bodyOf(.contextmenu).?.layer != null);
+    try testing.expectEqual(@as(?usize, null), OpenFromCtx.highlight());
+    try testing.expectEqual(@as(?usize, 2), cabi.nodeOf(h).?.bodyOf(.list).?.selectedIndex()); // the right-clicked row is selected
+
+    // A pointer request below the rows reports PRISM_ROW_NONE.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, RowCtx.cb));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 130, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+    try testing.expectEqual(cabi.PRISM_ROW_NONE, RowCtx.last_row);
+
+    // No hook: not taken.
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_context(h, null));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.key(.context_menu)), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(@as(usize, 0), RowCtx.n);
+
+    try testing.expectEqual(cabi.PRISM_ERR_NULL, generated.prism_list_on_context(null, RowCtx.cb));
+    const other = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_list_on_context(other, RowCtx.cb));
 }
 
 test "TableView context, the Menu-key chord through prism_tree_key: the cursor's data row at its shown bottom-left" {
@@ -6861,4 +7122,581 @@ test "pixel seam: an open menu stays in prism_tree_semantic of a root that is no
         layers += 1;
     };
     try testing.expectEqual(@as(usize, 1), layers);
+}
+
+var g_mnemonic_hits: u32 = 0;
+fn mnemonicProbeLabel(_: *const prism.Control) []const u8 {
+    return "&Save";
+}
+fn mnemonicProbeAct(_: *prism.Control) void {
+    g_mnemonic_hits += 1;
+}
+
+test "cabi: prism_tree_key runs the access-key step: a claimed Alt chord is consumed, an unclaimed one is not" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Go", 1).?;
+    var items = [_]?*PrismControl{btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    // A probe face over the button: label "&Save" with an activation (the labelled controls take this face in M3).
+    const c = cabi.nodeOf(btn).?.control();
+    var vt = c.vtable.*;
+    vt.label = mnemonicProbeLabel;
+    vt.on_mnemonic = .{ .activate = mnemonicProbeAct };
+    c.vtable = &vt;
+    c.mnemonics = true;
+    const alt_s = Keystroke.with(.s, .{ .alt = true });
+    const alt_q = Keystroke.with(.q, .{ .alt = true });
+
+    g_mnemonic_hits = 0;
+    var consumed: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_mnemonic_hits);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_q), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed); // nobody's chord: the host may use it
+    try testing.expectEqual(@as(u32, 1), g_mnemonic_hits);
+    c.mnemonics = false;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed); // opted out
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── A1 (01M9V871N): style, mnemonics and copy across the C ABI (5.3 batch) ────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+const COLOR_RED: u8 = @backingInt(prism.Color.red);
+const COLOR_BLUE: u8 = @backingInt(prism.Color.blue);
+const COLOR_GREEN: u8 = @backingInt(prism.Color.green);
+const COLOR_MAGENTA: u8 = @backingInt(prism.Color.magenta);
+const ELEV_FLAT: u8 = 1;
+const ELEV_RAISED: u8 = 2;
+const ELEV_RECESSED: u8 = 3;
+
+fn cellAt(t: ?*PrismTree, x: u16, y: u16) prism.Cell {
+    return cabi.treeOf(t).?.surface.?.at(x, y);
+}
+
+/// True when some cell of surface row `y` (x in [0, w)) inks with `color` and shows a glyph.
+fn rowHasInk(t: ?*PrismTree, y: u16, w: u16, color: prism.Color) bool {
+    var x: u16 = 0;
+    while (x < w) : (x += 1) {
+        const c = cellAt(t, x, y);
+        if (c.fg == color and c.bytes[0] != ' ') return true;
+    }
+    return false;
+}
+
+test "A1 style: prism_control_set_fg/bg/elevation write Control.style on any kind; 0 unsets; a garbage byte is PRISM_ERR_ARG" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    inline for (.{ tb, btn }) |h| {
+        const ctl = cabi.nodeOf(h).?.control();
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(h, COLOR_RED));
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(h, COLOR_BLUE));
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_elevation(h, ELEV_RECESSED));
+        try testing.expectEqual(@as(?prism.Color, .red), ctl.style.fg);
+        try testing.expectEqual(@as(?prism.Color, .blue), ctl.style.bg);
+        try testing.expectEqual(@as(?prism.theme.Elevation, .recessed), ctl.style.elevation);
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_elevation(h, ELEV_FLAT));
+        try testing.expectEqual(@as(?prism.theme.Elevation, .flat), ctl.style.elevation);
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_elevation(h, ELEV_RAISED));
+        try testing.expectEqual(@as(?prism.theme.Elevation, .raised), ctl.style.elevation);
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(h, 0));
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(h, 0));
+        try testing.expectEqual(PRISM_OK, cabi.prism_control_set_elevation(h, 0));
+        try testing.expect(ctl.style.isUnset());
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_fg(h, 250));
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_bg(h, 250));
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_elevation(h, 4));
+        try testing.expect(ctl.style.isUnset()); // a refused byte writes nothing
+    }
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_fg(null, COLOR_RED));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_bg(null, COLOR_RED));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_elevation(null, ELEV_FLAT));
+    // The eight sys_* roles are valid ink on every control.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(tb, @backingInt(prism.Color.sys_accent)));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, @backingInt(prism.Color.sys_bevel_dark)));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_fg(tb, @backingInt(prism.Color.sys_fg) + 1));
+}
+
+test "A1 style: the legacy per-kind set_fg and the generic one write the same field" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const ctl = cabi.nodeOf(tb).?.control();
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, COLOR_RED));
+    try testing.expectEqual(@as(?prism.Color, .red), ctl.style.fg);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(tb, 0)); // the generic setter clears what the legacy one set
+    try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
+}
+
+test "A1 style: set_fg and set_bg colour the cells; unsetting restores them" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "hi", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 6, 1));
+    const base_fg = cellAt(t, 0, 0).fg;
+    const base_bg = cellAt(t, 3, 0).bg;
+    try testing.expect(base_fg != .red and base_bg != .blue);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(tb, COLOR_RED));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, COLOR_BLUE));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 6, 1));
+    try testing.expectEqual(prism.Color.red, cellAt(t, 0, 0).fg);
+    try testing.expectEqual(prism.Color.blue, cellAt(t, 3, 0).bg); // the empty cell right of the text: the surface fill
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_fg(tb, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(tb, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 6, 1));
+    try testing.expectEqual(base_fg, cellAt(t, 0, 0).fg);
+    try testing.expectEqual(base_bg, cellAt(t, 3, 0).bg);
+}
+
+test "A1 style: set_bg and set_elevation reach the pixels (pixel seam bytes)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, btn, 120, 40, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(btn);
+    var v = try pxView(t);
+    const before = pxAt(v.pixels, v.pitch, r.x + 2, r.y + 2);
+    const raised_edge = pxAt(v.pixels, v.pitch, r.x, r.y);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(btn, COLOR_RED));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, btn, 120, 40, PRISM_THEME_NATIVE));
+    v = try pxView(t);
+    const painted = pxAt(v.pixels, v.pitch, r.x + 2, r.y + 2);
+    try testing.expect(painted != before);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_bg(btn, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_elevation(btn, ELEV_FLAT));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, btn, 120, 40, PRISM_THEME_NATIVE));
+    v = try pxView(t);
+    try testing.expect(pxAt(v.pixels, v.pitch, r.x, r.y) != raised_edge); // a flat button has no lit bevel edge
+}
+
+test "A1 Themed: prism_themed_new scopes a preset palette over its child; prism_themed_new_colors takes the eight colours" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "hi", 2).?;
+    const th = generated.prism_themed_new(t, tb, @backingInt(cabi.ThemeTag.light)).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, th, 6, 1));
+    try testing.expectEqual(prism.theme.light.color(.fg), cellAt(t, 0, 0).fg);
+    try testing.expectEqual(prism.theme.light.color(.bg), cellAt(t, 3, 0).bg);
+
+    const tb2 = generated.prism_textblock_new(t, "hi", 2).?;
+    // bg, fg, accent, danger, hover, border, bevel_light, bevel_dark (prism_color_token order)
+    const cols = [_]u8{ COLOR_BLUE, COLOR_RED, COLOR_GREEN, 1, 1, 1, 1, 1 };
+    const th2 = generated.prism_themed_new_colors(t, tb2, &cols, cols.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, th2, 6, 1));
+    try testing.expectEqual(prism.Color.red, cellAt(t, 0, 0).fg);
+    try testing.expectEqual(prism.Color.blue, cellAt(t, 3, 0).bg);
+
+    // Refusals: a garbage preset, a short palette, a garbage colour, a NULL child, a child that is already parented.
+    const tb3 = generated.prism_textblock_new(t, "z", 1).?;
+    try testing.expect(generated.prism_themed_new(t, tb3, 200) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_themed_new_colors(t, tb3, &cols, 7) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    const bad = [_]u8{ 1, 1, 1, 1, 1, 1, 1, 250 };
+    try testing.expect(generated.prism_themed_new_colors(t, tb3, &bad, bad.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_themed_new_colors(t, tb3, null, 8) == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_themed_new(t, null, 0) == null);
+    try testing.expect(generated.prism_themed_new(t, tb, 0) == null); // tb is already Themed's child
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    // A refused ctor strands nothing: tb3 can still be parented.
+    try testing.expect(generated.prism_themed_new(t, tb3, 0) != null);
+}
+
+test "A1 style: prism_tabcontrol_set_selected_tab_style inks only the selected tab" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const p0 = generated.prism_textblock_new(t, "p0", 2).?;
+    const p1 = generated.prism_textblock_new(t, "p1", 2).?;
+    const pages = [_]generated.PrismTabPage{
+        .{ .title_ptr = "Tab0", .title_len = 4, .content = p0 },
+        .{ .title_ptr = "Tab1", .title_len = 4, .content = p1 },
+    };
+    const tc = generated.prism_tabcontrol_new(t, &pages, pages.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tabcontrol_set_selected_tab_style(tc, COLOR_RED, COLOR_BLUE));
+    const body = cabi.nodeOf(tc).?.bodyOf(.tabcontrol).?;
+    try testing.expectEqual(@as(?prism.Color, .red), body.selected_tab_style.fg);
+    try testing.expectEqual(@as(?prism.Color, .blue), body.selected_tab_style.bg);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tc, 30, 4));
+    try testing.expect(rowHasInk(t, 0, 30, .red));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tabcontrol_set_selected_tab_style(tc, 0, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tc, 30, 4));
+    try testing.expect(!rowHasInk(t, 0, 30, .red));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tabcontrol_set_selected_tab_style(tc, 250, 0));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tabcontrol_set_selected_tab_style(tc, 0, 250));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tabcontrol_set_selected_tab_style(null, 0, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_tabcontrol_set_selected_tab_style(p0, 0, 0));
+}
+
+test "A1 style: prism_tableview_set_column_style and _set_header_style colour their parts; refusals" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_header_style(h, COLOR_RED, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 6));
+    try testing.expect(rowHasInk(t, 0, 30, .red)); // the header row
+    try testing.expect(!rowHasInk(t, 1, 30, .red)); // no data row
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_column_style(h, 1, COLOR_MAGENTA, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 6));
+    try testing.expect(cellAt(t, tvColX(1), 2).fg == .magenta); // column 1's data cell, row 1 (row 0 is the cursor row: accent)
+    try testing.expect(cellAt(t, tvColX(0), 2).fg != .magenta); // column 0 keeps the table's ink
+    const body = cabi.nodeOf(h).?.bodyOf(.tableview).?;
+    try testing.expectEqual(@as(?prism.Color, .magenta), body.columns[1].style.fg);
+    try testing.expectEqual(@as(?prism.Color, .red), body.header_style.fg);
+    // Unset, and the refusals.
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_header_style(h, 0, 0));
+    try testing.expectEqual(@as(?prism.Color, null), body.header_style.fg);
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_set_column_style(h, 2, COLOR_RED, 0)); // two columns
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_set_column_style(h, 0, 250, 0));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_tableview_set_header_style(h, 0, 250));
+    try testing.expectEqual(PRISM_ERR_NULL, generated.prism_tableview_set_header_style(null, 0, 0));
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_tableview_set_column_style(tb, 0, 0, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_tableview_set_header_style(tb, 0, 0));
+}
+
+const RowStyleProbe = struct {
+    var calls: u32 = 0;
+    var red_row: u32 = 0;
+    var last_user: ?*anyopaque = null;
+    fn cb(_: ?*PrismControl, row: u32, out: ?*cabi.PrismStyle, user: ?*anyopaque) callconv(.c) void {
+        calls += 1;
+        last_user = user;
+        if (row == red_row) out.?.fg = COLOR_RED;
+    }
+    fn garbage(_: ?*PrismControl, _: u32, out: ?*cabi.PrismStyle, _: ?*anyopaque) callconv(.c) void {
+        out.?.fg = 250; // not a colour: treated as unset, never a crash
+        out.?.elevation = 9;
+    }
+};
+
+test "A1 style: prism_control_on_row_style colours a List row" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    var tag: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &tag));
+    RowStyleProbe.red_row = 2;
+    RowStyleProbe.calls = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(h, RowStyleProbe.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    try testing.expect(RowStyleProbe.calls > 0);
+    try testing.expect(RowStyleProbe.last_user == @as(?*anyopaque, &tag));
+    try testing.expect(rowHasInk(t, 2, 20, .red));
+    try testing.expect(!rowHasInk(t, 1, 20, .red));
+    try testing.expect(!rowHasInk(t, 0, 20, .red));
+    // A garbage byte from the callback is an unset field.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(h, RowStyleProbe.garbage));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    try testing.expect(!rowHasInk(t, 2, 20, .red));
+    // Cleared: the hook is gone.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(h, null));
+    RowStyleProbe.calls = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    try testing.expectEqual(@as(u32, 0), RowStyleProbe.calls);
+    // Kind and null.
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_control_on_row_style(tb, RowStyleProbe.cb));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_on_row_style(null, RowStyleProbe.cb));
+}
+
+const DrawReentry = struct {
+    var tree: ?*PrismTree = null;
+    var root: ?*PrismControl = null;
+    var calls: u32 = 0;
+    var st: [9]i32 = @splat(-1000);
+    fn cb(_: ?*PrismControl, _: u32, _: ?*cabi.PrismStyle, _: ?*anyopaque) callconv(.c) void {
+        calls += 1;
+        if (calls != 1) return; // the first draw-time call records; later ones (the re-entry's own paint, if any) do not recurse
+        const t = tree;
+        st[0] = cabi.prism_tree_layout(t, root, 30, 9); // a DIFFERENT size: the surface would be freed mid-render
+        st[1] = cabi.prism_tree_layout_px(t, root, 200, 100, PRISM_THEME_NATIVE);
+        var painted: u8 = 0;
+        st[2] = cabi.prism_tree_frame(t, &painted);
+        st[3] = cabi.prism_tree_frame_px(t, &painted);
+        const focus = [_]?*PrismControl{root};
+        st[4] = cabi.prism_tree_set_focus(t, &focus, 1);
+        st[5] = cabi.prism_tree_set_system_colors(t, &dark_system, 0);
+        st[6] = cabi.prism_tree_destroy(t);
+        const o = cabi.PrismPixelOptions{ .struct_size = @sizeOf(cabi.PrismPixelOptions), .theme = PRISM_THEME_NATIVE };
+        st[7] = cabi.prism_tree_layout_px_opts(t, root, 200, 100, &o);
+        st[8] = PRISM_OK;
+    }
+};
+
+test "F3 style: a row-style callback that re-enters layout / frame / set_focus / set_system_colors / destroy is refused (PRISM_ERR_STATE), the render survives, and the guard lifts after" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    DrawReentry.tree = t;
+    DrawReentry.root = h;
+    DrawReentry.calls = 0;
+    DrawReentry.st = @splat(-1000);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(h, DrawReentry.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    try testing.expect(DrawReentry.calls > 0);
+    for (DrawReentry.st[0..8]) |s| try testing.expectEqual(PRISM_ERR_STATE, s);
+    try testing.expectEqual(@as(u16, 20), tree.surface.?.w); // untouched: the refused layout never replaced it
+    // The same from a callback fired by a pixel-seam paint (a session now exists, so frame_px would otherwise run on it).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 200, 100, PRISM_THEME_NATIVE));
+    DrawReentry.calls = 0;
+    DrawReentry.st = @splat(-1000);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 200, 100, PRISM_THEME_NATIVE));
+    try testing.expect(DrawReentry.calls > 0);
+    for (DrawReentry.st[0..8]) |s| try testing.expectEqual(PRISM_ERR_STATE, s);
+    // The bracket is released: a layout from outside any callback works, at a new size.
+    try testing.expectEqual(@as(u32, 0), tree.in_draw);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 9));
+    try testing.expectEqual(@as(u16, 30), tree.surface.?.w);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, 0));
+}
+
+test "A1 style: prism_control_on_row_style on a TableView is the DATA row (right under a sort), on a TreeView the visible row" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tv = (try tvNew(t, &.{})).?;
+    RowStyleProbe.red_row = 2; // data row 2 is "b"
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(tv, RowStyleProbe.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tv, 30, 6));
+    try testing.expect(rowHasInk(t, 3, 30, .red)); // unsorted: display row 2 is surface row 3
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(tv, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(tv, 0)); // descending: c, b, a = data 0, 2, 1
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tv, 30, 6));
+    try testing.expect(rowHasInk(t, 2, 30, .red)); // data row 2 moved to display row 1
+    try testing.expect(!rowHasInk(t, 3, 30, .red));
+
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "src", .label_len = 3, .depth = 0, .expanded = 1 },
+        .{ .label_ptr = "a", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .depth = 0, .expanded = 0 },
+    };
+    const th = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    RowStyleProbe.red_row = 2; // the visible row of "b"
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_row_style(th, RowStyleProbe.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, th, 20, 6));
+    try testing.expect(rowHasInk(t, 2, 20, .red));
+    try testing.expect(!rowHasInk(t, 1, 20, .red));
+    try testing.expect(!rowHasInk(t, 3, 20, .red));
+}
+
+test "A1 mnemonics: prism_control_set_mnemonics strips &, underlines through the router, and honours && and the opt-out" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "&Go && Stop", 11).?;
+    const ctl = cabi.nodeOf(tb).?.control();
+    try testing.expect(!ctl.mnemonics); // a TextBlock is plain text until told otherwise
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(try ts.rowsContain(t, 1, "&Go && Stop"));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_mnemonics(tb, 1));
+    try testing.expect(ctl.mnemonics);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(try ts.rowsContain(t, 1, "Go & Stop")); // marker stripped, && is one literal &
+    try testing.expect(!try ts.rowsContain(t, 1, "&Go"));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_mnemonics(tb, 0));
+    try testing.expect(!ctl.mnemonics);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(try ts.rowsContain(t, 1, "&Go && Stop"));
+
+    // A default-on kind (Button) takes its marker from the label, and opts out per control.
+    const btn = generated.prism_button_new(t, "&Save", 5).?;
+    try testing.expect(cabi.nodeOf(btn).?.control().mnemonics);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 20, 1));
+    try testing.expect(try ts.rowsContain(t, 1, "Save"));
+    try testing.expect(!try ts.rowsContain(t, 1, "&Save"));
+    var items = [_]?*PrismControl{btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 9;
+    const alt_s = Keystroke.with(.s, .{ .alt = true });
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_mnemonics(btn, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 20, 1));
+    try testing.expect(try ts.rowsContain(t, 1, "&Save")); // opted out: shown as typed
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_mnemonics(null, 1));
+}
+
+fn copyCtrlC(t: ?*PrismTree) !u8 {
+    var consumed: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(Keystroke.with(.c, .{ .ctrl = true })), &consumed));
+    return consumed;
+}
+
+const CopyProbe = struct {
+    var calls: u32 = 0;
+    var write_empty = false;
+    var user: ?*anyopaque = null;
+    var put_status: i32 = 0;
+    fn cb(_: ?*PrismControl, out: ?*cabi.PrismCopyOut, u: ?*anyopaque) callconv(.c) void {
+        calls += 1;
+        user = u;
+        if (write_empty) return;
+        put_status = cabi.prism_copy_put(out, "xy", 2);
+        _ = cabi.prism_copy_put(out, "z", 1);
+        _ = cabi.prism_copy_put(out, null, 0); // empty: fine
+    }
+    var copied_n: u32 = 0;
+    var copied_result: u8 = 99;
+    fn copied(_: ?*PrismControl, result: u8, _: ?*anyopaque) callconv(.c) void {
+        copied_n += 1;
+        copied_result = result;
+    }
+};
+
+test "A1 copy: set_copy, on_copy + prism_copy_put and on_copied on a List; bytes reach the clipboard sink" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, strs.len).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 1, 0));
+    var items = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 5));
+    var f = ClipFake{ .answer = .sent };
+    prism.clipboard.install(.{ .ctx = &f, .set = ClipFake.set });
+    defer prism.clipboard.uninstall(&f);
+    CopyProbe.copied_n = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copied(h, CopyProbe.copied));
+
+    // Default: the built-in text, reported as sent.
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("bb", f.got[0..f.got_len]);
+    try testing.expectEqual(@as(u32, 1), CopyProbe.copied_n);
+    try testing.expectEqual(@as(u8, @backingInt(prism.clipboard.Result.sent)), CopyProbe.copied_result);
+
+    // Off: the chord is not consumed and nothing is written.
+    f.calls = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(h, 1));
+    try testing.expectEqual(@as(u8, 0), try copyCtrlC(t));
+    try testing.expectEqual(@as(u32, 0), f.calls);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(h, 0));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqual(@as(u32, 1), f.calls);
+
+    // Custom: the callback's bytes (and only those) reach the sink; its user pointer is the control's.
+    var tag: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &tag));
+    CopyProbe.calls = 0;
+    CopyProbe.write_empty = false;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copy(h, CopyProbe.cb));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqual(@as(u32, 1), CopyProbe.calls);
+    try testing.expectEqual(PRISM_OK, CopyProbe.put_status);
+    try testing.expect(CopyProbe.user == @as(?*anyopaque, &tag));
+    try testing.expectEqualStrings("xyz", f.got[0..f.got_len]);
+    try testing.expectEqual(@as(u32, 3), CopyProbe.copied_n);
+
+    // Custom that writes nothing: consumed, no clipboard write, no on_copied.
+    CopyProbe.write_empty = true;
+    f.calls = 0;
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqual(@as(u32, 0), f.calls);
+    try testing.expectEqual(@as(u32, 3), CopyProbe.copied_n);
+
+    // A NULL on_copy restores the built-in text; set_copy(selection) does too.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copy(h, null));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("bb", f.got[0..f.got_len]);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copy(h, CopyProbe.cb));
+    CopyProbe.write_empty = false;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(h, 0));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("bb", f.got[0..f.got_len]);
+
+    // on_copy after off turns copy back on (it installs a writer); on_copied cleared.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(h, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copy(h, CopyProbe.cb));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("xyz", f.got[0..f.got_len]);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copied(h, null));
+    const n = CopyProbe.copied_n;
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqual(n, CopyProbe.copied_n);
+}
+
+test "A1 copy: prism_copy_put outside a copy callback is PRISM_ERR_STATE; refusals; non-list kinds are PRISM_ERR_KIND" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const strs = [_][]const u8{"aa"};
+    const sa = ts.strArray(&strs);
+    const h = generated.prism_list_new(t, &sa.ptrs, &sa.lens, 1).?;
+
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_copy_put(null, "a", 1));
+    var stale: u8 = 0;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_copy_put(@ptrCast(&tree.copy_out), "a", 1)); // the record is closed
+    _ = &stale;
+
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_set_copy(h, 2));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_set_copy(null, 0));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_on_copy(null, CopyProbe.cb));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_control_on_copied(null, CopyProbe.copied));
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_control_set_copy(tb, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_control_on_copy(tb, CopyProbe.cb));
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_control_on_copied(tb, CopyProbe.copied));
+}
+
+test "A1 copy: a TableView copies the TAB-joined row, a TreeView the label; both take the generic copy exports" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    var f = ClipFake{};
+    prism.clipboard.install(.{ .ctx = &f, .set = ClipFake.set });
+    defer prism.clipboard.uninstall(&f);
+
+    const tv = (try tvNew(t, &.{})).?;
+    var items = [_]?*PrismControl{tv};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tv, 30, 6));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(tv, 0));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("c\tx", f.got[0..f.got_len]);
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_copy(tv, 1));
+    try testing.expectEqual(@as(u8, 0), try copyCtrlC(t));
+
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "src", .label_len = 3, .depth = 0, .expanded = 1 },
+        .{ .label_ptr = "a", .label_len = 1, .depth = 1, .expanded = 0 },
+    };
+    const th = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    items = [_]?*PrismControl{th};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, th, 20, 4));
+    CopyProbe.copied_n = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_on_copied(th, CopyProbe.copied));
+    try testing.expectEqual(@as(u8, 1), try copyCtrlC(t));
+    try testing.expectEqualStrings("src", f.got[0..f.got_len]);
+    try testing.expectEqual(@as(u32, 1), CopyProbe.copied_n);
+    try testing.expectEqual(@as(u8, @backingInt(prism.clipboard.Result.ok)), CopyProbe.copied_result);
 }

@@ -92,6 +92,9 @@ pub const TreeView = struct {
     copy: Copy = .selection,
     /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
     on_copied: ?OnCopied = null,
+    /// `node`'s row style, laid over the tree's own (`Control.style`). null: every row uses the tree's style. Asked
+    /// only for rows being drawn; `ctx` is `control.ctx`. The selection rule (`rowCue`) stays above it.
+    row_style: ?*const fn (tree: *const TreeView, node: *const TreeNode, ctx: ?*anyopaque) core.Style = null,
     /// The row window: `win.top` is the first visible row (kept in sync with `cursor` so the cursor is always
     /// within the viewport), `[win.lo, win.hi)` the rows arranged at a real rect (every other row's rect is
     /// empty, so a row scrolled out never wins a hit-test over the row now shown there).
@@ -105,11 +108,6 @@ pub const TreeView = struct {
     /// `geo.pitch > 0` ⇒ NATIVE mode: `geo.pitch` is the pixel row pitch (line_height); `geo.inset` is
     /// the frame inset (bevel_width + control_pad) used to offset into the row region.
     geo: scroll_cursor.RowStack = .{},
-    /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
-    /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
-    /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
-    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
-    theme: ?*const core.Theme = null,
     /// Called when a branch's expansion changes (keyboard, click, or the native tree's own +/- button), AFTER `node.expanded` is set and
     /// BEFORE the rows are re-flattened, so a lazy-loading app can fill `node.children` here and have them projected at once. The slice
     /// the app assigns must outlive the control, like every node slice.
@@ -143,7 +141,6 @@ pub const TreeView = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TreeView = @fieldParentPtr("control", c);
         return .{
-            .theme = self.theme,
             .payload = .{
                 .tree = .{
                     .nodes = self.node_descs,
@@ -632,12 +629,24 @@ pub const TreeView = struct {
         return glyphs.set(if (expanded) .tree_open else .tree_closed);
     }
 
+    /// `node`'s effective row style: the tree's own with `row_style` laid over it.
+    fn styleOf(self: *const TreeView, node: *const TreeNode) core.Style {
+        const own = self.control.style;
+        const f = self.row_style orelse return own;
+        return f(self, node, self.control.ctx).over(own);
+    }
+
+    /// The effective style of the visible row at `index` (the order of the native descriptor), for a host that colours a native tree
+    /// itself (win32's `NM_CUSTOMDRAW`). A row past the end is the tree's own style.
+    pub fn nativeRowStyle(self: *const TreeView, index: usize) core.Style {
+        if (index >= self.rows.len) return self.control.style;
+        return self.styleOf(self.rows[index].node);
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TreeView = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const accent = s.theme.color(.accent);
-        const fg = s.theme.color(.fg);
         const border = s.theme.color(.border);
         // Focused: the cursor row is an accent-filled band; unfocused: accent ink only, so the selection
         // stays visible but a focused tree reads differently (01M8Y11TZ).
@@ -657,13 +666,16 @@ pub const TreeView = struct {
             if (y >= bottom) break;
             const branch = row.node.isBranch();
             const cue = c.rowCue(k == self.cursor, s.host_focused);
-            const label_col: Color = if (cue == .plain) fg else accent; // the cursor row inks the accent
+            const st = self.styleOf(row.node);
+            const row_theme = st.themed(s.theme);
+            const label_col: Color = if (cue == .plain) row_theme.fg else row_theme.accent; // the cursor row inks the accent
             var x = r.x +| (self.indent *| row.depth);
             // marker (branch only) inks the border token; a leaf gets a blank lead cell
             x = render.drawText(s, x, y, end, markerGlyph(branch, row.node.expanded), border);
             x = render.drawText(s, x, y, end, " ", label_col);
             _ = render.drawText(s, x, y, end, row.node.label, label_col);
-            render.tintRow(s, r.x, end, y, cue);
+            if (st.bg) |bg| s.fillDefaultBg(.{ .x = r.x, .y = y, .w = end -| r.x, .h = 1 }, bg);
+            if (cue == .selected_focused) render.tintSpan(s, r.x, end, y, row_theme.bg, row_theme.accent);
         }
     }
 
@@ -686,7 +698,7 @@ pub const TreeView = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the SysTreeView32 border).
-        const field = painter.sunkenField(r, theme, m);
+        const field = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
 
         // 2) Rows, one pixel line-height apart, inset by the bevel + pad. Each row is virtualized from
         //    `scroll_top` (the cell render's window), depth-indented, with an indent-guide line per level,
@@ -716,8 +728,12 @@ pub const TreeView = struct {
 
             const cue = c.rowCue(i == self.cursor, painter.ps.host_focused);
             const filled = cue == .selected_focused; // the fill (and its inverted ink) is the FOCUSED cue
+            const st = self.styleOf(row.node);
+            const row_theme = st.themed(theme);
+            const band_px = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
+            if (!filled and st.bg != null) painter.fillRect(band_px, painter.fill(&row_theme, .bg));
             // Accent selection-highlight spanning the inner width (the cursor row).
-            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, cue);
+            painter.rowBand(&row_theme, band_px, cue);
 
             // Indent-guide lines: a thin vertical rule at each ancestor indent column (the tree's
             // connecting guides). Drawn in the border token via strokeLine. Skipped on the highlighted
@@ -732,7 +748,7 @@ pub const TreeView = struct {
 
             // Branch marker: a `-` (expanded) or `+` (collapsed) drawn with strokeLine. Centered
             // vertically in the row; placed at the node's indent column.
-            const marker_color = if (filled) painter.ink(theme, .bg) else border_rgba;
+            const marker_color = if (filled) painter.ink(&row_theme, .bg) else border_rgba;
             var label_x = row_x;
             if (row.node.isBranch()) {
                 const my = ty +| (lh -| marker) / 2;
@@ -751,7 +767,7 @@ pub const TreeView = struct {
 
             // The label text, clipped to the inner field width.
             if (label_x < inner_right) {
-                painter.rowText(theme, label_x, ty, row.node.label, cue);
+                painter.rowText(&row_theme, label_x, ty, row.node.label, cue);
             }
         }
     }
@@ -2023,4 +2039,60 @@ test "TreeView: Home/End/PgUp/PgDn move the cursor over the visible rows" {
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expect(tv.control.keystroke(Keystroke.key(.page_down)));
     try testing.expectEqual(@as(usize, 2), tv.cursor);
+}
+
+/// The y span (min, max inclusive) of pixels equal to `c`, or null when none.
+fn pxSpan(ps: *const PixelSurface, c: Rgba) ?[2]u32 {
+    var lo: ?u32 = null;
+    var hi: u32 = 0;
+    var y: u32 = 0;
+    while (y < ps.height) : (y += 1) {
+        var x: u32 = 0;
+        while (x < ps.width) : (x += 1) {
+            if (ps.get(x, y) == c) {
+                if (lo == null) lo = y;
+                hi = y;
+            }
+        }
+    }
+    return if (lo) |l| .{ l, hi } else null;
+}
+
+fn magentaDocs(_: *const TreeView, node: *const TreeNode, _: ?*anyopaque) core.Style {
+    return if (std.mem.eql(u8, node.label, "docs")) .{ .fg = .magenta } else .{};
+}
+
+test "TreeView style: control style.fg inks every row; row_style colours only its node; the cursor row keeps accent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var roots = [_]TreeNode{ .{ .label = "src" }, .{ .label = "docs" }, .{ .label = "lib" } };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    _ = tv.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 3 });
+    var s = try Surface.init(testing.allocator, 12, 3);
+    defer s.deinit(testing.allocator);
+
+    tv.control.style = .{ .fg = .red };
+    tv.control.render(&s);
+    try testing.expectEqual(s.theme.color(.accent), s.at(2, 0).fg); // cursor row: selection rule above style
+    try testing.expectEqual(Color.red, s.at(2, 1).fg);
+    try testing.expectEqual(Color.red, s.at(2, 2).fg);
+
+    tv.control.style = .{};
+    tv.row_style = magentaDocs;
+    tv.control.render(&s);
+    try testing.expectEqual(Color.magenta, s.at(2, 1).fg);
+    try testing.expect(s.at(2, 2).fg != Color.magenta);
+    try testing.expect(s.at(2, 0).fg != Color.magenta);
+
+    // Pixels: the same node's band only.
+    tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.control.paint(&painter, tv.control.rect, &pxt.native_theme);
+    const span = pxSpan(&ps, pxt.rgbaOf(.magenta, false)).?;
+    const lh: u32 = ps.metrics.line_height;
+    const top: u32 = 2 + 4;
+    try testing.expect(span[0] >= top + lh and span[1] < top + 2 * lh);
 }

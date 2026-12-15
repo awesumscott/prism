@@ -168,7 +168,7 @@ pub const ProgressBar = struct {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const accent = s.theme.color(.accent);
+        const accent = c.style.fg orelse s.theme.color(.accent); // `style.fg` is the bar fill
         const border = s.theme.color(.border);
         const vertical = self.orientation == .vertical;
         const len: u32 = if (vertical) r.h else r.w;
@@ -202,8 +202,9 @@ pub const ProgressBar = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
+        // `style.bg` is the track (the theme bg it already carries), `style.fg` the bar fill.
         const trough_rgba = painter.fill(theme, .bg);
-        const accent_rgba = painter.fill(theme, .accent);
+        const accent_rgba = painter.resolveColor(c.style.fg orelse theme.color(.accent), true);
 
         // 1) The sunken trough over the whole rect (the recessed channel the fill rides in).
         painter.fillRect(r, trough_rgba);

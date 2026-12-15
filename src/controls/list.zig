@@ -88,8 +88,11 @@ pub const List = struct {
     copy: Copy = .selection,
     /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
     on_copied: ?OnCopied = null,
+    /// Row `index`'s style, laid over the list's own (`Control.style`). null: every row uses the list's style. Asked
+    /// only for rows being drawn; `ctx` is `control.ctx`. The selection rule (`rowCue`) stays above it.
+    row_style: ?*const fn (list: *const List, index: usize, ctx: ?*anyopaque) core.Style = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
@@ -161,6 +164,11 @@ pub const List = struct {
             self.win.top = items.len - 1;
         }
         self.control.invalidate(.measure);
+    }
+
+    /// `c` as the `List` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*List {
+        return core.downcast(List, c);
     }
 
     /// The effective selected index (reads through the bound signal if one is set).
@@ -467,6 +475,14 @@ pub const List = struct {
         self.followIfChanged(); // native: re-sync the scroll offset to a changed selection or rect height
         self.layoutRows(final);
     }
+    /// Row `i`'s effective style: the list's own with `row_style` laid over it. The rows are this list's parts, so
+    /// they take it explicitly (`renderAs` / `themed`); nothing reaches content the app supplied.
+    fn styleOf(self: *const List, i: usize) core.Style {
+        const own = self.control.style;
+        const f = self.row_style orelse return own;
+        return f(self, i, self.control.ctx).over(own);
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const List = @fieldParentPtr("control", c);
         // Backstop: `onInvalidate` (above) is the primary sync point (every change site routes through
@@ -476,14 +492,16 @@ pub const List = struct {
         @constCast(self).syncSemSelected();
         const sel_idx = self.selectedIndex();
         for (self.kids, 0..) |child, i| {
+            const st = self.styleOf(i);
             if (sel_idx != null and i == sel_idx.?) {
                 // The selected row inks the accent; when the list is FOCUSED the row is also an accent-filled
                 // band (bg ink over it), so a focused list reads differently from an unfocused one that
                 // still shows its selection (01M8Y11TZ).
-                child.render(s);
+                child.renderAs(s, st);
                 const r = child.rect;
                 const cue = c.rowCue(true, s.host_focused);
-                const fg = cue.ink(s.theme);
+                const row_theme = st.themed(s.theme);
+                const fg = cue.ink(&row_theme);
                 const has_focus = cue == .selected_focused;
                 const accent = s.theme.color(.accent);
                 var col: u16 = r.x;
@@ -497,7 +515,7 @@ pub const List = struct {
                     }
                 }
             } else {
-                child.render(s);
+                child.renderAs(s, st);
             }
         }
     }
@@ -518,7 +536,7 @@ pub const List = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the LISTBOX border); `inner` is the content rect.
-        const inner = painter.sunkenField(r, theme, m);
+        const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
         //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.
@@ -536,8 +554,12 @@ pub const List = struct {
             const is_sel = sel_idx != null and i == sel_idx.?;
             // Focused: accent-filled highlight row spanning the inner width. Unfocused: accent ink only.
             const cue = c.rowCue(is_sel, painter.ps.host_focused);
-            painter.rowBand(theme, .{ .x = band.x, .y = band.y, .w = band.w, .h = band.h }, cue);
-            painter.rowText(theme, band.x, band.y, self.items[i], cue);
+            const st = self.styleOf(i);
+            const row_theme = st.themed(theme);
+            const band_px = PixelRect{ .x = band.x, .y = band.y, .w = band.w, .h = band.h };
+            if (cue != .selected_focused and st.bg != null) painter.fillRect(band_px, painter.fill(&row_theme, .bg));
+            painter.rowBand(&row_theme, band_px, cue);
+            painter.rowText(&row_theme, band.x, band.y, self.items[i], cue);
         }
     }
 };
@@ -1646,4 +1668,90 @@ test "List context request: the Menu key reports the selected row at its shown b
     try testing.expect(req(&list.control, .{ .x = 2, .y = 6, .source = .pointer })); // below the rows
     try testing.expectEqual(@as(?usize, null), lctx_row);
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
+}
+
+/// The y span (min, max inclusive) of pixels equal to `c`, or null when none.
+fn pxSpan(ps: *const PixelSurface, c: Rgba) ?[2]u32 {
+    var lo: ?u32 = null;
+    var hi: u32 = 0;
+    var y: u32 = 0;
+    while (y < ps.height) : (y += 1) {
+        var x: u32 = 0;
+        while (x < ps.width) : (x += 1) {
+            if (ps.get(x, y) == c) {
+                if (lo == null) lo = y;
+                hi = y;
+            }
+        }
+    }
+    return if (lo) |l| .{ l, hi } else null;
+}
+
+fn overdueSecond(_: *const List, index: usize, _: ?*anyopaque) core.Style {
+    return if (index == 1) .{ .fg = .red } else .{};
+}
+
+fn cellRowFg(s: *const Surface, y: u16) Color {
+    return s.at(0, y).fg;
+}
+
+test "List style: control style.fg shows on every row, in cells and pixels" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var list = try List.init(fba.allocator(), &.{ "one", "two", "six" });
+    list.control.style = .{ .fg = .red };
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var s = try Surface.init(testing.allocator, 10, 3);
+    defer s.deinit(testing.allocator);
+    list.control.render(&s);
+    for (0..3) |y| try testing.expectEqual(Color.red, cellRowFg(&s, @intCast(y)));
+
+    list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
+    const span = pxSpan(&ps, pxt.rgbaOf(.red, false)).?;
+    const lh: u32 = ps.metrics.line_height;
+    try testing.expect(span[1] - span[0] >= 2 * lh); // ink spans all three rows
+}
+
+test "List style: row_style colours only its rows, in cells and pixels" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var list = try List.init(fba.allocator(), &.{ "one", "two", "six" });
+    list.row_style = overdueSecond;
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var s = try Surface.init(testing.allocator, 10, 3);
+    defer s.deinit(testing.allocator);
+    list.control.render(&s);
+    try testing.expectEqual(Color.red, cellRowFg(&s, 1));
+    try testing.expect(cellRowFg(&s, 0) != Color.red);
+    try testing.expect(cellRowFg(&s, 2) != Color.red);
+
+    list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    list.control.paint(&painter, list.control.rect, &pxt.native_theme);
+    const span = pxSpan(&ps, pxt.rgbaOf(.red, false)).?;
+    const lh: u32 = ps.metrics.line_height;
+    const top: u32 = 2 + 4; // bevel_width + control_pad (the native test theme)
+    try testing.expect(span[0] >= top + lh and span[1] < top + 2 * lh); // exactly row 1's band
+}
+
+test "List style: a selected row keeps the selection rule over its row_style" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var list = try List.init(fba.allocator(), &.{ "one", "two", "six" });
+    list.row_style = overdueSecond;
+    list.setSelected(1, false);
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var s = try Surface.init(testing.allocator, 10, 3);
+    defer s.deinit(testing.allocator);
+    list.control.render(&s);
+    try testing.expectEqual(s.theme.color(.accent), cellRowFg(&s, 1)); // unfocused selection: accent ink, not red
 }

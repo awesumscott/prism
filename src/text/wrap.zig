@@ -26,11 +26,31 @@ fn bytesOf(item: anytype) []const u8 {
     return if (@TypeOf(item) == []const u8) item else item.text;
 }
 
+/// Walks `segments`: a slice (or pointer to an array) by index, or a restartable generator with `next()` (a copy
+/// starts over; `mnemonic.Spans` is one), so a label of any length is wrapped without first being copied.
+fn Walk(comptime T: type) type {
+    return struct {
+        segs: T,
+        i: usize = 0,
+        const gen = @typeInfo(T) == .@"struct" and @hasDecl(T, "next");
+        fn next(self: *@This()) ?(if (gen) @typeInfo(@typeInfo(@TypeOf(T.next)).@"fn".return_type.?).optional.child else @TypeOf(self.segs[0])) {
+            if (gen) return self.segs.next();
+            if (self.i >= self.segs.len) return null;
+            defer self.i += 1;
+            return self.segs[self.i];
+        }
+    };
+}
+fn walk(segments: anytype) Walk(@TypeOf(segments)) {
+    return .{ .segs = segments };
+}
+
 /// Width of the global span `[a, b)` across `segments`.
 pub fn spanWidth(segments: anytype, a: usize, b: usize, measurer: anytype) u16 {
     var w: u16 = 0;
     var base: usize = 0;
-    for (segments) |item| {
+    var w_it = walk(segments);
+    while (w_it.next()) |item| {
         const seg = bytesOf(item);
         const lo = @max(a, base);
         const hi = @min(b, base + seg.len);
@@ -49,7 +69,8 @@ pub fn forEachLine(segments: anytype, max_w: u16, measurer: anytype, sink: anyty
     var brk_end: usize = 0; // where that run starts (the line's end if we break there)
     var brk_next: usize = 0; // where it stops (the next line's start)
     var base: usize = 0;
-    for (segments) |item| {
+    var w_it = walk(segments);
+    while (w_it.next()) |item| {
         const seg = bytesOf(item);
         var it = unicode.GraphemeIterator.init(seg);
         var off: usize = 0;

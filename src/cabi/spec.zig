@@ -2,7 +2,7 @@
 //! `include/prism_c.h`, and `bindings/csharp/Prism/Generated/*.cs`. This file is DATA only — no
 //! generation logic lives here (that's the generator's job) so the table stays readable as a census.
 //!
-//! 56 controls. 18 are FROZEN (`frozen = true`): their Zig export bodies and header/C# declarations are the
+//! 57 controls. 19 are FROZEN (`frozen = true`): their Zig export bodies and header/C# declarations are the
 //! generator's verbatim templates (`tools/frozen/<name>.zig.txt` and siblings), never derived from
 //! `ctor`/`setters`/`binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
 //! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). Most are
@@ -661,6 +661,11 @@ pub const specs = [_]ControlSpec{
             .{ .name = "depth", .kind = .u8, .doc = "§3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch" },
             .{ .name = "id", .kind = .str, .doc = "01M296ERP: the row's author-assigned automation id (Enix's semantic-ui.md §Relocation) -- empty on an actable row means the wire sink withholds its verb (FLAG_BAD_ID), never a positional/derived id (PRISM_ABI_MAJOR 3)" },
         } },
+    } },
+    // Themed (A1): one child and a preset tag; the palette-of-eight ctor `prism_themed_new_colors` lives in the template.
+    .{ .name = "themed", .Type = prism.Themed, .kind_tag = 56, .frozen = true, .ctor = &.{
+        .{ .name = "child", .kind = .child },
+        .{ .name = "theme", .kind = .u8_enum, .enum_name = "cabi.ThemeTag" },
     } },
 };
 

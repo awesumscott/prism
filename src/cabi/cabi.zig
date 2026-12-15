@@ -77,7 +77,12 @@ pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 2; // major 5, minor 2 (01M9VBGEE), see above.
+pub const PRISM_ABI_MINOR: u32 = 3; // major 5, minor 3 (01M9VDHAT), see above.
+// Also at 5.3 (A1, 01M9V871N), additive: `prism_control_set_fg/_bg/_set_elevation` (the style override on every kind, the legacy
+// per-kind `set_fg`s unchanged), `prism_tableview_set_column_style/_set_header_style`, `prism_tabcontrol_set_selected_tab_style`,
+// `prism_tree_set_system_colors` and the theme tag `PRISM_THEME_SYSTEM` = 5 (Y2: the host's own colours for the pixel seam; c-abi.md §9l),
+// `prism_control_on_row_style`, `prism_themed_new/_new_colors`, `prism_control_set_mnemonics`, `prism_control_set_copy/_on_copy/
+// _on_copied` and `prism_copy_put`.
 // major 5, minor 2 (01M9VBGEE): a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
 // Shift+Tab only); `prism_tree_key` answers 0 for an arrow no control took, and a radio group is one Tab stop (c-abi.md §9).
 // major 5, minor 1 (01M972P74): additive (c-abi.md §9j) -- `prism_tree_preedit`, `prism_tree_text_anchor`,
@@ -218,6 +223,25 @@ pub const PrismRowContextFn = *const fn (?*PrismControl, u32, u16, u16, ?*anyopa
 /// `row` of a `PrismRowContextFn` when no row was asked about (the header, below the rows, an empty table).
 pub const PRISM_ROW_NONE: u32 = abi.ROW_NONE;
 pub const PrismCellFn = *const fn (?*PrismControl, u32, u32, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 3 (5.3, A1): a style as three bytes, 0 meaning unset in each: `fg`/`bg` a `prism_color`
+/// (0 = default = unset), `elevation` a `prism_elevation` (0 = unset, 1 flat, 2 raised, 3 recessed). The row-style
+/// callback's out parameter; it arrives all zero.
+pub const PrismStyle = extern struct { fg: u8 = 0, bg: u8 = 0, elevation: u8 = 0, _pad: u8 = 0 };
+/// `prism_control_on_row_style`'s hook: `row` is the List's row index, the TableView's DATA row (as supplied at
+/// construction, right under a sort) or the TreeView's VISIBLE row; fill `*out` (a byte that is not a valid colour or
+/// elevation reads as unset). Called while the control draws, so it must be quick and must not touch the tree.
+pub const PrismRowStyleFn = *const fn (?*PrismControl, u32, ?*PrismStyle, ?*anyopaque) callconv(.c) void;
+/// The writer a `PrismCopyFn` fills through `prism_copy_put`; valid only inside that call.
+pub const PrismCopyOut = opaque {};
+/// `prism_control_on_copy`'s hook: write the text for the copy chord with `prism_copy_put`.
+pub const PrismCopyFn = *const fn (?*PrismControl, ?*PrismCopyOut, ?*anyopaque) callconv(.c) void;
+/// `prism_control_on_copied`'s hook: `result` is `prism_clipboard_result` (0 ok, 1 sent, 2 unsupported, 3 failed).
+pub const PrismCopiedFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
+/// The one record a copy callback writes through (`Tree.copy_out`): open only while the callback runs.
+pub const CopyOut = struct {
+    writer: ?*std.Io.Writer = null,
+    failed: bool = false,
+};
 /// New in ABI minor 5: Repl's `on_eval` — the one callback in this ABI that RETURNS data. `in`/`in_len`
 /// carry the submitted command; the callback writes its result (if any) into the caller-provided
 /// `out`/`out_cap` (a tree-owned scratch buffer, `PRISM_EVAL_OUT_CAP` bytes — see its doc) and sets
@@ -872,8 +896,9 @@ pub fn cellButtonTrampoline(_: *prism.Control, ctx: ?*anyopaque) void {
 /// C ABI's `prism_tableview_on_context` installs; forwards to the registered `row_context_cb`. New in ABI minor 7.
 pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
     node.tree.pending_context_source = source;
-    defer node.tree.pending_context_source = null;
+    defer node.tree.pending_context_source = prev;
     const r: u32 = if (row) |d| std.math.cast(u32, d.index()) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
 }
@@ -884,11 +909,87 @@ pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y:
 /// ABI minor 11.
 pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
     node.tree.pending_context_source = source;
-    defer node.tree.pending_context_source = null;
+    defer node.tree.pending_context_source = prev;
     const tv = prism.TreeView.fromControl(c);
     const r: u32 = if (node_ != null and tv != null) std.math.cast(u32, tv.?.cursor) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
+}
+
+/// `List.on_context`'s shape (`fn(*Control, ?usize, x, y, source, ctx) void`, `ctx` the node) -- the library hook the
+/// C ABI's `prism_list_on_context` installs; forwards to the registered `row_context_cb` with the row index (the list
+/// has already selected a real row). New in ABI minor 3.
+pub fn listContextTrampoline(_: *prism.Control, row: ?usize, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
+    node.tree.pending_context_source = source;
+    defer node.tree.pending_context_source = prev;
+    const r: u32 = if (row) |i| std.math.cast(u32, i) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
+    _ = fire(node, "row_context_cb", .{ r, x, y });
+}
+
+// ── A1 (5.3): row style, copy and on_copied hooks ──────────────────────────────────────────────────
+/// A wire colour byte as an override: 0 (`default`) is unset; a byte that is not a colour is null here and an error
+/// at a setter (`colorArg`).
+fn colorFromWire(b: u8) ?prism.Color {
+    const col = std.enums.fromInt(prism.Color, b) orelse return null;
+    return if (col == .default) null else col;
+}
+fn elevationFromWire(b: u8) ?prism.theme.Elevation {
+    return switch (b) {
+        1 => .flat,
+        2 => .raised,
+        3 => .recessed,
+        else => null,
+    };
+}
+/// A setter's colour byte: the override (null for 0) or `error.Arg` for a byte that is not a `prism_color`.
+pub fn colorArg(b: u8) error{Arg}!?prism.Color {
+    const col = std.enums.fromInt(prism.Color, b) orelse return error.Arg;
+    return if (col == .default) null else col;
+}
+pub fn elevationArg(b: u8) error{Arg}!?prism.theme.Elevation {
+    if (b == 0) return null;
+    return elevationFromWire(b) orelse error.Arg;
+}
+fn rowStyleOf(node: *generated.Node, row: usize) prism.Style {
+    var out = PrismStyle{};
+    node.tree.in_draw += 1; // a draw-time callback: the tree's surface / session must not be freed or replaced under the pass
+    defer node.tree.in_draw -= 1;
+    _ = fire(node, "row_style_cb", .{ std.math.cast(u32, row) orelse std.math.maxInt(u32), &out });
+    return .{ .fg = colorFromWire(out.fg), .bg = colorFromWire(out.bg), .elevation = elevationFromWire(out.elevation) };
+}
+/// `List.row_style`'s shape (`ctx` the node); forwards to the registered `row_style_cb` with the row index.
+pub fn listRowStyleTrampoline(_: *const prism.List, index: usize, ctx: ?*anyopaque) prism.Style {
+    return rowStyleOf(@ptrCast(@alignCast(ctx.?)), index);
+}
+/// `TableView.row_style`'s shape; the callback gets the DATA row.
+pub fn tableRowStyleTrampoline(_: *const prism.TableView, row: prism.DataRow, ctx: ?*anyopaque) prism.Style {
+    return rowStyleOf(@ptrCast(@alignCast(ctx.?)), row.index());
+}
+/// `TreeView.row_style`'s shape; the callback gets the node's VISIBLE row.
+pub fn treeRowStyleTrampoline(tree: *const prism.TreeView, node_: *const prism.TreeNode, ctx: ?*anyopaque) prism.Style {
+    for (tree.rows, 0..) |r, i| {
+        if (r.node == node_) return rowStyleOf(@ptrCast(@alignCast(ctx.?)), i);
+    }
+    return .{};
+}
+/// `Copy.custom`'s shape: opens the tree's one `CopyOut` record over `out` for the callback, which fills it through
+/// `prism_copy_put`. A failed put is a failed copy.
+pub fn copyTrampoline(_: *prism.Control, out: *std.Io.Writer, ctx: ?*anyopaque) std.Io.Writer.Error!void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const rec = &node.tree.copy_out;
+    if (rec.writer != null) return; // a copy started from inside a copy callback: nothing
+    rec.* = .{ .writer = out };
+    defer rec.* = .{};
+    _ = fire(node, "copy_cb", .{@as(?*PrismCopyOut, @ptrCast(rec))});
+    if (rec.failed) return error.WriteFailed;
+}
+/// `on_copied`'s shape; the result crosses as its ordinal.
+pub fn copiedTrampoline(_: *prism.Control, result: prism.clipboard.Result, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    _ = fire(node, "copied_cb", .{@as(u8, @backingInt(result))});
 }
 
 /// `List.on_confirm`'s shape (`fn(*Control, index: usize, ctx) void`) — new in ABI minor 5.
@@ -1049,6 +1150,8 @@ pub const Tree = struct {
     /// The handle of the control the session reports hovered, cached beside it so the no-transition path —
     /// the common one in a move stream — costs no `controlToHandle` scan at all. Cleared with the session.
     hover_handle: ?*PrismControl = null,
+    /// The writer record a copy callback fills through `prism_copy_put` (A1); open only inside that callback.
+    copy_out: CopyOut = .{},
     /// The control `hover_handle` was resolved for. A frame that ran a layout pass re-resolves the hover
     /// under a still pointer, so the handle is refreshed whenever the session's hover differs from this.
     hover_ctl: ?*prism.Control = null,
@@ -1056,7 +1159,7 @@ pub const Tree = struct {
     /// (`PointerRouter.synth_context`), set by `prism_tree_set_context_synthesis` and carried into every
     /// session `prism_tree_layout_px` creates. Default on: a host that forwards only the buttons gets the request.
     synth_context: bool = true,
-    /// How the context request now running a row-context callback (`tableContextTrampoline` / `treeContextTrampoline`)
+    /// How the context request now running a row-context callback (`tableContextTrampoline` / `treeContextTrampoline` / `listContextTrampoline`)
     /// arrived, null outside one. `prism_contextmenu_open` reads it so a menu opened from that callback opens the
     /// way the request came (a keyboard request highlights the first item) without a new symbol; any other open is a
     /// pointer open.
@@ -1067,11 +1170,19 @@ pub const Tree = struct {
     /// `prism_tree_destroy`/`prism_tree_run` refuse (`PRISM_ERR_STATE`) while this is nonzero
     /// (prism_c.h item 5 — a callback may call almost anything on its tree, but not those two).
     in_callback: u32 = 0,
+    /// Depth counter of the callbacks that run FROM a render/paint pass (today only the row-style callback, `rowStyleOf`): the pass
+    /// is walking `tree.surface` / the pixel session, so every export that frees or replaces either (`prism_tree_layout*`,
+    /// `_frame*`, `_set_focus`, `_destroy`) or rewrites what the pass reads (`_set_system_colors`) returns `PRISM_ERR_STATE`
+    /// while this is nonzero (c-abi.md §9). A callback that re-lays the tree out would otherwise free the surface mid-render.
+    in_draw: u32 = 0,
     /// Depth counter of the pixel-seam routing exports that can run a handler (`prism_tree_pointer`, `_pointer_event`,
     /// `_pointer_wheel`, `_key_edge`, `_host_focus`, `_release_input`): each holds the `PixelSession` it routes
     /// into for the whole call, so `prism_tree_layout_px_opts` (which REPLACES and frees that session) is
     /// refused with `PRISM_ERR_STATE` while this is nonzero (c-abi.md section 9d).
     px_route: u32 = 0,
+    /// The host's own colours (`prism_tree_set_system_colors`, c-abi.md §9l): what a `sys_*` cell colour and the system theme resolve to on
+    /// the pixel seam. Lives here, not in the session, because `prism_tree_layout_px` replaces the session; the built-in classic light set until set.
+    system_colors: prism.SystemColors = prism.theme.classic_system_colors,
     /// The status behind the most recent NULL-returning constructor (`prism_tree_last_error`); cleared
     /// to `PRISM_OK` by the next successful one.
     last_error: i32 = PRISM_OK,
@@ -1131,7 +1242,7 @@ pub export fn prism_tree_new() callconv(.c) ?*PrismTree {
 
 pub export fn prism_tree_destroy(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.running or tree.in_callback > 0) return PRISM_ERR_STATE;
+    if (tree.running or tree.in_callback > 0 or tree.in_draw > 0) return PRISM_ERR_STATE;
     const alloc = tree.galloc;
     tree.deinit();
     alloc.destroy(tree);
@@ -1191,6 +1302,112 @@ pub export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callcon
         .hovered = ctrl.sem_state.hovered,
     };
     ctrl.invalidate(.visual);
+    return PRISM_OK;
+}
+// ── A1 (5.3): style, mnemonics, copy ─────────────────────────────────────────────────────────────
+/// The per-instance style override (`Control.style`), valid on every kind. `color` is a `prism_color` (0 = unset).
+pub export fn prism_control_set_fg(c: ?*PrismControl, color: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const col = colorArg(color) catch return PRISM_ERR_ARG;
+    node.control().style.fg = col;
+    node.control().invalidate(.visual);
+    return PRISM_OK;
+}
+pub export fn prism_control_set_bg(c: ?*PrismControl, color: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const col = colorArg(color) catch return PRISM_ERR_ARG;
+    node.control().style.bg = col;
+    node.control().invalidate(.visual);
+    return PRISM_OK;
+}
+/// `elevation` is a `prism_elevation`: 0 unset (the control type's own default), 1 flat, 2 raised, 3 recessed.
+pub export fn prism_control_set_elevation(c: ?*PrismControl, elevation: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const e = elevationArg(elevation) catch return PRISM_ERR_ARG;
+    node.control().style.elevation = e;
+    node.control().invalidate(.visual);
+    return PRISM_OK;
+}
+/// Whether this control's label (and semantic name) is `&`-marked text (`Control.mnemonics`). A labelled kind starts on.
+pub export fn prism_control_set_mnemonics(c: ?*PrismControl, on: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    node.control().mnemonics = on != 0;
+    node.control().invalidate(.measure); // the shown label changes width
+    return PRISM_OK;
+}
+
+const ListLike = union(enum) { list: *prism.List, table: *prism.TableView, tree: *prism.TreeView };
+/// The body of a List, TableView or TreeView: the kinds that copy their selection and take a row style.
+fn listLikeOf(node: *generated.Node) ?ListLike {
+    if (node.bodyOf(.list)) |b| return .{ .list = b };
+    if (node.bodyOf(.tableview)) |b| return .{ .table = b };
+    if (node.bodyOf(.treeview)) |b| return .{ .tree = b };
+    return null;
+}
+fn setCopyOf(lk: ListLike, v: prism.Copy) void {
+    switch (lk) {
+        inline else => |b| b.copy = v,
+    }
+}
+
+/// What the copy chord does on a List, TableView or TreeView: 0 the built-in selection text, 1 off (the key goes on).
+/// Replaces a `prism_control_on_copy` writer. `PRISM_ERR_KIND` on any other kind.
+pub export fn prism_control_set_copy(c: ?*PrismControl, mode: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const lk = listLikeOf(node) orelse return PRISM_ERR_KIND;
+    const v: prism.Copy = switch (mode) {
+        0 => .selection,
+        1 => .off,
+        else => return PRISM_ERR_ARG,
+    };
+    node.copy_cb = null;
+    setCopyOf(lk, v);
+    return PRISM_OK;
+}
+/// The app writes the copy text: `fn` calls `prism_copy_put` (any number of times) and a copy that wrote nothing copies
+/// nothing. NULL restores the built-in selection text. `PRISM_ERR_KIND` on a kind that does not copy.
+pub export fn prism_control_on_copy(c: ?*PrismControl, fn_: ?PrismCopyFn) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const lk = listLikeOf(node) orelse return PRISM_ERR_KIND;
+    node.copy_cb = fn_;
+    setCopyOf(lk, if (fn_ != null) .{ .custom = copyTrampoline } else .selection);
+    return PRISM_OK;
+}
+/// Append `len` bytes of UTF-8 to the copy text. Only inside a `PrismCopyFn` (else `PRISM_ERR_STATE`); the bytes are
+/// copied at the call. `PRISM_ERR_OOM` fails the copy.
+pub export fn prism_copy_put(out: ?*PrismCopyOut, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const rec: *CopyOut = @ptrCast(@alignCast(out orelse return PRISM_ERR_NULL));
+    const w = rec.writer orelse return PRISM_ERR_STATE;
+    if (len == 0) return PRISM_OK;
+    const p = ptr orelse return PRISM_ERR_NULL;
+    w.writeAll(p[0..len]) catch {
+        rec.failed = true;
+        return PRISM_ERR_OOM;
+    };
+    return PRISM_OK;
+}
+/// Told what the clipboard answered after a copy that offered text (`prism_clipboard_result`); NULL clears it.
+pub export fn prism_control_on_copied(c: ?*PrismControl, fn_: ?PrismCopiedFn) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const lk = listLikeOf(node) orelse return PRISM_ERR_KIND;
+    node.copied_cb = fn_;
+    const h: ?prism.OnCopied = if (fn_ != null) copiedTrampoline else null;
+    switch (lk) {
+        inline else => |b| b.on_copied = h,
+    }
+    return PRISM_OK;
+}
+/// One row-style hook for a List, TableView or TreeView (`PrismRowStyleFn`); NULL clears it.
+pub export fn prism_control_on_row_style(c: ?*PrismControl, fn_: ?PrismRowStyleFn) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const lk = listLikeOf(node) orelse return PRISM_ERR_KIND;
+    node.row_style_cb = fn_;
+    switch (lk) {
+        .list => |b| b.row_style = if (fn_ != null) listRowStyleTrampoline else null,
+        .table => |b| b.row_style = if (fn_ != null) tableRowStyleTrampoline else null,
+        .tree => |b| b.row_style = if (fn_ != null) treeRowStyleTrampoline else null,
+    }
+    node.control().invalidate(.visual);
     return PRISM_OK;
 }
 pub export fn prism_control_set_observe_cap(c: ?*PrismControl, cap: u16, tombstone: u8) callconv(.c) i32 {
@@ -1518,10 +1735,23 @@ pub export fn prism_propertygrid_on_commit(c: ?*PrismControl, fn_: ?PrismIndexSt
     return PRISM_OK;
 }
 
+/// TabControl's `selected_tab_style`: `fg` inks the selected tab's label (0 = the accent), `bg` fills it (0 = none).
+/// Both are `prism_color`; an out-of-range byte is `PRISM_ERR_ARG` and writes nothing.
+pub export fn prism_tabcontrol_set_selected_tab_style(c: ?*PrismControl, fg: u8, bg: u8) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    const b = node.bodyOf(.tabcontrol) orelse return PRISM_ERR_KIND;
+    const f = colorArg(fg) catch return PRISM_ERR_ARG;
+    const g = colorArg(bg) catch return PRISM_ERR_ARG;
+    b.selected_tab_style = .{ .fg = f, .bg = g };
+    node.control().invalidate(.visual);
+    return PRISM_OK;
+}
+
 // ── the headless seam (c-abi.md §9) ────────────────────────────────────────────────────────────────
 pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the surface is mid-render
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const needs_alloc = tree.surface == null or tree.surface.?.w != w or tree.surface.?.h != h;
@@ -1562,17 +1792,14 @@ fn cellPaint(tree: *Tree) void {
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.gate == null or tree.surface == null) return PRISM_ERR_STATE;
+    if (tree.gate == null or tree.surface == null or tree.in_draw > 0) return PRISM_ERR_STATE;
     // The gate implements exactly the contract this export documents: measure iff measure-dirty, arrange
     // iff arrange-dirty, paint iff visual-dirty, no-op if clean.
-    // R9/R10 (cabi review 01M1SQ5S3P): no control's measure/arrange/render invokes a C callback today
-    // (none of the five slice-1 or 14 new controls' vtable fns call `on_change`/an action), and
-    // `SubscriberList.notify` (reactivity/subscriber_list.zig) only ever calls `Control.invalidate` —
-    // never a C callback either — so this call cannot re-enter a C callback and `tree.in_callback`
-    // needs no guard here. If a future control's `on_invalidate`-shaped hook is ever wired to fire FROM
-    // a `render`/`notify` path, that path must gain the same `in_callback` bracketing the four
-    // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
-    // subscriber's own callback unsubscribes) becomes live at that point — see `c-abi.md`.
+    // The one C callback a render reaches is the row-style callback (List / TableView / TreeView `row_style`): it runs
+    // from this paint, inside `rowStyleOf`'s `in_draw` bracket, and a re-entrant `prism_tree_layout` / `_frame` from it
+    // would free or rewrite the surface being painted, so those return `PRISM_ERR_STATE` while `in_draw` is nonzero.
+    // `SubscriberList.notify` only ever calls `Control.invalidate`, never a C callback. A future draw-time callback must
+    // take the same `in_draw` bracket (R16, `notify`'s swap-remove-during-iterate hazard, becomes live with one).
     //
     // 01M1TT62Z: the root is only re-cleared + re-rendered when it is visual-dirty (the incremental
     // contract above) — a popup opened/closed since the last frame, or an entry's own repaint (a moved
@@ -1617,7 +1844,7 @@ pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismCo
     // (below), so a re-set is now VISIBLE to it rather than use-after-free — but re-pointing the focus
     // order out from under a loop mid-iteration is still surprising behavior a caller almost certainly
     // didn't intend from a callback; refuse it outright instead (defense in depth, per the fix note).
-    if (tree.running) return PRISM_ERR_STATE;
+    if (tree.running or tree.in_draw > 0) return PRISM_ERR_STATE;
     const given = sliceOfControls(controls, n) catch |e| return statusOf(e);
     const items = tree.galloc.alloc(*prism.Control, n) catch return PRISM_ERR_OOM;
     var i: usize = 0;
@@ -1661,6 +1888,16 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     // generation, so no bookkeeping is needed here.
     if (tree.overlay.routeKey(ks)) |consumed| {
         out.* = @intFromBool(consumed);
+        return PRISM_OK;
+    }
+    // Step 2a of `routeLoopKey`: an Alt+letter/digit chord goes to the focused control first, then to the access-key
+    // router over the focused control's tree; neither took it: 0 (a host may leave the chord to its platform).
+    if (prism.mnemonic_router.chordChar(ks)) |ch| {
+        var used = tree.ring.handleKey(ks);
+        if (!used) if (prism.mnemonic_router.scopeRoot(&tree.ring)) |root| {
+            used = prism.mnemonic_router.route(root, &tree.ring, ch, .{});
+        };
+        out.* = @intFromBool(used);
         return PRISM_OK;
     }
     // An arrow is the focused control's alone (`FocusRing.handleArrow`): a claimed arrow, a text caret's edge and
@@ -1709,6 +1946,7 @@ fn resolveThemes(tag: ThemeTag) struct { prism.Theme, prism.pixel_surface.PixelT
         .high_contrast => prism.theme.high_contrast,
         .classic => prism.theme.classic,
         .native => prism.theme.native,
+        .system => prism.theme.system_native,
     };
     if (t.pixel == null) t.pixel = .{};
     return .{ t, prism.pixel_surface.pixelThemeFrom(&t) };
@@ -1760,7 +1998,10 @@ comptime {
 /// face.
 fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.PixelSession.Config {
     var t, var pt = resolveThemes(v.tag);
-    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi };
+    // `pixelThemeFrom` points `pt.system` at the classic table; the host's pushed colours (`prism_tree_set_system_colors`)
+    // live in the tree, so every fixed pixel theme must read THEM (a `sys_*` role under NATIVE/DEFAULT/... is the host's).
+    pt.system = &tree.system_colors;
+    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi, .system = &tree.system_colors };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
         inline for (@typeInfo(prism.ColorToken).@"enum".field_names, 0..) |name, i| {
@@ -1791,7 +2032,9 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
         .font_8x8 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x8_metrics, o.font_scale),
     };
     cfg.theme = t;
-    cfg.ptheme = pt;
+    // The system theme keeps no fixed PixelTheme: the session derives it from `tree.system_colors` (`pixelThemeFromSys`) and re-derives it
+    // when the host reports new ones. Explicit caller colours pin the palette, as for any other base.
+    cfg.ptheme = if (v.tag == .system and o.flags & PRISM_PIXEL_OPT_COLORS == 0) null else pt;
     return cfg;
 }
 
@@ -1845,6 +2088,7 @@ pub export fn prism_tree_layout_px_opts(
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
     const opts = opts_ptr orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the session is mid-paint
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const checked = validatePixelOptions(opts) orelse return PRISM_ERR_ARG;
@@ -1882,9 +2126,7 @@ pub export fn prism_tree_layout_px_opts(
 pub export fn prism_tree_frame_px(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
-    // Same re-entrancy reasoning as `prism_tree_frame`: no control's measure/arrange/render invokes a C
-    // callback, so this needs no `in_callback` bracket (and a callback MAY repaint its own tree — item 5
-    // withholds only `destroy`/`run`).
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // same as `prism_tree_frame`: from a row-style callback the session is mid-paint
     //
     // An overlay change does not dirty the ROOT (an entry is a root of its own), so left alone a popup
     // opened since the last frame would never be drawn and a closed one never erased — exactly the case
@@ -2053,6 +2295,38 @@ pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i3
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     sess.hostFocus(focused != 0);
+    return PRISM_OK;
+}
+
+/// `prism_tree_set_system_colors` flags: bit 0 the dark scheme, bit 1 high contrast (the host's forced colours).
+pub const PRISM_SYSTEM_COLORS_DARK: u8 = 1;
+pub const PRISM_SYSTEM_COLORS_HIGH_CONTRAST: u8 = 2;
+
+/// Report the host's own colours (c-abi.md §9l): `colors` points at 8 `uint32_t`, `0x00RRGGBB`, in `core.ColorToken` order (bg, fg, accent,
+/// danger, hover, border, bevel_light, bevel_dark). They are what `PRISM_THEME_SYSTEM` and every `PRISM_COLOR_SYS_*` cell colour paint in on
+/// the pixel seam; a tree on any other theme with no `sys_*` colour repaints the same pixels. Valid before the first `prism_tree_layout_px`
+/// (they are taken by the session it creates) and at any time after: the surface repaints on the next frame, with no layout pass. Call it
+/// again whenever the host's colours change (the OS theme, high contrast, light and dark). An unknown flag bit is `PRISM_ERR_ARG` and changes
+/// nothing. Safe from any callback except a row-style one (`PRISM_ERR_STATE`: the paint in progress is reading the colours); otherwise it only
+/// marks the surface for repaint.
+pub export fn prism_tree_set_system_colors(t: ?*PrismTree, colors: ?[*]const u32, flags: u8) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const c = colors orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the paint reads these colours (tearing)
+    if (flags & ~(PRISM_SYSTEM_COLORS_DARK | PRISM_SYSTEM_COLORS_HIGH_CONTRAST) != 0) return PRISM_ERR_ARG;
+    tree.system_colors = .{
+        .bg = c[0] & 0xFFFFFF,
+        .fg = c[1] & 0xFFFFFF,
+        .accent = c[2] & 0xFFFFFF,
+        .danger = c[3] & 0xFFFFFF,
+        .hover = c[4] & 0xFFFFFF,
+        .border = c[5] & 0xFFFFFF,
+        .bevel_light = c[6] & 0xFFFFFF,
+        .bevel_dark = c[7] & 0xFFFFFF,
+        .scheme = if (flags & PRISM_SYSTEM_COLORS_DARK != 0) .dark else .light,
+        .high_contrast = flags & PRISM_SYSTEM_COLORS_HIGH_CONTRAST != 0,
+    };
+    if (tree.px) |sess| sess.systemColorsChanged();
     return PRISM_OK;
 }
 

@@ -73,6 +73,8 @@ pub const Accordion = struct {
         .render = headerRenderFn,
         .children = core.noopChildren,
         .paint = headerPaintFn,
+        .label = headerLabelFn,
+        .on_mnemonic = .{ .activate = headerMnemonicFn },
     };
 
     /// Public toggle action for section headers: lets an agent expand/collapse a section by verb.
@@ -92,10 +94,11 @@ pub const Accordion = struct {
             sec.header_ctrl = .{
                 .vtable = &header_vtable,
                 // role = .region: each section is a collapsible region; name = section title so the
-                // semantic projection identifies it ("region \"Alpha\" *checked" when expanded).
+                // semantic projection identifies it (a disclosure: `expanded`, never `checked`).
                 .role = .region,
                 .name = sec.title,
-                .sem_state = .{ .checked = sec.expanded }, // kept current by `toggle`: the projection reads it
+                .sem_state = .{ .expanded = sec.expanded }, // kept current by `toggle`: the projection reads it
+                .mnemonics = true,
                 .actions = &section_actions,
                 .on_keystroke = headerOnKeystroke,
             };
@@ -112,7 +115,7 @@ pub const Accordion = struct {
             for (self.sections) |*s| s.expanded = false;
         }
         sec.expanded = next;
-        for (self.sections) |*s| s.header_ctrl.sem_state.checked = s.expanded;
+        for (self.sections) |*s| s.header_ctrl.sem_state.expanded = s.expanded;
         self.control.invalidate(.measure);
     }
 
@@ -133,7 +136,7 @@ pub const Accordion = struct {
         for (self.sections) |*sec| {
             if (total_h +| header_h > avail.h) break;
             total_h +|= header_h;
-            const hdr_w: u16 = arrow_w +| ctx.textWidth(sec.title);
+            const hdr_w: u16 = arrow_w +| ctx.labelWidth(sec.title, sec.header_ctrl.mnemonics);
             max_w = @max(max_w, hdr_w);
             if (sec.expanded) {
                 const rem: u16 = avail.h -| total_h;
@@ -169,7 +172,7 @@ pub const Accordion = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Accordion = @fieldParentPtr("control", c);
         for (self.sections) |*sec| {
-            sec.header_ctrl.render(s);
+            sec.header_ctrl.renderAs(s, c.style); // a part: the accordion's style reaches its headers, not its content
             if (sec.expanded) {
                 const hdr = sec.header_ctrl.rect;
                 const content_y = hdr.y +| hdr.h;
@@ -209,7 +212,7 @@ pub const Accordion = struct {
         if (!self.control.paintEngages(theme)) return;
         _ = rect; // the frames are placed from each section's arranged header/content rects
 
-        const bevel = painter.bevelPairPx(theme, .raised);
+        const bevel = painter.bevelPairPx(theme, c.style.elevationOr(.raised));
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         const bottom = c.rect.y +| c.rect.h;
@@ -232,7 +235,7 @@ pub const Accordion = struct {
         const sec = sectionFromHeader(c);
         // arrow glyph + space: measure through ctx so pixel projections scale correctly.
         const arrow_w: u16 = ctx.textWidth("> ");
-        const w: u16 = @min(arrow_w +| ctx.textWidth(sec.title), avail.w);
+        const w: u16 = @min(arrow_w +| ctx.labelWidth(sec.title, c.mnemonics), avail.w);
         // Native: add bevel + control_pad so the header's bevel frame has room. Cell: line_height.
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
@@ -243,21 +246,26 @@ pub const Accordion = struct {
         if (r.w == 0 or r.h == 0) return;
         const base: Color = s.theme.color(.fg);
         const col: Color = if (c.focusLit(s.host_focused)) s.theme.color(.accent) else base;
-        disclosure.drawHeader(s, r, sec.expanded, sec.title, col);
+        disclosure.drawHeader(s, r, sec.expanded, sec.title, c.mnemonics, col);
     }
 
     /// Pixel-paint vtable body for a section HEADER sub-control (Projection 2) — a RAISED strip carrying a
     /// +/- expand marker (composed from `fillRect` bars: a horizontal bar always, plus a vertical bar when
     /// collapsed → "+"; just the horizontal → "-") and the section title inked fg (accent when focused).
     /// Engages on the a pixel theme. No-op fallback when not engaged.
-    fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+    fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, base_theme: *const Theme) void {
         const sec = sectionFromHeaderConst(c);
         const painter = PixelPainter.from(painter_opaque);
         // Gate on the pixel theme alone: the pixel dispatcher only reaches a header's `paint` when the
         // Accordion opted into native rendering, and a cell-only theme (`pixel == null`) must no-op (the
         // self-red-team crash case). We do NOT deref the section's `_accordion` back-pointer here — that
         // pointer can dangle when an Accordion is constructed by value (it is null until a `children()` walk seats it).
-        const m = if (theme.pixel) |px| px else return;
+        const m = if (base_theme.pixel) |px| px else return;
+        // The header is a part of the accordion: the accordion's style (read through the seated back-pointer)
+        // reaches it, as `renderAs` does in the cell projection.
+        const owner: core.Style = if (sec._accordion) |a| a.control.style else .{};
+        const themed = owner.themed(base_theme);
+        const theme = &themed;
 
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         if (r.w == 0 or r.h == 0) return;
@@ -265,7 +273,7 @@ pub const Accordion = struct {
         // Raised header strip.
         const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
+        const bevel = painter.bevelPairPx(theme, owner.elevationOr(.raised));
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
@@ -283,7 +291,7 @@ pub const Accordion = struct {
         // Title text, inked fg (accent when focused), to the right of the marker.
         const col: Color = if (c.focusLit(painter.ps.host_focused)) theme.color(.accent) else theme.color(.fg);
         const col_rgba = painter.resolveColor(col, false);
-        painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
+        painter.drawLabel(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, c.mnemonics, col_rgba, bg_rgba);
     }
 
     fn headerOnKeystroke(c: *Control, ks: Keystroke) bool {
@@ -294,6 +302,16 @@ pub const Accordion = struct {
             return true;
         }
         return false;
+    }
+
+    fn headerLabelFn(c: *const Control) []const u8 {
+        return sectionFromHeaderConst(c).title;
+    }
+
+    /// Alt+letter: toggle the section, as Enter does (no-op until a walk has seated the back-pointer).
+    fn headerMnemonicFn(c: *Control) void {
+        const sec = sectionFromHeader(c);
+        if (sec._accordion) |acc| acc.toggle(sec._index);
     }
 
     fn sectionFromHeader(c: *Control) *Section {
@@ -466,17 +484,16 @@ test "Accordion: section header semantic face — role=region, name=title, toggl
     try testing.expectEqual(core.Verb.toggle, hdr.actions[0].verb);
 }
 
-test "Accordion: header sem_state.checked = expanded (set at init, kept by toggle)" {
+test "Accordion: header sem_state.expanded = expanded, never checked (set at init, kept by toggle)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
-    // Before toggle: collapsed → checked = false, with no layout pass at all
-    try testing.expect(!secs[0].header_ctrl.sem_state.checked);
-    // Toggle: expanded → checked = true, again without a layout pass
+    try testing.expectEqual(@as(?bool, false), secs[0].header_ctrl.sem_state.expanded);
     acc.toggle(0);
-    try testing.expect(secs[0].header_ctrl.sem_state.checked);
-    acc.toggle(0);
+    try testing.expectEqual(@as(?bool, true), secs[0].header_ctrl.sem_state.expanded);
     try testing.expect(!secs[0].header_ctrl.sem_state.checked);
+    acc.toggle(0);
+    try testing.expectEqual(@as(?bool, false), secs[0].header_ctrl.sem_state.expanded);
 }
 
 test "Accordion: sectionToggleHandler expands section via invokeAction" {

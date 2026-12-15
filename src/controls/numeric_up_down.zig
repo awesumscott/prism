@@ -51,8 +51,6 @@ pub const NumericUpDown = struct {
     /// The bounded value (min, max, step, current value or bound signal). Reached through the accessors
     /// below; `min`/`max`/`value` are no longer public fields.
     range: RangeValue,
-    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
-    fg: ?Color = null,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// Number of decimal places shown (0 = whole numbers; clamped to 0..6 when formatted).
@@ -216,7 +214,7 @@ pub const NumericUpDown = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
-        const val_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
+        const val_col: Color = s.theme.ink(.{ .lit = c.focusLit(s.host_focused) });
         const spin_col = s.theme.color(.border);
 
         var buf: [64]u8 = undefined;
@@ -246,10 +244,10 @@ pub const NumericUpDown = struct {
 
         // 1) The value field — a SUNKEN (recessed) field over the left region.
         if (split.field.w != 0) {
-            const inner = painter.sunkenField(split.field, theme, m);
+            const inner = painter.sunkenField(split.field, theme, m, c.style.elevationOr(.recessed));
 
             // The formatted value text, inset by the bevel + pad. fg unfocused, accent focused.
-            const val_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
+            const val_color: Color = theme.ink(.{ .lit = c.focusLit(painter.ps.host_focused) });
             const val_rgba = painter.resolveColor(val_color, false);
             var buf: [64]u8 = undefined;
             const val_str = formatNumber(self.currentValue(), self.decimals, &buf);

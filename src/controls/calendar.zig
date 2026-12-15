@@ -101,8 +101,6 @@ pub const Calendar = struct {
     /// the control's own (`day.local`) or read through a bound `Signal(u8)` (`day.sig`). Read it with
     /// `currentDay()`; write it with `setDay`.
     day: Bound(u8) = Bound(u8).init(1),
-    /// Per-instance foreground override. null ⇒ theme fg.
-    fg: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -110,12 +108,17 @@ pub const Calendar = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
-        // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
-        // in native mode — keyboard day-navigation rides the focused control, not native clicks).
-        .native = .owner_draw,
+        // `.calendar`: a target that realizes the kind takes the model from the descriptor; one that does not (`realizes`
+        // false) draws this control's own `render` / `paint` as an island (display-only there: keyboard day-navigation rides the
+        // focused control, not native clicks).
+        .native = .{ .widget = widgetFn },
         .semanticValue = semanticValueFn,
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Calendar = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .calendar = .{ .year = self.year, .month = @backingInt(self.month), .day = self.currentDay() } } };
+    }
 
     /// A grid for `year`/`month` with day 1 selected. `error.InvalidDate` for a month outside 1..12 or a
     /// year outside 1..9999.
@@ -182,6 +185,8 @@ pub const Calendar = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
+        // A native month calendar has its own size (`PixelMetrics.calendar_min`, win32's `MCM_GETMINREQRECT`): the slot is the control's.
+        if (ctx.pixel) |m| if (m.calendar_min) |mn| return .{ .w = @min(mn.w, avail.w), .h = @min(mn.h, avail.h) };
         return .{
             .w = @min(naturalW(ctx), avail.w),
             .h = @min(ctx.nativeLinesH(CAL_ROWS, avail.h), avail.h),
@@ -202,7 +207,7 @@ pub const Calendar = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -274,7 +279,7 @@ pub const Calendar = struct {
         }
 
         // 3) Day cells, one grid row below the header. The selected day inks an accent-filled highlight.
-        const base: Color = theme.contentInk(self.fg, false);
+        const base: Color = theme.ink(.{});
         const base_rgba = painter.resolveColor(base, false);
         const accent_rgba = painter.fill(theme, .accent);
         const sel_text = painter.ink(theme, .bg);
@@ -408,7 +413,9 @@ test "Calendar: init defaults" {
     try testing.expectEqual(@as(u8, 1), cal.day.local);
     try testing.expectEqual(core.Role.group, cal.control.role);
     try testing.expect(cal.control.on_keystroke != null);
-    try testing.expect(cal.control.nativeWidget() == null);
+    const wgt = cal.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.calendar, wgt.kind());
+    try testing.expectEqual(core.NativeWidget.Date{ .year = 2025, .month = 6, .day = 1 }, wgt.payload.calendar);
 }
 
 test "Calendar: measure clamps to avail; zero avail → zero size" {

@@ -49,12 +49,34 @@ fn tabStubSelect(node: *Control, ctx: ?*anyopaque) void {
     if (i < tc.pages.len) tc.selectTab(i);
 }
 
+/// A tab stub: its label is the page title it carries as `name`; its chord selects that page (and focuses the TabControl).
+const tab_stub_vtable = Control.VTable{
+    .measure = core.noopMeasure,
+    .arrange = core.noopArrange,
+    .render = core.noopRender,
+    .children = core.noopChildren,
+    .label = tabStubLabel,
+    .on_mnemonic = .{ .activate = tabStubMnemonic },
+};
+
+fn tabStubLabel(c: *const Control) []const u8 {
+    return c.name;
+}
+
+fn tabStubMnemonic(c: *Control) void {
+    tabStubSelect(c, c.ctx);
+}
+
 pub const TabControl = struct {
     control: Control,
     pages: []const Page,
     /// The selected index (clamped to `pages.len - 1` on read): the control's own (`selected.local`) or,
     /// when a `*Signal(usize)` is bound via `bindSelected` for the reactive path, the signal's (`selected.sig`).
     selected: Bound(usize) = Bound(usize).init(0),
+    /// The selected tab's cell in the strip, laid over the control's own style (`Control.style`): `fg` inks its label
+    /// in place of the accent, `bg` fills the tab. The other tabs and the page keep the control's style; `elevation`
+    /// has no effect (the tab frame is the strip's). The focus cue stays above it.
+    selected_tab_style: core.Style = .{},
     /// Height of the tab strip in lines (cell ⇒ 1). Resolved in measure from the layout context; read by
     /// `arrangeFn` AND `paintFn` (both via `pageRect` below) — never re-derived independently, so the two
     /// cannot disagree on where the strip ends.
@@ -87,11 +109,16 @@ pub const TabControl = struct {
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+
+    /// Recover the `*TabControl` from its embedded control ONLY if `c` is genuinely one (its vtable matches).
+    pub fn fromControl(c: *Control) ?*TabControl {
+        return core.downcast(TabControl, c);
+    }
 
     pub fn init(pages: []const Page) TabControl {
         return .{
-            .control = .{ .vtable = &vtable, .role = .group, .on_keystroke = onKeystroke },
+            .control = .{ .vtable = &vtable, .role = .group, .on_keystroke = onKeystroke, .mnemonics = true },
             .pages = pages,
         };
     }
@@ -262,7 +289,7 @@ pub const TabControl = struct {
         // Each tab's span is captured into `tab_spans` — the shared source paintFn + tabAt read.
         var strip_w: u16 = 0;
         for (self.pages, 0..) |p, i| {
-            const span = tabCellWidth(ctx, p.title);
+            const span = tabCellWidth(ctx, p.title, c.mnemonics);
             if (i < MAX_TAB_TITLES) self.tab_spans[i] = span;
             strip_w +|= span;
         }
@@ -284,8 +311,8 @@ pub const TabControl = struct {
     }
 
     /// Width one tab occupies in the strip: " title " (a space pad on each side), in the ctx unit.
-    fn tabCellWidth(ctx: core.LayoutContext, title: []const u8) u16 {
-        return ctx.textWidth(" ") +| ctx.textWidth(title) +| ctx.textWidth(" ");
+    fn tabCellWidth(ctx: core.LayoutContext, title: []const u8, marked: bool) u16 {
+        return ctx.textWidth(" ") +| ctx.labelWidth(title, marked) +| ctx.textWidth(" ");
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -324,8 +351,10 @@ pub const TabControl = struct {
         const self: *const TabControl = @fieldParentPtr("control", c);
         const r = c.rect;
         const sel = self.selectedIndex();
-        const accent = s.theme.color(.accent);
         const fg = s.theme.color(.fg);
+        const sel_ink: Color = self.selected_tab_style.fg orelse s.theme.color(.accent);
+        const accent = sel_ink;
+        const sel_bg = self.selected_tab_style.bg;
         const strip_end = r.x +| r.w;
         var x = r.x;
 
@@ -336,8 +365,9 @@ pub const TabControl = struct {
         if (self.narrowSelected(r.x, strip_end)) |alone| {
             // Selected tab is off-screen — render it first (accent, clipped to strip_end).
             x = render.drawText(s, x, r.y, strip_end, " ", accent);
-            x = render.drawText(s, x, r.y, strip_end, self.pages[alone].title, accent);
+            x = render.drawLabel(s, x, r.y, strip_end, self.pages[alone].title, c.mnemonics, accent);
             const end = render.drawText(s, x, r.y, strip_end, " ", accent);
+            if (sel_bg) |bg| s.fillDefaultBg(.{ .x = r.x, .y = r.y, .w = end -| r.x, .h = 1 }, bg);
             render.focusCue(s, c, r.x, end, r.y); // the focused element is the selected tab
             if (self.selectedPage()) |pg| pg.render(s);
             return;
@@ -348,9 +378,12 @@ pub const TabControl = struct {
             const col: Color = if (i == sel) accent else fg; // selected tab highlighted via accent
             const x0 = x;
             x = render.drawText(s, x, r.y, strip_end, " ", col);
-            x = render.drawText(s, x, r.y, strip_end, p.title, col);
+            x = render.drawLabel(s, x, r.y, strip_end, p.title, c.mnemonics, col);
             x = render.drawText(s, x, r.y, strip_end, " ", col);
-            if (i == sel) render.focusCue(s, c, x0, x, r.y); // the focused element is the selected tab
+            if (i == sel) {
+                if (sel_bg) |bg| s.fillDefaultBg(.{ .x = x0, .y = r.y, .w = x -| x0, .h = 1 }, bg);
+                render.focusCue(s, c, x0, x, r.y); // the focused element is the selected tab
+            }
         }
         // Only the selected page paints (it was the only one arranged).
         if (self.selectedPage()) |pg| pg.render(s);
@@ -369,9 +402,11 @@ pub const TabControl = struct {
         // made any tree holding a TabControl read as permanently dirty to the frame scheduler.
         for (self.pages[0..n], 0..) |p, i| {
             self.sem_tabs[i] = Control{
-                .vtable = &core.semantic_stub_vtable,
+                .vtable = &tab_stub_vtable,
                 .role = .button,
                 .name = p.title,
+                .mnemonics = c.mnemonics,
+                .parent = c, // the chord focuses the TabControl through it; the rebuild must not drop what measure wired
                 .sem_state = .{ .selected = (i == sel) },
                 .actions = &tab_scroll_action,
                 .ctx = self,
@@ -408,8 +443,10 @@ pub const TabControl = struct {
         const edge_tl = bv.light;
         const edge_br = bv.dark;
         const face = painter.fill(theme, .bg);
+        const sel_theme = self.selected_tab_style.themed(theme);
+        const sel_face = painter.fill(&sel_theme, .bg);
         const fg = painter.ink(theme, .fg);
-        const accent = painter.ink(theme, .accent);
+        const accent = if (self.selected_tab_style.fg != null) painter.ink(&sel_theme, .fg) else painter.ink(theme, .accent);
 
         // Strip height + the page-panel rect are read from the single `pageRect` source (self.strip_h,
         // set at measure) rather than re-derived here — this used to independently recompute strip_h from
@@ -442,22 +479,29 @@ pub const TabControl = struct {
             const nsel = self.narrowSelected(rect.x, strip_end) orelse break :narrow_guard;
             // Selected tab is off-screen — paint it alone at the strip start (priority pass).
             const p = self.pages[nsel];
-            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
+            const text_w = @as(u32, painter.labelWidth(p.title, c.mnemonics));
             const captured: u32 = self.tab_spans[nsel]; // nsel < MAX_TAB_TITLES
             const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
             const tab_h = strip_h +| @as(u32, m.bevel_width); // selected tab always laps the page frame
             const tab = PixelRect{ .x = x, .y = rect.y, .w = @min(tab_w, strip_end -| x), .h = tab_h };
-            painter.fillRect(tab, face);
+            painter.fillRect(tab, sel_face);
             painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
-            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, accent, face);
+            painter.drawLabel(
+                x +| inset,
+                @as(u32, rect.y) +| @as(u32, m.control_pad) / 2,
+                p.title,
+                c.mnemonics,
+                accent,
+                sel_face,
+            );
             painter.focusCue(c, theme, tab, m);
             return;
         }
 
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
+            const text_w = @as(u32, painter.labelWidth(p.title, c.mnemonics));
             // The tab's width is its MEASURE-TIME span (" title " in the pixel ctx) — the same source
             // measure/tabAt use, so the painted strip and the hit map cannot drift (pre-unification
             // this used control_pad-based widths that disagreed with both). Fallback (tabs past
@@ -469,12 +513,13 @@ pub const TabControl = struct {
             // tabs stop at the strip baseline.
             const tab_h = if (selected) strip_h +| @as(u32, m.bevel_width) else strip_h;
             const tab = PixelRect{ .x = x, .y = rect.y, .w = @min(tab_w, strip_end -| x), .h = tab_h };
-            painter.fillRect(tab, face);
+            const tab_face = if (selected) sel_face else face;
+            painter.fillRect(tab, tab_face);
             painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
             const label_col = if (selected) accent else fg;
             // Center the label in the span (the span is " title "-derived, so this lands on the pad).
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
-            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
+            painter.drawLabel(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, c.mnemonics, label_col, tab_face);
             if (selected) painter.focusCue(c, theme, tab, m); // the focused element is the selected tab
             x +|= tab_w;
         }
@@ -1131,4 +1176,46 @@ test "TabControl: selection past the tab-span cap takes the normal path in rende
     tc.selectTab(31);
     _ = tc.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
     try testing.expectEqual(@as(?usize, 31), tc.narrowSelected(0, 20));
+}
+
+test "TabControl style: selected_tab_style inks and fills the selected tab only, in cells and pixels" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    var tc = TabControl.init(&.{
+        .{ .title = "One", .content = &a.control },
+        .{ .title = "Two", .content = &b.control },
+    });
+    tc.selected_tab_style = .{ .fg = .red, .bg = .blue };
+    _ = tc.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
+    tc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
+    var s = try Surface.init(testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    tc.control.render(&s);
+    // " One " is cells 0..5, " Two " is 5..10
+    try testing.expectEqual(Color.red, s.at(1, 0).fg);
+    try testing.expectEqual(Color.blue, s.at(1, 0).bg);
+    try testing.expect(s.at(6, 0).fg != Color.red);
+    try testing.expect(s.at(6, 0).bg != Color.blue);
+    try testing.expect(s.at(0, 2).bg != Color.blue); // the page is untouched
+
+    var ps = try PixelSurface.init(testing.allocator, 160, 64);
+    defer ps.deinit(testing.allocator);
+    paintTabNative(&tc, &ps, 160, 64);
+    const first: u32 = tc.tab_spans[0];
+    var red_in = false;
+    var blue_in = false;
+    var other = false;
+    var y: u32 = 0;
+    while (y < 64) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 160) : (x += 1) {
+            const px = ps.get(x, y);
+            const hit = px == pxt.rgbaOf(.red, false) or px == pxt.rgbaOf(.blue, true);
+            if (px == pxt.rgbaOf(.red, false) and x < first) red_in = true;
+            if (px == pxt.rgbaOf(.blue, true) and x < first) blue_in = true;
+            if (hit and x >= first) other = true;
+        }
+    }
+    try testing.expect(red_in and blue_in);
+    try testing.expect(!other);
 }

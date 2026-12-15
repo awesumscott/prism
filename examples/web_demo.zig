@@ -62,9 +62,17 @@ const App = struct {
     ctx_row: i32 = -1,
     /// How many times "Copy ID" has fired (the web check tells a keyboard-opened menu's Enter from a pointer-opened one's).
     copies: u32 = 0,
-    kids: [8]*prism.Control = undefined,
+    /// A radio group (three radios sharing `radio_sig`) and a toolbar (two buttons): each is one Tab stop with arrows inside.
+    radio_sig: prism.Signal(usize) = prism.Signal(usize).init(1),
+    radios: [3]prism.RadioButton = undefined,
+    radio_kids: [3]*prism.Control = undefined,
+    radio_row: prism.StackPanel = undefined,
+    tool_btns: [2]prism.Button = undefined,
+    tool_kids: [2]*prism.Control = undefined,
+    toolbar: prism.ToolBar = undefined,
+    kids: [10]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
-    focus: [7]*prism.Control = undefined,
+    focus: [12]*prism.Control = undefined,
 };
 
 const row_n = 10;
@@ -166,7 +174,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.* = .{
         .input = prism.TextInput.init(),
         .btn = prism.Button.init("Click me", &.{.{ .verb = .invoke, .handler = onClick }}),
-        .pause_btn = prism.Button.init("Pause", &.{.{ .verb = .invoke, .handler = onPause }}),
+        .pause_btn = prism.Button.init("&Pause", &.{.{ .verb = .invoke, .handler = onPause }}),
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
@@ -197,9 +205,26 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);
     a.pic.control.on_key_edge = onEdge;
-    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control, &a.slider.control, &a.viewer.control, &a.table.control };
+    const radio_labels = [3][]const u8{ "Small", "Medium", "Large" };
+    for (&a.radios, &a.radio_kids, radio_labels, 0..) |*r, *k, label, i| {
+        r.* = prism.RadioButton.init(label, i, &a.radio_sig);
+        k.* = &r.control;
+    }
+    a.radio_row = prism.StackPanel.init(&a.radio_kids);
+    a.radio_row.orientation = .horizontal;
+    a.radio_row.control.name = "Size";
+    const tool_labels = [2][]const u8{ "Bold", "Italic" };
+    for (&a.tool_btns, &a.tool_kids, tool_labels) |*b, *k, label| {
+        b.* = prism.Button.init(label, &.{.{ .verb = .invoke }});
+        k.* = &b.control;
+    }
+    a.toolbar = prism.ToolBar.init(&a.tool_kids);
+    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control, &a.slider.control, &a.viewer.control, &a.table.control, &a.radio_row.control, &a.toolbar.control };
     a.stack = prism.StackPanel.init(&a.kids);
-    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control, &a.slider.control, &a.viewer.control, &a.table.control };
+    a.focus = .{
+        &a.input.control,     &a.btn.control,       &a.pause_btn.control, &a.pic.control,          &a.slider.control,       &a.viewer.control, &a.table.control,
+        &a.radios[0].control, &a.radios[1].control, &a.radios[2].control, &a.tool_btns[0].control, &a.tool_btns[1].control,
+    };
     return &a.stack.control;
 }
 

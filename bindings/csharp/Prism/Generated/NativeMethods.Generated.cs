@@ -11,7 +11,7 @@ internal static unsafe partial class NativeMethods
     /// <summary>prism_c.h's PRISM_ABI_MINOR — the minor this binding's declarations were generated
     /// against. A native library reporting a lower minor lacks exports this file binds, so
     /// EnsureLoaded rejects it (c-abi.md §10a).</summary>
-    public const uint AbiMinor = 2u;
+    public const uint AbiMinor = 3u;
 
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was generated against. prism_abi_version() packs
     /// (major &lt;&lt; 16) | minor; the major must match exactly (c-abi.md §10a).</summary>
@@ -519,6 +519,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_list_on_confirm(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
 
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_list_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
     [LibraryImport(LibraryName)]
     public static partial nint prism_tableview_new(nint t, PrismTableColumnDesc* cols, nuint colsN,
         byte** cellPtrs, nuint* cellLens, nuint cellsN, nuint rowsN,
@@ -529,6 +532,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_tableview_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_column_style(nint c, uint col, byte fg, byte bg);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_header_style(nint c, byte fg, byte bg);
 
     [LibraryImport(LibraryName)]
     public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
@@ -571,6 +580,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_contextmenu_close_submenu(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new(nint t, nint child, byte theme);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_themed_new_colors(nint t, nint child, byte* colors, nuint n);
 
 }
 

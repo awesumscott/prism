@@ -289,6 +289,97 @@ internal static unsafe class Trampolines
 
     public static delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> RowContextFn => &RowContext;
 
+    /// <summary>`prism_style` (A1): a style as three bytes, 0 = unset in each.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PrismStyle
+    {
+        public byte Fg;
+        public byte Bg;
+        public byte Elevation;
+        public byte Pad;
+    }
+
+    /// <summary>`prism_row_style_fn` (A1): fills <c>*style</c> for the row, from the control's RowStyle callback.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void RowStyle(nint control, uint row, PrismStyle* style, nint user)
+    {
+        object? target = null;
+        PrismTree? drawing = null;
+        try
+        {
+            target = Target<object>(user);
+            if (target is IRowControlHooks h)
+            {
+                drawing = (target as Control)?.Tree;
+                drawing?.EnterDraw(); // the tree is mid-paint: a Layout / Frame / Dispose from here throws State
+                var s = h.RaiseRowStyle(row);
+                style->Fg = (byte)s.Foreground;
+                style->Bg = (byte)s.Background;
+                style->Elevation = (byte)s.Elevation;
+            }
+        }
+        catch (Exception ex)
+        {
+            Guard(target as Control, ex);
+        }
+        finally
+        {
+            drawing?.ExitDraw();
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, PrismStyle*, nint, void> RowStyleFn => &RowStyle;
+
+    /// <summary>`prism_copy_fn` (A1): writes the app's copy text through prism_copy_put.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Copy(nint control, nint @out, nint user)
+    {
+        object? target = null;
+        try
+        {
+            target = Target<object>(user);
+            var text = (target as IRowControlHooks)?.RaiseCopy();
+            if (!string.IsNullOrEmpty(text))
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                fixed (byte* p = bytes)
+                {
+                    NativeMethods.prism_copy_put(@out, p, (nuint)bytes.Length);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Guard(target as Control, ex);
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, nint, nint, void> CopyFn => &Copy;
+
+    /// <summary>`prism_copied_fn` (A1): the clipboard's answer, 0 ok, 1 sent, 2 unsupported, 3 failed.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Copied(nint control, byte result, nint user)
+    {
+        object? target = null;
+        try
+        {
+            target = Target<object>(user);
+            (target as IRowControlHooks)?.RaiseCopied(result switch
+            {
+                0 => ClipboardResult.Ok,
+                1 => ClipboardResult.Sent,
+                2 => ClipboardResult.Unsupported,
+                _ => ClipboardResult.Failed,
+            });
+        }
+        catch (Exception ex)
+        {
+            Guard(target as Control, ex);
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte, nint, void> CopiedFn => &Copied;
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void IndexStrChanged(nint control, uint index, byte* ptr, nuint len, nint user)
     {
@@ -454,6 +545,15 @@ internal interface ICellInvoked
 internal interface IRowContext
 {
     void RaiseContext(int? row, ushort x, ushort y);
+}
+
+/// <summary>Implemented by <see cref="RowControl"/> (List, TableView, TreeView): the row-style, copy-writer and copied hooks
+/// the trampolines dispatch to.</summary>
+internal interface IRowControlHooks
+{
+    Style RaiseRowStyle(uint row);
+    string? RaiseCopy();
+    void RaiseCopied(ClipboardResult result);
 }
 
 /// <summary>Implemented by a wrapper control whose per-item hook ALSO carries a str payload keyed by

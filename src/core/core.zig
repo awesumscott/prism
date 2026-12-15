@@ -21,16 +21,20 @@ pub const Instant = time.Instant;
 pub const Duration = time.Duration;
 pub const Tick = time.Tick;
 
-const theme = @import("theme.zig");
+pub const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
 pub const Palette = theme.Palette;
 pub const ColorToken = theme.ColorToken;
 pub const Density = theme.Density;
+pub const Scheme = theme.Scheme;
+pub const SystemColors = theme.SystemColors;
 pub const Elevation = theme.Elevation;
 pub const Bevel = theme.Bevel;
 pub const PixelMetrics = theme.PixelMetrics;
 pub const BevelDepth = theme.BevelDepth;
 pub const TabDisplayInset = theme.TabDisplayInset;
+pub const CalendarMin = theme.CalendarMin;
+pub const DateTimeMin = theme.DateTimeMin;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
 /// Chrome geometry — the authoritative pixel dimensions of a compositor title bar (bar_h + glyph pad).
@@ -60,6 +64,7 @@ pub const PUBLIC = control.PUBLIC;
 pub const ID_MAX = control.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Action = control.Action;
 pub const SemanticValue = control.SemanticValue;
+pub const SemanticCaret = control.SemanticCaret;
 pub const TypedStyle = control.TypedStyle;
 pub const formatTyped = control.formatTyped;
 pub const CapSet = control.CapSet;
@@ -98,6 +103,7 @@ pub const layout = @import("layout.zig");
 pub const LayoutContext = layout.LayoutContext;
 
 test {
+    _ = @import("mnemonic.zig");
     _ = @import("surface.zig");
     _ = geometry;
     _ = time;

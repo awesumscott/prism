@@ -170,6 +170,30 @@ export fn prism_web_translated(wire: u32) u32 {
     return @backingInt(a.translated(wire));
 }
 
+/// Access-key cues on (1, the default) or off (0): the underline under a mnemonic character and the mirror's `aria-keyshortcuts`.
+export fn prism_web_mnemonic_cues(on: u32) void {
+    const a = instance() orelse return;
+    a.mnemonicCues(on != 0);
+}
+
+/// The host's colours for the system theme, each `0x00RRGGBB`; `flags`: bit 0 the dark scheme, bit 1 forced colours (high contrast).
+/// Colours only: the surface repaints, nothing is measured again.
+export fn prism_web_system_colors(bg: u32, fg: u32, accent: u32, danger: u32, hover: u32, border: u32, bevel_light: u32, bevel_dark: u32, flags: u32) void {
+    const a = instance() orelse return;
+    a.systemColors(.{
+        .bg = bg & 0xFFFFFF,
+        .fg = fg & 0xFFFFFF,
+        .accent = accent & 0xFFFFFF,
+        .danger = danger & 0xFFFFFF,
+        .hover = hover & 0xFFFFFF,
+        .border = border & 0xFFFFFF,
+        .bevel_light = bevel_light & 0xFFFFFF,
+        .bevel_dark = bevel_dark & 0xFFFFFF,
+        .scheme = if (flags & 1 != 0) .dark else .light,
+        .high_contrast = flags & 2 != 0,
+    });
+}
+
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
 export fn prism_web_text_buf() u32 {
     const a = instance() orelse return 0;

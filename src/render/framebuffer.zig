@@ -83,7 +83,8 @@ comptime {
     // `Color` is `default` followed by the eight ANSI colours in ANSI order (black, red, green, yellow,
     // blue, magenta, cyan, white): `paletteIndex`, the compositor's SGR code and the VGA attribute all
     // derive from that order. Reordering `Color` fails here, not silently on screen.
-    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" };
+    // The `sys_*` roles follow, appended (`terminalRole`).
+    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "sys_accent", "sys_danger", "sys_hover", "sys_border", "sys_bevel_light", "sys_bevel_dark", "sys_bg", "sys_fg" };
     const fields = @typeInfo(Color).@"enum".field_names;
     std.debug.assert(fields.len == names.len);
     for (names, 0..) |n, i| {
@@ -92,8 +93,25 @@ comptime {
     }
 }
 
-/// Map a `Color` to a palette index 0..7 (ANSI order). `default` ⇒ black background / light-grey text.
+/// A `sys_*` role in a terminal-like surface (no host `SystemColors`): `sys_accent` yellow, `sys_danger` red,
+/// `sys_hover` cyan, `sys_border` the default foreground, `sys_bevel_light` white, `sys_bevel_dark` black, `sys_bg` / `sys_fg` the default colours. Null for
+/// a colour that is not a `sys_*` role. `sys_border`, `sys_bg` and `sys_fg` are `.default` (SGR 39 / 49); the rest are the named colour.
+pub fn terminalRole(c: Color) ?Color {
+    return switch (c) {
+        .sys_accent => .yellow,
+        .sys_danger => .red,
+        .sys_hover => .cyan,
+        .sys_border, .sys_bg, .sys_fg => .default,
+        .sys_bevel_light => .white,
+        .sys_bevel_dark => .black,
+        else => null,
+    };
+}
+
+/// Map a `Color` to a palette index 0..7 (ANSI order). `default` ⇒ black background / light-grey text. A `sys_*`
+/// role takes its `terminalRole` (so the cell tilemap, the VGA attribute and the SGR code agree on it).
 pub fn paletteIndex(c: Color, is_bg: bool) u3 {
+    if (terminalRole(c)) |r| return paletteIndex(r, is_bg);
     if (c == .default) return if (is_bg) 0 else 7;
     return @intCast(@backingInt(c) - 1);
 }
@@ -108,14 +126,27 @@ pub const default_palette = [8]u32{
 /// half of a wide glyph) paints background; the wide glyph is drawn in its own (left) cell, clipped —
 /// width-1 console fonts (the cell-on-framebuffer case) don't hit that.
 pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palette: *const [8]u32) void {
+    const Pal = struct {
+        palette: *const [8]u32,
+        fn resolveCell(self: @This(), c: Color, is_bg: bool) u32 {
+            return self.palette[paletteIndex(c, is_bg)];
+        }
+    };
+    presentThemed(surface, fb, font, Pal{ .palette = palette });
+}
+
+/// `present` with the colours resolved by `resolver.resolveCell(color, is_bg) u32` (`0x00RRGGBB`) instead of an eight-entry palette:
+/// a `pixel_surface.PixelTheme` answers it, so a host colour (`.default` under the system theme, a `sys_*` role) resolves to the
+/// host's own value and a named colour to the theme's palette. Duck-typed so this file keeps no dependency on the pixel surface.
+pub fn presentThemed(surface: *const Surface, fb: Framebuffer, font: BitmapFont, resolver: anytype) void {
     var y: u16 = 0;
     while (y < surface.h) : (y += 1) {
         var x: u16 = 0;
         while (x < surface.w) : (x += 1) {
             const cell = surface.at(x, y);
             const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(unicode.firstCodepoint(cell.glyph()));
-            const fg = palette[paletteIndex(cell.fg, false)];
-            const bg = palette[paletteIndex(cell.bg, true)];
+            const fg = resolver.resolveCell(cell.fg, false);
+            const bg = resolver.resolveCell(cell.bg, true);
             const base_x = @as(u32, x) * font.cellW();
             const base_y = @as(u32, y) * font.cellH();
             blitBitmapGlyph(
@@ -511,6 +542,15 @@ pub fn rasterizeToDib(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u
     if (pixels.len < n or n == 0) return 0;
     const fb = Framebuffer.init(pixels[0..n], w_px, h_px, w_px) catch return 0;
     present(surface, fb, font, palette);
+    return n;
+}
+
+/// `rasterizeToDib` through a resolver (`presentThemed`): the DIB of a surface whose colours are a theme's, host colours included.
+pub fn rasterizeToDibThemed(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u32, font: BitmapFont, resolver: anytype) usize {
+    const n = @as(usize, w_px) * @as(usize, h_px);
+    if (pixels.len < n or n == 0) return 0;
+    const fb = Framebuffer.init(pixels[0..n], w_px, h_px, w_px) catch return 0;
+    presentThemed(surface, fb, font, resolver);
     return n;
 }
 

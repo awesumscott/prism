@@ -32,20 +32,20 @@ pub const Expander = struct {
     content: *Control,
     /// Whether the content is currently visible (expanded).
     expanded: bool = false,
-    /// Per-instance foreground for the header text. null ⇒ theme fg/accent.
-    fg: ?Color = null,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
     /// The header height measure resolved (`nativeControlH`); arrange and paint read it, so the header is the
     /// measured one in every projection.
     _header_h: u16 = 1,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
+        .label = labelFn,
+        .on_mnemonic = .{ .activate = mnemonicFn },
         // widget = null — no direct native mapping in this wave
         .native = .owner_draw,
     };
@@ -55,30 +55,52 @@ pub const Expander = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
+                .name = title,
                 .on_keystroke = onKeystroke,
+                .mnemonics = true,
+                .sem_state = .{ .expanded = false },
             },
             .title = title,
             .content = content,
         };
     }
 
+    /// `c` as the `Expander` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Expander {
+        return core.downcast(Expander, c);
+    }
+
     /// Toggle between expanded and collapsed states. Invalidates at the measure level
     /// because the visible content height changes.
     pub fn toggle(self: *Expander) void {
         self.expanded = !self.expanded;
+        self.control.sem_state.expanded = self.expanded;
         self.control.invalidate(.measure);
+    }
+
+    /// The raw `&`-marked title (Control.mnemonics says whether it is read as marked).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const Expander = @fieldParentPtr("control", c);
+        return self.title;
+    }
+
+    /// Alt+letter: toggle, as Enter does.
+    fn mnemonicFn(c: *Control) void {
+        const self: *Expander = @fieldParentPtr("control", c);
+        self.toggle();
     }
 
     // ── header row height is ctx.nativeControlH, kept in `_header_h` ───────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Expander = @fieldParentPtr("control", c);
+        self.control.sem_state.expanded = self.expanded; // an app may write `expanded` directly; every projection follows a measure
         if (avail.h == 0) return .{ .w = 0, .h = 0 };
         const header_h = ctx.nativeControlH(avail.h);
         self._header_h = header_h;
         // Header width: arrow glyph + space + title, through ctx so a pixel projection scales it.
         const arrow_w: u16 = ctx.indicatorW("> ");
-        const header_w: u16 = arrow_w +| ctx.textWidth(self.title);
+        const header_w: u16 = arrow_w +| ctx.labelWidth(self.title, c.mnemonics);
 
         if (!self.expanded) {
             return .{
@@ -121,8 +143,8 @@ pub const Expander = struct {
         if (r.w == 0 or r.h == 0) return;
 
         // Header row: the tier's disclosure arrow (▸/▾ unicode, ►/▼ cp437, > / v ascii7), a space, the title.
-        const hdr_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
-        disclosure.drawHeader(s, r, self.expanded, self.title, hdr_col);
+        const hdr_col: Color = s.theme.ink(.{ .lit = c.focusLit(s.host_focused) });
+        disclosure.drawHeader(s, r, self.expanded, self.title, c.mnemonics, hdr_col);
 
         // Content (only when expanded and there's room below the header)
         if (self.expanded and r.h >= 2) {
@@ -164,8 +186,7 @@ pub const Expander = struct {
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         const bg_rgba = painter.fill(theme, .bg);
-        const hdr_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
-        const hdr_rgba = painter.resolveColor(hdr_color, false);
+        const hdr_rgba = painter.contentInk(theme, .{ .lit = c.focusLit(painter.ps.host_focused) });
         const marker_rgba = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);
@@ -186,7 +207,7 @@ pub const Expander = struct {
 
         // 2) The header label, to the right of the marker box.
         const label_x = r.x +| pad +| box_side +| @as(u32, m.control_pad);
-        painter.drawText(label_x, r.y +| pad, self.title, hdr_rgba, bg_rgba);
+        painter.drawLabel(label_x, r.y +| pad, self.title, c.mnemonics, hdr_rgba, bg_rgba);
 
         // 3) When expanded, a thin content frame below the header (the content child paints inside it).
         const header_h: u32 = self._header_h;
@@ -411,4 +432,16 @@ test "Expander native: the header is nativeControlH for measure, arrange and the
     var collapsed = Expander.init("Title", &content.control);
     const dw = collapsed.control.measure(.{ .w = 200, .h = 200 }, .{ .textWidthFn = wide, .line_height = 8 });
     try testing.expectEqual(@as(u16, 6 * ("> Title".len)), dw.w);
+}
+
+test "Expander: sem_state.expanded follows a direct write to `expanded` after a measure" {
+    var content = TextBlock.init("hello");
+    var exp = Expander.init("Section", &content.control);
+    try testing.expectEqual(@as(?bool, false), exp.control.sem_state.expanded);
+    exp.expanded = true;
+    _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(@as(?bool, true), exp.control.sem_state.expanded);
+    exp.expanded = false;
+    _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(@as(?bool, false), exp.control.sem_state.expanded);
 }

@@ -259,9 +259,9 @@ pub const GalleryView = struct {
 
         // header
         self.heading = prism.TextBlock.init("prism control gallery");
-        self.heading.fg = .green;
+        self.heading.control.style.fg = .green;
         self.sub = prism.TextBlock.init(opts.sub);
-        self.sub.fg = .cyan;
+        self.sub.control.style.fg = .cyan;
         self.sep0 = prism.Separator.init(.horizontal);
 
         // labels
@@ -277,13 +277,13 @@ pub const GalleryView = struct {
 
         // bound display values
         self.v_count = prism.TextBlock.init("");
-        self.v_count.fg = .yellow;
+        self.v_count.control.style.fg = .yellow;
         self.v_radio = prism.TextBlock.init("");
-        self.v_radio.fg = .yellow;
+        self.v_radio.control.style.fg = .yellow;
         self.v_combo = prism.TextBlock.init("");
-        self.v_combo.fg = .yellow;
+        self.v_combo.control.style.fg = .yellow;
         self.v_text_echo = prism.TextBlock.init("");
-        self.v_text_echo.fg = .yellow;
+        self.v_text_echo.control.style.fg = .yellow;
 
         // buttons — opaque-ctx command handlers
         self.btn_inc = prism.Button.init("  +  ", &.{.{ .verb = .invoke, .handler = onInc }});
@@ -398,7 +398,7 @@ pub const GalleryView = struct {
         }
         self.outer = prism.StackPanel.init(self.outer_kids[0..self.outer_n]);
         self.border = prism.Border.init(&self.outer.control);
-        self.border.fg = .blue;
+        self.border.control.style.fg = .blue;
 
         // focus ring
         self.focus_n = 0;

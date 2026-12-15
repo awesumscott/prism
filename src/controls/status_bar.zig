@@ -229,7 +229,7 @@ pub const StatusBar = struct {
 
         // 1) Recessed field fill + the sunken band frame; `inner` is the content rect (its origin is the
         //    first pane's text column). The lit/dark pair is recomputed for the etched pane dividers below.
-        const inner = painter.sunkenField(r, theme, m);
+        const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
         const dark = bevel.dark; // calculated shadow

@@ -137,6 +137,9 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
         .listbox,
         .slider,
         .numericupdown,
+        .calendar,
+        .datepicker,
+        .timepicker,
         .tab,
         .tree,
         .table,
@@ -151,6 +154,8 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
         .group,
         .statusbar,
         .rebar,
+        // A STATIC rule: nothing to focus.
+        .separator,
         .context_menu,
         .flyout_popup,
         .completion_list,

@@ -4,8 +4,8 @@
 //!
 //! **Layout**: cell: `[AB]` = 4 cells wide (bracket + 1–2 initials + bracket); h = 1 cell. Pixel: the
 //!   initials' text width + `2·fieldInset`, one `nativeControlH` row tall.
-//! **Colors**: the initials ink the theme `bg` color (inverted); the brackets/background cell inks
-//!   the theme `accent` — so it reads as a colored avatar chip. Caller can override via `fg`.
+//! **Colors**: the chip (the cell brackets and fill, the pixel disc) is `style.bg`, else the theme `accent`; the initials
+//!   are `style.fg`, else the theme `bg` (inverted) — so it reads as a colored avatar chip. Same in both projections.
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.
 //! **Design call**: we limit to 2 initials max (truncated silently); longer strings render clipped.
 
@@ -28,8 +28,6 @@ pub const Avatar = struct {
     control: Control,
     /// The initials to display (1–2 chars; longer strings are silently clipped to 2).
     initials: []const u8,
-    /// Per-instance background/fill color. null ⇒ theme `accent`.
-    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -39,6 +37,7 @@ pub const Avatar = struct {
         .paint = paintFn,
         // widget = null — composite cell only
         .native = .owner_draw,
+        .paints_own_bg = true, // the disc takes `style.bg`; the corners keep the parent's background
     };
 
     pub fn init(initials: []const u8) Avatar {
@@ -75,10 +74,11 @@ pub const Avatar = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
 
-        // Fill color: caller override or the theme's accent (the "colored chip" identity).
-        const fill: Color = self.fill orelse s.theme.color(.accent);
-        // Inverted: text inks the surface background color so it reads as "light text on dark chip".
-        const text_col: Color = s.theme.color(.bg);
+        // Fill color: `style.bg` or the theme's accent (the "colored chip" identity).
+        const fill: Color = c.style.bg orelse s.theme.color(.accent);
+        // Inverted: text inks the surface background color so it reads as "light text on dark chip"; a style names the ink
+        // (`style.fg`, or the theme's `fg` when only `bg` is set: a styled `bg` is the chip, not the ink).
+        const text_col: Color = if (c.style.hasColors()) s.theme.ink(.{}) else s.theme.color(.bg);
 
         var x = render.drawText(s, r.x, r.y, end, "[", fill);
         // The initials sit on the fill (bg ink over the chip colour); an unfilled cell would hide them.
@@ -101,10 +101,10 @@ pub const Avatar = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // The face fill: the per-instance override wins, else the theme accent (the "colored chip" identity).
-        const fill_color: Color = self.fill orelse theme.color(.accent);
+        // The face fill: `style.bg`, else the theme accent (the "colored chip" identity).
+        const fill_color: Color = c.style.bg orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.ink(theme, .bg); // inverted: initials in bg color
+        const text_rgba = if (c.style.hasColors()) painter.contentInk(theme, .{}) else painter.ink(theme, .bg); // inverted: initials in bg color unless the style names an ink
         _ = m; // bevel metrics unused — disc has no bevel frame
 
         // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.
@@ -113,7 +113,8 @@ pub const Avatar = struct {
         // fillCircle spans cx-radius..cx+radius inclusive (2r+1 px), so (side-1)/2 keeps the disc in the rect.
         const radius = (@min(r.w, r.h) -| 1) / 2;
         // First flood the bounding square with bg so corners outside the disc are cleared.
-        painter.fillRect(r, painter.fill(theme, .bg));
+        // (With a `style.bg` the disc is that colour and the corners keep what the parent painted: `paints_own_bg`.)
+        if (c.style.bg == null) painter.fillRect(r, painter.fill(theme, .bg));
         painter.fillCircle(cx, cy, radius, fill_rgba);
 
         // 2) The initials, centered within the disc, in the bg color.
@@ -206,18 +207,28 @@ test "Avatar: render — brackets in accent, initials in bg (inverted chip)" {
     try testing.expectEqual(core.Color.yellow, s.at(3, 0).fg); // bracket = accent
 }
 
-test "Avatar: explicit fill override replaces accent for brackets" {
+test "Avatar: style.bg is the chip in the cell render, style.fg the initials" {
     const restore = glyphs.force(.ascii7);
     defer restore.restore();
 
     var a = Avatar.init("SC");
-    a.fill = .cyan; // explicit fill override
+    a.control.style = .{ .bg = .cyan, .fg = .magenta };
     _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
     a.control.render(&s);
-    try testing.expectEqual(core.Color.cyan, s.at(0, 0).fg); // bracket uses explicit fill
+    try testing.expectEqual(core.Color.cyan, s.at(0, 0).fg); // bracket takes style.bg
+    try testing.expectEqual(core.Color.cyan, s.at(1, 0).bg); // the initials sit on it
+    try testing.expectEqual(core.Color.magenta, s.at(1, 0).fg); // ...inked style.fg
+
+    // bg alone: the initials do not vanish into the chip (the theme's fg, not the styled bg)
+    a.control.style = .{ .bg = .cyan };
+    var s2 = try Surface.init(testing.allocator, 20, 1);
+    defer s2.deinit(testing.allocator);
+    a.control.render(&s2);
+    try testing.expectEqual(core.Color.cyan, s2.at(1, 0).bg);
+    try testing.expect(s2.at(1, 0).fg != core.Color.cyan);
 }
 
 test "Avatar: role = .label, widget = null, name = initials" {
@@ -269,6 +280,37 @@ test "Avatar native paint: a filled accent disc face + the initials inked (defin
         }
     }
     try testing.expect(found); // the initials are inked on the face
+}
+
+test "Avatar native paint: style.bg is the disc and style.fg the initials (the cell render's rule)" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 48);
+    defer ps.deinit(testing.allocator);
+    var a = Avatar.init("JD");
+    a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
+    a.control.style = .{ .bg = .cyan, .fg = .magenta };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
+    a.control.paint(&painter, a.control.rect, &pxt.native_theme);
+    try testing.expectEqual(pxt.rgbaOf(.cyan, true), ps.get(10, 35)); // the disc is style.bg, not the accent
+    var ink = false;
+    for (ps.pixels) |p| {
+        if (p == pxt.rgbaOf(.magenta, false)) ink = true;
+    }
+    try testing.expect(ink); // the initials are style.fg
+}
+
+test "Avatar through paintNode: a styled Avatar stays a round disc, corner = the parent's bg, centre = style.bg" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 48);
+    defer ps.deinit(testing.allocator);
+    var adapter = try pixel_surface.CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    const parent_bg: Rgba = 0xFF445566; // what the parent painted behind the avatar
+    for (ps.pixels[0 .. 48 * 48]) |*p| p.* = parent_bg;
+    var a = Avatar.init("JD");
+    a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
+    a.control.style = .{ .bg = .cyan };
+    pixel_surface.paintControl(&a.control, &ps, &pxt.native_theme, &adapter);
+    try testing.expectEqual(parent_bg, ps.get(1, 1)); // outside the disc: the surrounding background, not style.bg
+    try testing.expectEqual(pxt.rgbaOf(.cyan, true), ps.get(10, 35)); // inside it: style.bg
 }
 
 test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

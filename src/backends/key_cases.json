@@ -385,7 +385,7 @@
   {
    "name": "a Private Use glyph",
    "page": {
-    "key": "\uf003"
+    "key": ""
    },
    "host": {
     "key": "a",
@@ -400,7 +400,7 @@
   {
    "name": "an astral scalar",
    "page": {
-    "key": "\ud83d\ude00"
+    "key": "😀"
    },
    "host": {
     "key": "a",
@@ -493,7 +493,7 @@
    }
   },
   {
-   "name": "Alt+a is a chord the host declines, not text",
+   "name": "Alt+a is the access-key chord",
    "page": {
     "key": "a",
     "altKey": true
@@ -504,10 +504,14 @@
     "char": 97,
     "text_focused": true
    },
-   "expect": null
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "a"
+   }
   },
   {
-   "name": "Alt+Shift+a is declined too",
+   "name": "Alt+Shift+a is the access-key chord",
    "page": {
     "key": "A",
     "altKey": true,
@@ -519,10 +523,14 @@
     "char": 65,
     "text_focused": true
    },
-   "expect": null
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "as"
+   }
   },
   {
-   "name": "Alt+a is a chord the host declines, not text (no text field focused)",
+   "name": "Alt+a is the access-key chord (no text field focused)",
    "page": {
     "key": "a",
     "altKey": true
@@ -533,10 +541,14 @@
     "char": 97,
     "text_focused": false
    },
-   "expect": null
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "a"
+   }
   },
   {
-   "name": "Alt+Shift+a is declined too (no text field focused)",
+   "name": "Alt+Shift+a is the access-key chord (no text field focused)",
    "page": {
     "key": "A",
     "altKey": true,
@@ -548,19 +560,136 @@
     "char": 65,
     "text_focused": false
    },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "as"
+   }
+  },
+  {
+   "name": "Alt+7 is the access-key chord on a digit",
+   "page": {
+    "key": "7",
+    "code": "Digit7",
+    "altKey": true
+   },
+   "host": {
+    "key": "digit7",
+    "mods": "a",
+    "char": 55,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "digit7",
+    "dom": "Digit7",
+    "mods": "a"
+   }
+  },
+  {
+   "name": "Alt+Numpad1 (a Windows Alt-code digit) is no chord and no text",
+   "page": {
+    "key": "1",
+    "code": "Numpad1",
+    "altKey": true
+   },
+   "host": {
+    "key": "numpad1",
+    "mods": "a",
+    "char": 49,
+    "text_focused": false
+   },
    "expect": null
+  },
+  {
+   "name": "Alt+a on AZERTY (the A character sits on the physical Q key) is the chord of the letter",
+   "page": {
+    "key": "a",
+    "code": "KeyQ",
+    "altKey": true
+   },
+   "host": {
+    "key": "q",
+    "mods": "a",
+    "char": 97,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "a"
+   }
+  },
+  {
+   "name": "Alt+ф on a Cyrillic layout (Windows/Linux) is the chord of the physical A key",
+   "page": {
+    "key": "ф",
+    "code": "KeyA",
+    "altKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "a",
+    "char": 1092,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "a"
+   }
+  },
+  {
+   "name": "Alt+Shift+Ф on a Cyrillic layout is the chord too",
+   "page": {
+    "key": "Ф",
+    "code": "KeyA",
+    "altKey": true,
+    "shiftKey": true
+   },
+   "host": {
+    "key": "a",
+    "mods": "as",
+    "char": 1060,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "a",
+    "dom": "KeyA",
+    "mods": "as"
+   }
+  },
+  {
+   "name": "Alt+3 on a Greek layout key reaching a non-ASCII digit row character is the physical digit chord",
+   "page": {
+    "key": "γ",
+    "code": "Digit3",
+    "altKey": true
+   },
+   "host": {
+    "key": "digit3",
+    "mods": "a",
+    "char": 947,
+    "text_focused": false
+   },
+   "expect": {
+    "chord": "digit3",
+    "dom": "Digit3",
+    "mods": "a"
+   }
   },
   {
    "name": "macOS Option+a types its composed character",
    "page": {
     "key": "å",
-    "altKey": true
+    "altKey": true,
+    "apple": true
    },
    "host": {
     "key": "a",
     "mods": "a",
     "char": 229,
-    "text_focused": false
+    "text_focused": false,
+    "apple": true
    },
    "expect": {
     "text": 229
@@ -584,9 +713,9 @@
    }
   },
   {
-   "name": "Ctrl+c on a Cyrillic layout (the key types \u0441) is Ctrl+C, by the physical key",
+   "name": "Ctrl+c on a Cyrillic layout (the key types с) is Ctrl+C, by the physical key",
    "page": {
-    "key": "\u0441",
+    "key": "с",
     "code": "KeyC",
     "ctrlKey": true
    },
@@ -605,7 +734,7 @@
   {
    "name": "Ctrl+Shift+c on a Cyrillic layout is the browser's, like the Latin one",
    "page": {
-    "key": "\u0421",
+    "key": "С",
     "code": "KeyC",
     "ctrlKey": true,
     "shiftKey": true

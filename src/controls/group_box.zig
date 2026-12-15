@@ -31,20 +31,25 @@ pub const GroupBox = struct {
     control: Control,
     child: *Control,
     title: []const u8 = "",
-    fg: ?Color = null, // per-instance frame/title override; null ⇒ read the theme's border/fg
-    /// Bevel affordance (Enix's theming.md elevation), same contract as `Border`: `.flat` (default) keeps the
-    /// plain `border`-token frame (today's look); `.raised`/`.recessed` ink top/left vs bottom/right in
-    /// the theme's bevel tokens. The title always inks the `fg` token (it's content, not a bevel edge).
-    elevation: core.Elevation = .flat,
+    // Frame/title colour: `control.style.fg` (null ⇒ the theme's border / fg). Bevel: `control.style.elevation`, same
+    // contract as `Border`: `.flat` (default) keeps the plain `border`-token frame in cells and the etched groove in
+    // pixels; `.raised`/`.recessed` draw a bevel in the pixel paint (the cell frame stays one colour). The title
+    // always inks the `fg` token (it's content, not a bevel edge).
     // Frame inset, resolved in measure (one glyph wide × one line tall), reused by arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .label = labelFn };
+
+    /// The raw `&`-marked title (Control.mnemonics says whether it is read as marked); a chord focuses the first field inside.
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        return self.title;
+    }
 
     pub fn init(title: []const u8, child: *Control) GroupBox {
         return .{
-            .control = .{ .vtable = &vtable, .role = .group, .name = title },
+            .control = .{ .vtable = &vtable, .role = .group, .name = title, .mnemonics = true },
             .child = child,
             .title = title,
         };
@@ -64,7 +69,7 @@ pub const GroupBox = struct {
         const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
         // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
-        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
+        const title_w: u16 = if (self.title.len == 0) 0 else ctx.labelWidth(self.title, c.mnemonics) +| (2 *| self.inset_w);
         const content_w = @max(m.child.w, title_w);
         return .{ .w = content_w +| m.dw, .h = m.child.h +| m.dh };
     }
@@ -86,14 +91,14 @@ pub const GroupBox = struct {
         // projection: the whole frame inks in ONE uniform color (a top/left-lit vs bottom/right-shadowed
         // box reads as a bug in ASCII and the shadow edge vanished on a black bg); elevation light/dark is
         // reserved for the pixel-native renderer.
-        const edge: Color = self.fg orelse s.theme.color(.border);
+        const edge: Color = c.style.fg orelse s.theme.color(.border);
         frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
         // The TOP edge carries the title: the frame's own edge stays as the one-glyph lead-in, then the
         // title (always in the theme fg - content, not a bevel edge) is inset over it, clipped at the far
         // corner (drawText never half-draws a wide glyph); the rest of the edge stays as drawn.
         const title_x = r.x +| 2;
         if (self.title.len != 0 and title_x < right) {
-            _ = render.drawText(s, title_x, r.y, right, self.title, s.theme.contentInk(self.fg, false));
+            _ = render.drawLabel(s, title_x, r.y, right, self.title, c.mnemonics, s.theme.ink(.{}));
         }
         self.child.render(s);
     }
@@ -121,28 +126,28 @@ pub const GroupBox = struct {
 
         // The etched groove. An explicit fg override forces a single-color frame; otherwise the etched
         // light/dark pair gives the engraved USER32 look.
-        const bevel = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
-        const lit_c = if (self.fg) |fg| painter.resolveColor(fg, false) else bevel.light;
-        const dark_c = if (self.fg) |fg| painter.resolveColor(fg, false) else bevel.dark;
+        const elevation = c.style.elevationOr(.flat);
+        const bevel = painter.bevelPairPx(theme, if (elevation == .flat) .raised else elevation); // lit from bevel_light, shadow calculated
+        const lit_c = if (c.style.fg) |fg| painter.resolveColor(fg, false) else bevel.light;
+        const dark_c = if (c.style.fg) |fg| painter.resolveColor(fg, false) else bevel.dark;
         // The groove starts half a line down so the title (which straddles the top edge) can notch into it,
         // the classic group box geometry: the frame's top runs through the vertical middle of the title row.
         const line_h = @as(u32, painter.ps.metrics.line_height);
         const notch_y = line_h / 2; // the groove rides the title's mid-line
         const frame = PixelRect{ .x = r.x, .y = r.y +| notch_y, .w = r.w, .h = r.h -| notch_y };
-        painter.etchedFrame(frame, lit_c, dark_c);
+        if (elevation == .flat) painter.etchedFrame(frame, lit_c, dark_c) else painter.bevelFrame(frame, lit_c, dark_c, m.bevel_width);
 
         // The title, notched into the top edge: clear a gap in the groove (paint bg over it) then ink the
         // text. Offset by control_pad + a lead-in so it sits inside the left corner, USER32-style.
         if (self.title.len != 0) {
             const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(self.title));
+            const text_w = @as(u32, painter.labelWidth(self.title, c.mnemonics));
             const bg = painter.fill(theme, .bg);
-            const title_col = theme.contentInk(self.fg, false);
-            const title_rgba = painter.resolveColor(title_col, false);
+            const title_rgba = painter.contentInk(theme, .{});
             const tx = r.x +| lead;
             // Clear the groove behind the title (a small bg gap), then draw the text over it.
             painter.fillRect(.{ .x = tx -| 1, .y = r.y, .w = text_w +| 2, .h = line_h }, bg);
-            painter.drawText(tx, r.y, self.title, title_rgba, bg);
+            painter.drawLabel(tx, r.y, self.title, c.mnemonics, title_rgba, bg);
         }
     }
 };
@@ -238,7 +243,7 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
     defer restore.restore();
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
-    gb.elevation = .raised;
+    gb.control.style.elevation = .raised;
     const custom = core.Theme{
         .bg = .black,
         .fg = .cyan,

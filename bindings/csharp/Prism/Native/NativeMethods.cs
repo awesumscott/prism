@@ -207,6 +207,39 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_control_set_role(nint c, byte role);
 
+    /// <summary>The per-instance style override, valid on every kind (A1, ABI 5.3). A <c>prism_color</c> / <c>prism_elevation</c> byte; 0 unsets.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_set_fg(nint c, byte color);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_set_bg(nint c, byte color);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_set_elevation(nint c, byte elevation);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_set_mnemonics(nint c, byte on);
+
+    /// <summary>The copy chord on a List, TableView or TreeView (PRISM_ERR_KIND elsewhere): the mode, the writer, the result hook,
+    /// and the row-style hook.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_set_copy(nint c, byte mode);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_on_copy(nint c, delegate* unmanaged[Cdecl]<nint, nint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_copy_put(nint @out, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_on_copied(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_control_on_row_style(nint c, delegate* unmanaged[Cdecl]<nint, uint, Trampolines.PrismStyle*, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tabcontrol_set_selected_tab_style(nint c, byte fg, byte bg);
+
     [LibraryImport(LibraryName)]
     public static partial int prism_control_set_name(nint c, byte* ptr, nuint len);
 
@@ -371,6 +404,12 @@ internal static unsafe partial class NativeMethods
     /// <summary>prism_tree_take_composition_cancel — 1 once after prism committed a composition on an internal focus move.</summary>
     [LibraryImport(LibraryName)]
     public static partial byte prism_tree_take_composition_cancel(nint t);
+
+    /// <summary>prism_tree_set_system_colors — the host's own colours for the pixel seam (c-abi.md §9l, ABI 5.3):
+    /// <c>colors</c> points at 8 <c>uint</c> 0x00RRGGBB (bg, fg, accent, danger, hover, border, bevel light, bevel dark);
+    /// <c>flags</c> bit 0 dark, bit 1 high contrast. An unknown flag bit is PRISM_ERR_ARG.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_set_system_colors(nint t, uint* colors, byte flags);
 
     /// <summary>prism_tree_pointer_event — one event of the pointer device (c-abi.md §9d, ABI 4.4). An unknown
     /// kind/button or unknown buttons/mods bit is PRISM_ERR_ARG and nothing is routed; *out_flags are

@@ -166,7 +166,9 @@ pub const Options = struct {
     /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
     title: []const u8 = "prism",
     /// The browser host's themes and looks (`.window` on wasm; every other target ignores them). `theme`
-    /// null is `prism.theme.native`; `policy` picks the native or cell look; `font` the face.
+    /// null is `prism.theme.system_native` (the host's own colours, the native look); `policy` picks the native
+    /// or cell look; `font` the face. The hosted `.terminal` arm takes it too, null being `prism.theme.system`
+    /// there (the terminal's own colours), as do the render-to-buffer `.window` sinks (`renderToFramebuffer` / `renderToPixelSurface`); only the Enix arm, which owns its surfaces, keeps `prism.theme.default` as its identity.
     theme: ?prism.Theme = null,
     policy: prism.pixel_surface.BackendPolicy = .{},
     font: Font = .bitmap,
@@ -341,6 +343,7 @@ fn terminalOptions(opts: Options) terminal.RunOptions {
         .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
         .mouse = opts.mouse,
         .caps = opts.caps,
+        .theme = opts.theme,
     };
 }
 
@@ -598,7 +601,7 @@ fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) Run
 /// `PixelSession.Config` from `opts`, for either pixel host.
 fn pixelSessionConfig(opts: Options, ring: ?*prism.FocusRing) prism.PixelSession.Config {
     var sc = prism.PixelSession.Config{
-        .theme = opts.theme orelse prism.theme.native,
+        .theme = opts.theme orelse prism.theme.system_native,
         .policy = opts.policy,
         .ring = ring,
         .overlay = opts.overlay,
@@ -622,8 +625,10 @@ fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Option
     // Enix `window` arm drives (Control tree → cell render → CellAdapter → truecolor pixel buffer,
     // theme-resolved). On Enix the resulting pixel buffer is handed to the compositor window backing;
     // here (no compositor) we emit the one-line summary, the buffer host-exercised + test-inspectable.
+    // No theme is the system theme (the host's colours), as on every hosted surface; a set theme is the program's.
+    const theme = opts.theme orelse prism.theme.system;
     if (sink == .pixel) {
-        var ps_store = try renderToPixelSurface(alloc, root, opts.width, opts.height);
+        var ps_store = try renderToPixelSurface(alloc, root, opts.width, opts.height, &theme);
         defer ps_store.deinit(alloc);
         // Not under `zig build test`: Zig 0.17's build runner prints any test step's stderr followed by a
         // "failed command:" line even when every test passes, which read as a flaky failure (01M93YM1Z).
@@ -634,7 +639,7 @@ fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Option
         return;
     }
 
-    var fb_store = try renderToFramebuffer(alloc, root, opts.width, opts.height);
+    var fb_store = try renderToFramebuffer(alloc, root, opts.width, opts.height, &theme);
     defer fb_store.deinit(alloc);
     const fb = fb_store.framebuffer();
 
@@ -652,8 +657,10 @@ fn renderWindowSink(alloc: std.mem.Allocator, root: *prism.Control, opts: Option
 }
 
 /// The reusable host render-to-buffer: lay the tree out on a `width×height` cell Surface, then blit it to
-/// a freshly-allocated 32-bit `Framebuffer` with the built-in 8×8 font. Returned owned so a test can
-/// inspect the pixels. This is the cell↔framebuffer toggle's framebuffer half, host-exercised.
+/// a freshly-allocated 32-bit `Framebuffer` with the built-in 8×8 font, rendered under `theme` and resolved through
+/// `pixelThemeFromSys(theme, classic_system_colors)` (`presentThemed`): the SAME colour path a `PixelSession` takes, so a host
+/// colour (`.default` / `sys_*` under the system theme) is the classic host set and a fixed theme its own palette. Returned owned
+/// so a test can inspect the pixels. This is the cell↔framebuffer toggle's framebuffer half, host-exercised.
 pub const RenderedFramebuffer = struct {
     pixels: []u32,
     width: u32,
@@ -668,19 +675,20 @@ pub const RenderedFramebuffer = struct {
     }
 };
 
-pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) error{ Overflow, OutOfMemory }!RenderedFramebuffer {
+pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16, theme: *const prism.Theme) error{ Overflow, OutOfMemory }!RenderedFramebuffer {
     const font = prism.framebuffer.font8x8;
     const px_w: u32 = @as(u32, w) * font.cellW();
     const px_h: u32 = @as(u32, h) * font.cellH();
     const npix = try pixelCount(px_w, px_h);
     var surf = try prism.Surface.init(alloc, w, h);
     defer surf.deinit(alloc);
+    surf.theme = theme;
     var sched = prism.Scheduler.init(root);
     _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
 
     const pixels = try alloc.alloc(u32, npix);
     var rf = RenderedFramebuffer{ .pixels = pixels, .width = px_w, .height = px_h };
-    prism.framebuffer.present(&surf, rf.framebuffer(), font, &prism.framebuffer.default_palette);
+    prism.framebuffer.presentThemed(&surf, rf.framebuffer(), font, prism.pixel_surface.pixelThemeFromSys(theme, &prism.theme.classic_system_colors));
     return rf;
 }
 
@@ -694,7 +702,8 @@ fn pixelCount(px_w: u32, px_h: u32) error{Overflow}!usize {
 /// rasterize that cell render into a truecolor `PixelSurface` via the `CellAdapter` (theme-resolved
 /// colors, the `FontMetrics` glyphDraw hook — font8x8 today, a TTF atlas drops in without touching this).
 /// This is the SAME path the Enix `window` arm drives (prismdemo's DualMode present): the pixel buffer is the
-/// convergence point for the TTF atlas + the TitleBar chrome. Returned owned so a test can inspect pixels.
+/// convergence point for the TTF atlas + the TitleBar chrome. `theme` is rendered under and resolved through
+/// `pixelThemeFromSys(theme, classic_system_colors)`, as a `PixelSession` does. Returned owned so a test can inspect pixels.
 pub const RenderedPixelSurface = struct {
     pixels: []u32,
     width: u32,
@@ -705,7 +714,7 @@ pub const RenderedPixelSurface = struct {
     }
 };
 
-pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) error{ Overflow, OutOfMemory }!RenderedPixelSurface {
+pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16, theme: *const prism.Theme) error{ Overflow, OutOfMemory }!RenderedPixelSurface {
     // The pixel surface tiles the cell grid at the font's cell size (8×8): w*8 × h*8 pixels.
     const psx = prism.pixel_surface;
     const font = psx.font8x8;
@@ -715,13 +724,16 @@ pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u
     // Lay out + render on a cell Surface (cell coordinates — the CellAdapter's coordinate contract).
     var surf = try prism.Surface.init(alloc, w, h);
     defer surf.deinit(alloc);
+    surf.theme = theme;
     var sched = prism.Scheduler.init(root);
     _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
 
     const pixels = try alloc.alloc(u32, npix);
     @memset(pixels, 0);
+    // The theme's pixel twin, with the classic host set for any host role: the derivation a `PixelSession` makes for the same theme.
+    const pt = psx.pixelThemeFromSys(theme, &prism.theme.classic_system_colors);
     // `pixels` was just allocated as exactly px_w*px_h with pitch px_w: the geometry check cannot fail.
-    var ps = psx.PixelSurface.wrap(pixels, px_w, px_h, px_w, .{ .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics }) catch unreachable;
+    var ps = psx.PixelSurface.wrap(pixels, px_w, px_h, px_w, .{ .theme = &pt, .metrics = psx.font8x8_metrics }) catch unreachable;
     // Wrap the already-rendered cell surface as a CellAdapter (the cell grid tiles `ps` exactly), then
     // flush: each cell → a truecolor glyph block in the pixel buffer, color-resolved through the theme.
     var adapter = psx.CellAdapter{ .ps = &ps, .surface = surf };
@@ -753,7 +765,9 @@ fn runNative(root: *prism.Control, opts: Options) RunError!void {
         // an embedding host doesn't want unsolicited output for a condition its own status check names.
         return error.Unsupported;
     }
-    var w = win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16) catch |e| return nativeError(e);
+    // No theme is the system theme (the OS's colours, live); a set theme is the program's, applied to islands, popups, the window
+    // background and the OS's light / dark levers before the window is first shown (`win32.Window.openThemed`).
+    var w = win32.Window.openThemed(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16, if (opts.theme) |*t| t else &prism.theme.system) catch |e| return nativeError(e);
     errdefer w.deinit(); // a failed present must not leak the window
     w.present(root) catch |e| return nativeError(e);
     // 01M28MT3F / rendering-projections.md §3a item 1: the layer drives, the view follows. `.native`
@@ -875,14 +889,15 @@ test "Options.window_sink null: .summary without a desktop host, a defined error
 test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer" {
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
-    var rf = try renderToFramebuffer(testing.allocator, root, 10, 3);
+    var rf = try renderToFramebuffer(testing.allocator, root, 10, 3, &prism.theme.system);
     defer rf.deinit(testing.allocator);
     // 10×3 cells × 8×8 font = 80×24 px.
     try testing.expectEqual(@as(u32, 80), rf.width);
     try testing.expectEqual(@as(u32, 24), rf.height);
     try testing.expectEqual(@as(usize, 80 * 24), rf.pixels.len);
     // The border draws box-drawing glyphs ⇒ at least one foreground pixel differs from the bg corner.
-    const bg = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(.default, true)];
+    const bg = prism.pixel_surface.pixelThemeFromSys(&prism.theme.system, &prism.theme.classic_system_colors).bg; // the host's field, as a PixelSession paints it
+    try testing.expectEqual(prism.theme.classic_system_colors.bg, bg);
     var any_fg = false;
     for (rf.pixels) |p| {
         if (p != bg) {
@@ -897,8 +912,8 @@ test "renderToFramebuffer / renderToPixelSurface: a pixel count past u32 is erro
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
     // testing.allocator would report a leak if either call allocated before failing.
-    try testing.expectError(error.Overflow, renderToFramebuffer(testing.allocator, root, 8192, 8192));
-    try testing.expectError(error.Overflow, renderToPixelSurface(testing.allocator, root, 8192, 8192));
+    try testing.expectError(error.Overflow, renderToFramebuffer(testing.allocator, root, 8192, 8192, &prism.theme.system));
+    try testing.expectError(error.Overflow, renderToPixelSurface(testing.allocator, root, 8192, 8192, &prism.theme.system));
     try testing.expectEqual(@as(usize, 65536 * 32767), try pixelCount(65536, 32767)); // the largest square-ish count that fits
 }
 
@@ -907,7 +922,7 @@ test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer
     defer destroySmallTree(testing.allocator, root);
     const restore = prism.glyphs.force(.unicode);
     defer restore.restore();
-    var ps = try renderToPixelSurface(testing.allocator, root, 10, 3);
+    var ps = try renderToPixelSurface(testing.allocator, root, 10, 3, &prism.theme.default);
     defer ps.deinit(testing.allocator);
     // 10×3 cells × 8×8 font = 80×24 px (same extent as the framebuffer path).
     try testing.expectEqual(@as(u32, 80), ps.width);
@@ -927,24 +942,33 @@ test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer
 }
 
 test "renderToPixelSurface: PixelSession's cell look is byte-identical to it for the same tree" {
-    const a = try buildSmallTree(testing.allocator);
-    defer destroySmallTree(testing.allocator, a);
-    const b = try buildSmallTree(testing.allocator);
-    defer destroySmallTree(testing.allocator, b);
     const restore = prism.glyphs.force(.unicode);
     defer restore.restore();
-    var want = try renderToPixelSurface(testing.allocator, a, 10, 3);
-    defer want.deinit(testing.allocator);
     const psx = prism.pixel_surface;
-    const sess = try prism.PixelSession.init(testing.allocator, b, .{
-        .theme = prism.theme.default, // a cell theme: the policy resolves the cell look
-        .ptheme = psx.default_pixel_theme,
-        .metrics = psx.font8x8_metrics,
-    });
-    defer sess.deinit();
-    try sess.resize(80, 24, 0);
-    try testing.expectEqual(prism.PixelSession.FrameResult.painted, sess.frame(prism.Instant.fromMicros(0)));
-    try testing.expectEqualSlices(u32, want.pixels, sess.pixels());
+    // Each theme through BOTH paths: the system theme (what a null `opts.theme` is) and a fixed one. The session derives its
+    // pixel theme from the cell theme itself (no `ptheme`), the very derivation the sink uses.
+    var first: ?[]u32 = null;
+    defer if (first) |f| testing.allocator.free(f);
+    for ([_]*const prism.Theme{ &prism.theme.system, &prism.theme.default }) |th| {
+        const a = try buildSmallTree(testing.allocator);
+        defer destroySmallTree(testing.allocator, a);
+        const b = try buildSmallTree(testing.allocator);
+        defer destroySmallTree(testing.allocator, b);
+        var want = try renderToPixelSurface(testing.allocator, a, 10, 3, th);
+        defer want.deinit(testing.allocator);
+        const sess = try prism.PixelSession.init(testing.allocator, b, .{
+            .theme = th.*, // a cell theme: the policy resolves the cell look
+            .metrics = psx.font8x8_metrics,
+        });
+        defer sess.deinit();
+        try sess.resize(80, 24, 0);
+        try testing.expectEqual(prism.PixelSession.FrameResult.painted, sess.frame(prism.Instant.fromMicros(0)));
+        try testing.expectEqualSlices(u32, want.pixels, sess.pixels());
+        if (first) |f| {
+            // the comparison is not vacuous: the system field is the host's, the fixed theme's is black
+            try testing.expect(!std.mem.eql(u32, f, want.pixels));
+        } else first = try testing.allocator.dupe(u32, want.pixels);
+    }
 }
 
 test "semantic mode projects the tree under a cap-set (smoke)" {

@@ -121,6 +121,10 @@ pub const RunOptions = struct {
     mouse: bool = false,
     /// The cap-set a pointer hook is handed (`mouse`).
     caps: prism.CapSet = .{},
+    /// The theme the tree renders under. Null is `prism.theme.system`: the terminal's own colours (the default
+    /// foreground and background, SGR 39 / 49, and the user's ANSI palette for the roles). `prism.theme.default`
+    /// (black on green) is a theme like any other, by name.
+    theme: ?prism.Theme = null,
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -156,6 +160,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var back = try prism.Surface.init(alloc, term.w, term.h);
     defer front.deinit(alloc);
     defer back.deinit(alloc);
+    const run_theme = runTheme(opts);
+    front.theme = &run_theme;
+    back.theme = &run_theme;
     var force_full = true;
     // The frame half every loop shares: this loop's scheduler, the overlay layer and ITS OWN view of the
     // layer's generation (never a flag another consumer of the layer can clear first).
@@ -165,7 +172,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var last_w = term.w;
     var last_h = term.h;
     var input = prism.enix_term.InputState{ .dec = .{ .mouse = opts.mouse } };
-    var loop_hook = LoopHook.init(opts, &term);
+    var loop_hook = LoopHook.init(opts, &term, &run_theme);
     // A terminal reports no motion without a button, so the router sends the hover `leave` itself.
     var router = prism.PointerRouter{ .buttonless_motion = false };
 
@@ -179,6 +186,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
         term.querySize();
         if (term.w != last_w or term.h != last_h) {
             try resizeSurfaces(alloc, &front, &back, term.w, term.h);
+            front.theme = &run_theme;
+            back.theme = &run_theme;
             last_w = term.w;
             last_h = term.h;
             force_full = true;
@@ -250,13 +259,15 @@ fn inputHost(opts: RunOptions, hook: ?prism.HostKeyHook, ring: *prism.FocusRing,
 /// cannot tear the terminal out from under the loop.
 pub const LoopControl = struct {
     term: *Terminal,
+    /// The theme the loop renders under; the modal takes it too.
+    theme: *const prism.Theme = &prism.theme.system,
     quit_flag: bool = false,
     repaint: bool = false,
 
     /// Run a modal message box over the loop's terminal, and repaint the app after it. A box that cannot allocate its
     /// surfaces reads as dismissed (`.closed`).
     pub fn messageBox(self: *LoopControl, req: prism.message_box.Request) prism.message_box.Result {
-        const r = messageBoxModal(self.term, req) catch .closed;
+        const r = messageBoxModal(self.term, req, self.theme) catch .closed;
         self.repaint = true;
         return r;
     }
@@ -274,9 +285,9 @@ const LoopHook = struct {
     loop_ctx: ?*anyopaque,
     plain: ?prism.HostKeyHook,
 
-    fn init(opts: RunOptions, term: *Terminal) LoopHook {
+    fn init(opts: RunOptions, term: *Terminal, theme: *const prism.Theme) LoopHook {
         return .{
-            .lc = .{ .term = term },
+            .lc = .{ .term = term, .theme = theme },
             .loop_f = opts.on_loop_keystroke,
             .loop_ctx = opts.loop_key_ctx,
             .plain = if (opts.on_keystroke) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
@@ -298,6 +309,11 @@ const LoopHook = struct {
 
 /// A fresh `w`×`h` front/back pair, swapped in only once both exist: a failed allocation leaves the old pair as it was
 /// (never freed), so the caller's defers never free a slice twice.
+/// The theme the loop renders under: the caller's, else `prism.theme.system` (the terminal's own colours).
+fn runTheme(opts: RunOptions) prism.Theme {
+    return opts.theme orelse prism.theme.system;
+}
+
 fn resizeSurfaces(alloc: std.mem.Allocator, front: *prism.Surface, back: *prism.Surface, w: u16, h: u16) std.mem.Allocator.Error!void {
     var fresh_front = try prism.Surface.init(alloc, w, h);
     errdefer fresh_front.deinit(alloc);
@@ -327,7 +343,7 @@ fn readByteOrNull(term: *Terminal) ?u8 {
 /// modal centred on it via `message_box.renderModal`, then presents it as a full repaint on entry
 /// and a redraw-only-focused-button-row on each focus move. A simple full repaint per event is fine
 /// for a modal (it's not in the hot path).
-pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) std.mem.Allocator.Error!prism.message_box.Result {
+pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request, theme: *const prism.Theme) std.mem.Allocator.Error!prism.message_box.Result {
     const alloc = std.heap.page_allocator;
     const mb = prism.message_box;
 
@@ -340,6 +356,8 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) std.mem.
     defer surf.deinit(alloc);
     var prev = try prism.Surface.init(alloc, term.w, term.h);
     defer prev.deinit(alloc);
+    surf.theme = theme;
+    prev.theme = theme;
 
     // Full clear on entry so the background tree doesn't bleed through.
     term.present("\x1b[2J");
@@ -463,7 +481,7 @@ test "LoopHook: the loop-control hook is offered keys first, can quit the loop, 
             return true;
         }
     };
-    var lh = LoopHook.init(.{ .on_loop_keystroke = loopQuitHook, .loop_key_ctx = &seen, .on_keystroke = Plain.f, .key_ctx = &plain_seen }, undefined);
+    var lh = LoopHook.init(.{ .on_loop_keystroke = loopQuitHook, .loop_key_ctx = &seen, .on_keystroke = Plain.f, .key_ctx = &plain_seen }, undefined, &prism.theme.system);
     const h = lh.hook().?;
     try testing.expect(!lh.lc.quit_flag);
     try testing.expect(h.offer(prism.Keystroke.key(.arrow_up))); // declined by the loop hook, taken by on_keystroke
@@ -473,7 +491,7 @@ test "LoopHook: the loop-control hook is offered keys first, can quit the loop, 
     try testing.expectEqual(@as(u32, 1), plain_seen);
     try testing.expectEqual(@as(u32, 2), seen);
     try testing.expect(lh.lc.quit_flag);
-    var none = LoopHook.init(.{}, undefined);
+    var none = LoopHook.init(.{}, undefined, &prism.theme.system);
     try testing.expect(none.hook() == null); // no hook set: the pump gets none
 }
 
@@ -481,4 +499,37 @@ test {
     // The platform backend's own host tests (`term_posix.zig`: the locale rules and the read outcomes).
     _ = Terminal;
     if (comptime builtin.target.os.tag != .windows and builtin.target.os.tag != .freestanding) _ = @import("term_posix.zig");
+}
+
+test "RunOptions.theme: null is theme.system, a given theme is kept (the terminal's own colours are the no-theme default)" {
+    try testing.expect(std.meta.eql(prism.theme.system, runTheme(.{})));
+    try testing.expect(std.meta.eql(prism.theme.light, runTheme(.{ .theme = prism.theme.light })));
+}
+
+test "message box modal: a null-theme run draws it in the terminal's own colours (39 / 49 only); a fixed theme draws that theme" {
+    const mb = prism.message_box;
+    const req = mb.Request{ .title = "t", .text = "hello", .buttons = .ok };
+    var blank = try prism.Surface.init(testing.allocator, 30, 8);
+    defer blank.deinit(testing.allocator);
+    var surf = try prism.Surface.init(testing.allocator, 30, 8);
+    defer surf.deinit(testing.allocator);
+    const lc = LoopControl{ .term = undefined }; // the default theme of a loop with none given
+    surf.theme = lc.theme;
+    _ = mb.renderModal(&surf, req, 0);
+    var out = prism.AnsiBuf{};
+    _ = try prism.diffToAnsi(&blank, &surf, &out);
+    const bytes = out.slice();
+    try testing.expect(bytes.len > 0);
+    // The modal's frame, text and buttons are the host's roles: no palette green (theme.default's ink) or fill.
+    try testing.expect(std.mem.find(u8, bytes, "\x1b[32m") == null);
+    try testing.expect(std.mem.find(u8, bytes, "\x1b[42m") == null);
+    try testing.expect(std.mem.find(u8, bytes, "\x1b[40m") == null);
+    var fixed = try prism.Surface.init(testing.allocator, 30, 8);
+    defer fixed.deinit(testing.allocator);
+    fixed.theme = &prism.theme.default;
+    _ = mb.renderModal(&fixed, req, 0);
+    var out2 = prism.AnsiBuf{};
+    _ = try prism.diffToAnsi(&blank, &fixed, &out2);
+    try testing.expect(std.mem.find(u8, out2.slice(), "\x1b[32m") != null); // theme.default's green ink
+    try testing.expect(std.mem.find(u8, out.slice(), "\x1b[32m") == null);
 }

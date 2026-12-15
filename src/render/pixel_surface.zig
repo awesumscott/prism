@@ -41,6 +41,7 @@ const core = @import("../core/core.zig");
 const fb = @import("framebuffer.zig");
 const ga = @import("glyph_atlas.zig");
 const unicode = @import("../text/unicode.zig");
+const mnemonic = @import("../core/mnemonic.zig");
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
@@ -124,6 +125,11 @@ pub const PixelTheme = struct {
     /// cell-mode chrome render its exact theme tokens through the cell→tilemap path (Enix's render-mode.md
     /// decision (A)) rather than the dim-ANSI approximation.
     palette: ?*const [8]Rgba = null,
+    /// The host's own colours, which a `sys_*` cell colour resolves to (`theme.system`). The host owns the
+    /// struct and may rewrite it in place, then tell the session (`PixelSession.systemColorsChanged`). The
+    /// default is the built-in classic light set. Under the system theme the role fields above hold these
+    /// same values (`pixelThemeFromSys`), so `.default` resolves from them too.
+    system: *const core.SystemColors = &core.theme.classic_system_colors,
 
     pub fn color(self: *const PixelTheme, token: core.ColorToken) Rgba {
         return switch (token) {
@@ -144,6 +150,14 @@ pub const PixelTheme = struct {
     pub fn resolveCell(self: *const PixelTheme, c: core.Color, is_bg: bool) Rgba {
         return switch (c) {
             .default => if (is_bg) self.bg else self.fg,
+            .sys_accent => self.system.accent,
+            .sys_danger => self.system.danger,
+            .sys_hover => self.system.hover,
+            .sys_border => self.system.border,
+            .sys_bevel_light => self.system.bevel_light,
+            .sys_bevel_dark => self.system.bevel_dark,
+            .sys_bg => self.system.bg,
+            .sys_fg => self.system.fg,
             // A per-theme palette overrides the dim-ANSI default for the named colors; null → default.
             else => (self.palette orelse &default_palette)[paletteIndex(c, is_bg)],
         };
@@ -193,16 +207,40 @@ comptime {
 /// foreground one. Pure; the `comptime` block below pins it against the hand-typed `default_pixel_theme`,
 /// so the two derivations can never disagree.
 pub fn pixelThemeFrom(t: *const core.Theme) PixelTheme {
+    return pixelThemeFromSys(t, &core.theme.classic_system_colors);
+}
+
+/// `pixelThemeFrom` with the host's `SystemColors`: a role that is `.default` (`bg`, `fg`) or a `sys_*` colour
+/// takes the host's value; every other colour goes through `default_palette` as before. The result points at `sys`.
+pub fn pixelThemeFromSys(t: *const core.Theme, sys: *const core.SystemColors) PixelTheme {
     // Start from the ruled default so every NON-token field (`palette`, and anything added beside it)
     // keeps its documented default instead of riding `undefined`; the loop then overwrites exactly the
     // role fields. Driven by `ColorToken` itself — the comptime block above already proves each tag has
     // a field of the right type on BOTH structs, so a role added to the vocabulary is carried here with
     // no edit, and one that is not is a compile error there rather than a silently unthemed color.
     var out: PixelTheme = default_pixel_theme;
+    // `.default` is the host's colour only under the system theme (a theme holding a `sys_*` role); under any
+    // other theme it keeps its palette meaning (black field, light-grey ink).
+    const is_system = inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        if (@backingInt(@field(t, tok_name)) > @backingInt(core.Color.white)) break true;
+    } else false;
     inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
         const is_bg = comptime std.mem.eql(u8, tok_name, "bg");
-        @field(out, tok_name) = default_palette[paletteIndex(@field(t, tok_name), is_bg)];
+        const c = @field(t, tok_name);
+        @field(out, tok_name) = switch (c) {
+            .default => if (!is_system) default_palette[paletteIndex(c, is_bg)] else if (is_bg) sys.bg else sys.fg,
+            .sys_accent => sys.accent,
+            .sys_danger => sys.danger,
+            .sys_hover => sys.hover,
+            .sys_border => sys.border,
+            .sys_bevel_light => sys.bevel_light,
+            .sys_bevel_dark => sys.bevel_dark,
+            .sys_bg => sys.bg,
+            .sys_fg => sys.fg,
+            else => default_palette[paletteIndex(c, is_bg)],
+        };
     }
+    out.system = sys;
     return out;
 }
 
@@ -522,6 +560,8 @@ pub const PixelSurface = struct {
     /// reads `control.focused and painter.ps.host_focused`, never the raw bit, so a backgrounded window
     /// never paints a lit focus ring. Defaults `true` (a standalone/unmanaged surface IS the focus owner).
     host_focused: bool = true,
+    /// The pixel twin of `core.Surface.mnemonic_cues`: underline a marked label's mnemonic character.
+    mnemonic_cues: bool = true,
 
     /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {
@@ -874,6 +914,33 @@ pub const PixelPainter = struct {
         self.ps.drawTextPixel(x, y, clip_x1, clip_y1, str, fg, bg);
     }
 
+    /// `drawText` of a label that may carry `&` mnemonic markers (`marked`): the stripped text, with a 1 px line in
+    /// `fg` along the bottom row of the line box under the mnemonic's glyph while `ps.mnemonic_cues`.
+    pub fn drawLabel(self: *PixelPainter, x: u32, y: u32, raw: []const u8, marked: bool, fg: Rgba, bg: ?Rgba) void {
+        if (!mnemonic.Spans.applies(raw, marked)) return self.drawText(x, y, raw, fg, bg);
+        var it = mnemonic.Spans.init(raw);
+        var px = x;
+        while (it.next()) |sp| px +|= self.drawPiece(px, y, sp.text, sp.mark, fg, bg);
+    }
+
+    /// One span of a label: `drawText`, plus the 1 px mnemonic line under it when `mark` and `ps.mnemonic_cues`.
+    /// Returns its width, the advance to the next piece.
+    pub fn drawPiece(self: *PixelPainter, x: u32, y: u32, bytes: []const u8, mark: bool, fg: Rgba, bg: ?Rgba) u16 {
+        self.drawText(x, y, bytes, fg, bg);
+        const font = self.ps.metrics;
+        const w = font.textWidth(bytes);
+        if (mark and self.ps.mnemonic_cues) {
+            const uy = y +| (@as(u32, font.line_height) -| 1);
+            self.fillRect(.{ .x = x, .y = uy, .w = w, .h = 1 }, fg);
+        }
+        return w;
+    }
+
+    /// Width of the label as drawn (`mnemonic.display` text), in this painter's face.
+    pub fn labelWidth(self: *const PixelPainter, raw: []const u8, marked: bool) u16 {
+        return mnemonic.labelWidth(self.ps.metrics, raw, marked);
+    }
+
     /// `drawText`, additionally clipped on the right at pixel column `right` (exclusive): the run is cut at that
     /// edge by display width (a whole glyph or a clipped one), never by byte count, so a multi-byte label or a
     /// proportional atlas clips correctly. The painter's own clip is restored on return.
@@ -1004,16 +1071,16 @@ pub const PixelPainter = struct {
     }
 
     /// The recessed input-field idiom shared by List / TableView / StatusBar: fill `r` with the `.bg`
-    /// token, stroke a SUNKEN bevel frame at `m.bevel_width` (lit/shadow from `bevelPairPx(.raised)`),
+    /// token, stroke a bevel frame at `m.bevel_width` for `elevation` (a field's default is `.recessed`, sunken: shadow top-left),
     /// and return the CONTENT rect inset by `bevel_width + control_pad` on every side. The returned
     /// rect's far edges (`x +| w`, `y +| h`) ARE the field's inner-right / inner-bottom — bit-identical
     /// to the per-side `r.x +| pad` / `r.x +| r.w -| pad` math these controls previously open-coded.
     /// (ProgressBar is intentionally NOT a caller: it strokes the frame LAST, over the fill, and insets
     /// the trough by `bevel_width` alone — a different sequence, so forcing it here would change pixels.)
-    pub fn sunkenField(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+    pub fn sunkenField(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, elevation: core.Elevation) PixelRect {
         self.fillRect(r, self.fill(theme, .bg));
-        const bevel = self.bevelPairPx(theme, .raised);
-        self.sunkenFrame(r, bevel.light, bevel.dark, m.bevel_width);
+        const bevel = self.bevelPairPx(theme, elevation);
+        self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
         return PixelPainter.insetField(r, m);
     }
 
@@ -1077,11 +1144,11 @@ pub const PixelPainter = struct {
     }
 
     /// The raised-panel idiom shared by Popup / Tooltip / ContextMenu: fill `r` with the `.bg` token, stroke a
-    /// RAISED bevel frame at `m.bevel_width`, and return the CONTENT rect inset by `bevel_width + control_pad`
+    /// bevel frame for `elevation` (a panel's default is `.raised`) at `m.bevel_width`, and return the CONTENT rect inset by `bevel_width + control_pad`
     /// on every side (the twin of `sunkenField`).
-    pub fn raisedPanel(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+    pub fn raisedPanel(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics, elevation: core.Elevation) PixelRect {
         self.fillRect(r, self.fill(theme, .bg));
-        const bevel = self.bevelPairPx(theme, .raised);
+        const bevel = self.bevelPairPx(theme, elevation);
         self.bevelFrame(r, bevel.light, bevel.dark, m.bevel_width);
         return PixelPainter.insetField(r, m);
     }
@@ -1445,8 +1512,8 @@ pub fn indicatorLayout(r: PixelRect, m: core.PixelMetrics, lh: u32) IndicatorLay
 }
 
 /// Draw an indicator control's label at its `indicatorLayout` position.
-pub fn paintIndicatorLabel(painter: *PixelPainter, lay: IndicatorLayout, label: []const u8, ink: Rgba, bg: Rgba) void {
-    painter.drawText(lay.label_x, lay.label_y, label, ink, bg);
+pub fn paintIndicatorLabel(painter: *PixelPainter, lay: IndicatorLayout, label: []const u8, marked: bool, ink: Rgba, bg: Rgba) void {
+    painter.drawLabel(lay.label_x, lay.label_y, label, marked, ink, bg);
 }
 
 // ── PixelPainter geometric-primitive helpers (not pub — only called by the primitives above) ────────
@@ -1588,8 +1655,9 @@ pub const BackendPolicy = struct {
 /// `CellAdapter` cell→pixel rasterization (`adapter` must already hold `root`'s rendered cells — the
 /// caller renders the cell tree into `adapter.surface` first).
 ///
-/// This is the PURE SEAM (arc S1): it dispatches ONLY on `root.hasPaint()`, with no backend policy — a
-/// control that carries a `paint` body is always painted. For the S7 LAYERED selection (theme-default +
+/// This is the PURE SEAM (arc S1): it applies no backend policy: a node paints natively only when it
+/// `hasPaint()` AND its paint engages `theme` (`paintEngages`, a pixel-capable theme); otherwise its cells flush
+/// (a paint-bodied node on a pixel-less theme is rasterized from its cells, never left blank). For the S7 LAYERED selection (theme-default +
 /// per-surface program-override), call `paintControlPolicy` instead: it resolves a `BackendPolicy` to an
 /// effective `Backend` first, so a force-cell surface (or a cell theme) flushes the adapter EVEN for a
 /// paint-capable control. `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme`
@@ -1603,8 +1671,8 @@ pub fn paintControl(
     if (root.hasPaint()) {
         // Native root: paint its frame, THEN descend the MIXED subtree (a native container's cell or
         // native children each render independently — `paintNode`). The PURE seam ignores the backend
-        // policy entirely (S1 contract: dispatch on `hasPaint()` alone, no theme.pixel gate), so the walk
-        // runs in `.pure` mode — each node paints iff it `hasPaint()`, else its cells rasterize per-region.
+        // policy entirely (S1 contract: no backend policy; a node paints iff `hasPaint()` and its paint engages), so the walk
+        // runs in `.pure` mode — each node paints iff it `hasPaint()` and engages, else its cells rasterize per-region.
         // The root's own rect is the initial clip.
         paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), pixelRectOf(root.rect), false);
     } else {
@@ -1620,7 +1688,7 @@ fn pixelRectOf(r: core.Rect) PixelRect {
 }
 
 /// How the recursive walk decides a node's backend. `.pure` is the S1 seam — paint iff `hasPaint()`,
-/// ignoring the theme.pixel gate (the no-policy `paintControl` entry). `.policy` resolves the S7
+/// and engages (`paintEngages`), with no backend policy (the no-policy `paintControl` entry). `.policy` resolves the S7
 /// `BackendPolicy` against the theme per node (the `paintControlPolicy` entry); within a `.native`
 /// surface this still defers to `hasPaint()`, but a force-cell/cell-theme surface never reaches the
 /// recursion (it whole-flushes up front), so a `.policy` node here is always on a `.native` surface.
@@ -1628,10 +1696,11 @@ const Dispatch = union(enum) {
     pure,
     policy: BackendPolicy,
 
-    /// Does `node` paint natively under this dispatch + theme? `.pure` ⇒ purely `hasPaint()`. `.policy` ⇒
-    /// the resolved backend must be `.native` AND the node must `hasPaint()`.
+    /// Does `node` paint natively under this dispatch + theme? The node must `hasPaint()` AND its paint must
+    /// engage (`paintEngages`): a node whose body would no-op (pixel-less theme) takes the cell branch, so its
+    /// cells are flushed rather than left blank. `.policy` additionally needs the resolved backend `.native`.
     fn paintsNative(self: Dispatch, node: *const core.Control, theme: *const core.Theme) bool {
-        if (!node.hasPaint()) return false;
+        if (!node.hasPaint() or !node.paintEngages(theme)) return false;
         return switch (self) {
             .pure => true,
             .policy => |p| p.resolve(theme) == .native,
@@ -1671,11 +1740,10 @@ fn paintNode(
     const child_theme: *const core.Theme = if (scoped) |*t| t else theme;
 
     if (dispatch.paintsNative(node, theme)) {
-        // A set `style.bg` fills the node's rect before its paint body draws, but only when the body engages: a
-        // body that will not draw (`.pure` on a pixel-less theme) would leave the fill over cells a parent just
-        // flushed. A cell node needs no prefill: its `render` already put the bg in its cells
+        // A set `style.bg` fills the node's rect before its paint body draws (the body engages: `paintsNative`
+        // requires it). A cell node needs no prefill: its `render` already put the bg in its cells
         // (`Surface.fillDefaultBg`), and the flush below would overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
-        if (node.style.bg) |bg| if (node.paintEngages(theme)) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
+        if (node.style.bg) |bg| if (!node.vtable.paints_own_bg) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.initCut(ps, node_clip, node_outer);
@@ -2724,7 +2792,7 @@ test "paintControl: a control WITH paint() is dispatched to paint (not the CellA
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 }); // arranged PIXEL rect
 
-    paintControl(&stub.control, &ps, core.default_theme, &adapter);
+    paintControl(&stub.control, &ps, &s7_native_theme, &adapter);
 
     // paint() ran; the CELL render body was NOT reached via this path.
     try std.testing.expect(stub.painted);
@@ -3551,7 +3619,7 @@ test "paintNode (a): native frame containing a CELL leaf — frame native AND th
     // Caller contract: render the cell tree into the adapter first (the leaf writes its 'h' cell).
     leaf.control.render(&adapter.surface);
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted); // the frame painted natively
     const accent = default_pixel_theme.color(.accent);
@@ -3581,7 +3649,7 @@ test "paintNode (b): native frame with a NATIVE child — both native, child cli
     var frame = FrameStub.init(&kids);
     frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted);
     try std.testing.expect(child.painted); // the native child painted directly to pixels
@@ -3608,7 +3676,7 @@ test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to t
     var frame = FrameStub.init(&kids);
     frame.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 16 };
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     const danger = default_pixel_theme.color(.danger);
     try std.testing.expectEqual(danger, ps.get(15, 15)); // inside the parent → painted
@@ -3669,7 +3737,7 @@ test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
     // Up-front cell render (the middle node's 'h' cell).
     middle.control.render(&adapter.surface);
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted);
     try std.testing.expect(gchild.painted);
@@ -3737,7 +3805,7 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     // Up-front render both leaves into the recursion adapter, then dispatch (paintless root ⇒ whole flush).
     l0.control.render(&adapter_rec.surface);
     l1.control.render(&adapter_rec.surface);
-    paintControl(&proot.control, &ps_rec, core.default_theme, &adapter_rec);
+    paintControl(&proot.control, &ps_rec, &s7_native_theme, &adapter_rec);
 
     // Byte-identical buffers.
     try std.testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
@@ -4377,7 +4445,7 @@ test "paintNode: the style.bg prefill is skipped when the paint body will not en
     const mark: Rgba = 0xFF123456; // stands for cells a parent just flushed
     for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark;
     paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
-    try std.testing.expectEqual(mark, ps.get(2, 2));
+    try std.testing.expect(ps.get(2, 2) != ps.theme.resolveCell(.blue, true)); // never prefilled: the node took the cell branch
     // the same node on a pixel theme still prefills (the existing behaviour)
     theme.pixel = .{};
     paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
@@ -4418,6 +4486,28 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     paintControl(&container, &ps, &theme, &adapter);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
+}
+
+test "paintNode: a paint node whose paint will not engage (pixel-less theme) takes the cell branch in every dispatch mode" {
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
+    const theme = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
+    const modes = [_]Dispatch{ .pure, .{ .policy = .{ .override = .native } }, .{ .policy = .{} } };
+    for (modes) |mode| {
+        var ps = try PixelSurface.init(std.testing.allocator, 24, 24);
+        defer ps.deinit(std.testing.allocator);
+        ps.theme = &default_pixel_theme;
+        var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+        defer adapter.deinit(std.testing.allocator);
+        var kids = [_]*core.Control{};
+        var frame = FrameStub.init(&kids);
+        frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
+        // The node's own cells (what its render wrote): a glyph at cell (1,1).
+        adapter.surface.putCluster(1, 1, "h", 1, .default, .default);
+        paintNode(&frame.control, &ps, &theme, &adapter, mode, pixelRectOf(frame.control.rect), pixelRectOf(frame.control.rect), false);
+        try std.testing.expect(!frame.painted); // the paint body never ran
+        try std.testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8)); // its cells were flushed, not left blank
+    }
 }
 
 test "paintNode: a semantic stub child with a rect is never flushed or painted over its native parent (01M9STC93)" {
@@ -4671,18 +4761,18 @@ test "chrome helpers: sunkenField / raisedPanel return the bevel+pad content rec
     const dark = painter.bevelPairPx(&t, .raised).dark;
     const r = PixelRect{ .x = 3, .y = 4, .w = 30, .h = 20 };
 
-    const s = painter.sunkenField(r, &t, m);
+    const s = painter.sunkenField(r, &t, m, .recessed);
     try std.testing.expectEqual(PixelRect{ .x = 3 + pad, .y = 4 + pad, .w = 30 - 2 * pad, .h = 20 - 2 * pad }, s);
     try std.testing.expectEqual(dark, ps.get(3, 4)); // sunken: shadow top-left
     try std.testing.expectEqual(lit, ps.get(32, 23)); // lit bottom-right
 
-    const p = painter.raisedPanel(r, &t, m);
+    const p = painter.raisedPanel(r, &t, m, .raised);
     try std.testing.expectEqual(s, p);
     try std.testing.expectEqual(lit, ps.get(3, 4)); // raised: lit top-left
     try std.testing.expectEqual(dark, ps.get(32, 23));
 
     // A rect smaller than twice the inset collapses to zero, never wraps.
-    const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m);
+    const tiny = painter.sunkenField(.{ .x = 0, .y = 0, .w = 5, .h = 5 }, &t, m, .recessed);
     try std.testing.expectEqual(@as(u32, 0), tiny.w);
     try std.testing.expectEqual(@as(u32, 0), tiny.h);
 }
@@ -4820,3 +4910,61 @@ pub const testing = struct {
         return .{ .textWidthFn = byteWidth, .line_height = line_h, .unit_w = 1, .unit_h = 1, .pixel = &default_metrics };
     }
 };
+
+test "PixelPainter.drawLabel: underlines one glyph's pixel row in the ink; none with cues off; labelWidth strips" {
+    var ps = try PixelSurface.init(std.testing.allocator, 48, 8);
+    defer ps.deinit(std.testing.allocator);
+    var p = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 8 });
+    const ink: Rgba = 0x00AA00;
+    const bg: Rgba = 0x000000;
+    try std.testing.expectEqual(ps.metrics.textWidth("Save"), p.labelWidth("&Save", true));
+    try std.testing.expectEqual(ps.metrics.textWidth("&Save"), p.labelWidth("&Save", false));
+    ps.fillRect(.{ .x = 0, .y = 0, .w = 48, .h = 8 }, bg);
+    p.drawLabel(0, 0, "S&ave", true, ink, bg);
+    // Glyph 'a' spans px 8..15; its bottom row (y = line_height - 1) is the underline, the rest of that row is not.
+    // Row 7 of the font8x8 glyphs for 'S','v','e' is blank, so any lit pixel there is the underline.
+    const lh: u32 = ps.metrics.line_height;
+    var lit: u32 = 0;
+    for (0..48) |x| {
+        if (ps.get(@intCast(x), lh - 1) == ink) lit += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 8), lit);
+    try std.testing.expectEqual(ink, ps.get(8, lh - 1));
+    try std.testing.expectEqual(ink, ps.get(15, lh - 1));
+    ps.fillRect(.{ .x = 0, .y = 0, .w = 48, .h = 8 }, bg);
+    ps.mnemonic_cues = false;
+    p.drawLabel(0, 0, "S&ave", true, ink, bg);
+    lit = 0;
+    for (0..48) |x| {
+        if (ps.get(@intCast(x), lh - 1) == ink) lit += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 0), lit);
+}
+
+test "PixelTheme: a sys_* cell colour resolves from SystemColors; .default and the role fields follow it under theme.system; a named colour is untouched" {
+    const sys = core.SystemColors{
+        .bg = 0x101112,
+        .fg = 0x202122,
+        .accent = 0x303132,
+        .danger = 0x404142,
+        .hover = 0x505152,
+        .border = 0x606162,
+        .bevel_light = 0x707172,
+        .bevel_dark = 0x808182,
+    };
+    const pt = pixelThemeFromSys(&core.theme.system, &sys);
+    try std.testing.expectEqual(@as(Rgba, 0x303132), pt.resolveCell(.sys_accent, false));
+    try std.testing.expectEqual(@as(Rgba, 0x404142), pt.resolveCell(.sys_danger, true));
+    try std.testing.expectEqual(@as(Rgba, 0x505152), pt.resolveCell(.sys_hover, false));
+    try std.testing.expectEqual(@as(Rgba, 0x606162), pt.resolveCell(.sys_border, false));
+    try std.testing.expectEqual(@as(Rgba, 0x707172), pt.resolveCell(.sys_bevel_light, false));
+    try std.testing.expectEqual(@as(Rgba, 0x808182), pt.resolveCell(.sys_bevel_dark, false));
+    // `.default` resolves from the host's colours under the system theme; the token accessors too.
+    try std.testing.expectEqual(@as(Rgba, 0x101112), pt.resolveCell(.default, true));
+    try std.testing.expectEqual(@as(Rgba, 0x202122), pt.resolveCell(.default, false));
+    try std.testing.expectEqual(@as(Rgba, 0x303132), pt.color(.accent));
+    // A style override of a named colour works over the system theme as over any other: the palette's red.
+    try std.testing.expectEqual(@as(Rgba, 0xAA0000), pt.resolveCell(.red, false));
+    // Without a host report the built-in classic set answers.
+    try std.testing.expectEqual(core.theme.classic_system_colors.accent, default_pixel_theme.resolveCell(.sys_accent, false));
+}

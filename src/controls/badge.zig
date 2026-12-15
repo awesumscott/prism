@@ -5,7 +5,7 @@
 //! **Semantic face**: `role = .label`. No native widget — composite cell only.
 //! **Layout**: `(` + text + `)` = text width + 2; height = 1 cell row.
 //! **Colors**: bracket glyphs ink the theme's `accent`; the label text inks `accent` too (it's the
-//! call-out color — the whole pill reads as a highlight). Callers may override via `fg`.
+//! call-out color — the whole pill reads as a highlight). `style.bg` is the pill and `style.fg` its text.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -25,8 +25,6 @@ pub const Badge = struct {
     control: Control,
     /// The short text shown inside the badge (e.g. "3", "NEW", "!").
     text: []const u8,
-    /// Per-instance color. null ⇒ use the theme's `accent` token (the badge identity).
-    fill: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -68,8 +66,9 @@ pub const Badge = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
-        // Badge color: per-instance override wins, else the theme accent (the call-out identity).
-        const col: Color = self.fill orelse s.theme.color(.accent);
+        // Ink: the accent (the call-out identity), or `style.fg` / the theme `fg` once the style names a colour
+        // (`style.bg` is the chip: `Control.render` filled it, and an accent ink on it would vanish).
+        const col: Color = if (c.style.hasColors()) s.theme.ink(.{}) else s.theme.color(.accent);
         const br = self.brackets();
         var x = render.drawText(s, r.x, r.y, end, br.lead, col);
         x = render.drawText(s, x, r.y, end, self.text, col);
@@ -87,10 +86,11 @@ pub const Badge = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // The pill fill: the per-instance override wins, else the theme accent (the call-out identity).
-        const fill_color: Color = self.fill orelse theme.color(.accent);
+        // The pill: `style.bg`, else the theme accent (the call-out identity). The text inks the theme bg (light on
+        // the accent pill) unless the style names a colour: `bg` is then the pill itself and the text inks `fg`.
+        const fill_color: Color = c.style.bg orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.ink(theme, .bg);
+        const text_rgba = if (c.style.hasColors()) painter.contentInk(theme, .{}) else painter.ink(theme, .bg);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
@@ -145,9 +145,9 @@ test "Badge: render inks accent color by default" {
     try testing.expectEqualStrings(")", s.at(2, 0).glyph());
 }
 
-test "Badge: explicit fg override wins over accent" {
+test "Badge: style.fg inks the cell text instead of the accent" {
     var b = Badge.init("!");
-    b.fill = .red;
+    b.control.style.fg = .red;
     _ = b.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     b.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
@@ -188,11 +188,11 @@ test "Badge native paint: a filled accent pill (defining look)" {
     try testing.expectEqual(accent_bg, ps.get(40, 12)); // another interior sample
 }
 
-test "Badge native paint: an explicit fg override fills the pill with that color" {
+test "Badge native paint: style.bg is the pill" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("!");
-    b.fill = .red; // override the accent fill
+    b.control.style.bg = .red; // the pill
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &pxt.native_theme);

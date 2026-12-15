@@ -10,7 +10,7 @@
 //!
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!
-//! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`).
+//! **Semantic face**: `role = .field`, focusable. `WidgetKind.timepicker`; a target that does not realize it draws this control's own render / paint.
 //! **Composite**: single row, measures to `HH:MM ^v` = 8 columns in cells; native, one control high, text plus a spin box.
 
 const std = @import("std");
@@ -51,8 +51,6 @@ pub const TimePicker = struct {
     minute: Bound(u8) = Bound(u8).init(0),
     /// Which field is currently active for key input. Reset to `.hour` whenever focus arrives.
     active: Field = .hour,
-    /// Per-instance foreground override.
-    fg: ?Color = null,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
 
@@ -62,9 +60,14 @@ pub const TimePicker = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — composite cell control
-        .native = .owner_draw,
+        // `.timepicker`: realized by a target that maps it, else an island drawn by this control's own `render` / `paint`.
+        .native = .{ .widget = widgetFn },
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const TimePicker = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .timepicker = .{ .hour = self.currentHour(), .minute = self.currentMinute() } } };
+    }
 
     pub fn init(hour: u8, minute: u8) TimePicker {
         return .{
@@ -145,6 +148,19 @@ pub const TimePicker = struct {
         }
     }
 
+    /// Set hour and minute together (each clamps as in `setHour`/`setMinute`): one `on_change`, with the final pair, when either changed,
+    /// so a host that sets a whole time (a native picker's single change) never shows a callback a time that was never the value.
+    pub fn setTime(self: *TimePicker, h: u8, m: u8) void {
+        const ch: u8 = @min(h, 23);
+        const cm: u8 = @min(m, 59);
+        const changed = ch != self.currentHour() or cm != self.currentMinute();
+        self.hour.set(ch);
+        self.minute.set(cm);
+        if (!changed) return;
+        self.control.invalidate(.visual);
+        if (self.on_change) |f| f(&self.control, self.currentHour(), self.currentMinute(), self.control.ctx);
+    }
+
     /// Increment/decrement the active field by `delta` (±1), wrapping.
     pub fn adjustActive(self: *TimePicker, delta: i8) void {
         switch (self.active) {
@@ -166,6 +182,8 @@ pub const TimePicker = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
+        // A native time picker has its own size (`PixelMetrics.time_picker_min`, win32's `DTM_GETIDEALSIZE`).
+        if (ctx.pixel) |m| if (m.time_picker_min) |mn| return .{ .w = @min(mn.w, avail.w), .h = @min(mn.h, avail.h) };
         return .{
             .w = @min(naturalW(ctx), avail.w),
             .h = @min(ctx.nativeControlH(avail.h), avail.h),
@@ -186,7 +204,7 @@ pub const TimePicker = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -226,12 +244,12 @@ pub const TimePicker = struct {
 
         // Sunken value field (left) + the stacked spin buttons (right), NumericUpDown's own affordance.
         const split = painter.spinSplit(r);
-        const inner = painter.sunkenField(split.field, theme, m);
+        const inner = painter.sunkenField(split.field, theme, m, c.style.elevationOr(.recessed));
         const bg_rgba = painter.fill(theme, .bg);
         painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted time text, active sub-field accent-inked when focused.
-        const base: Color = theme.contentInk(self.fg, false);
+        const base: Color = theme.ink(.{});
         const accent = theme.color(.accent);
         const focused = c.focusLit(painter.ps.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;
@@ -357,6 +375,32 @@ test "TimePicker: Tab cycles hour→minute; second Tab passes through" {
     try testing.expect(!tp.control.keystroke(Keystroke.key(.tab))); // not consumed: pass to FocusRing
 }
 
+test "TimePicker: setTime is one change: one on_change with the final time, none for the same time, clamped like init" {
+    const Ctx = struct { last_h: u8, last_m: u8, count: u32 };
+    var ctx_data = Ctx{ .last_h = 0, .last_m = 0, .count = 0 };
+    var tp = TimePicker.init(9, 30);
+    tp.on_change = struct {
+        fn f(c: *Control, h: u8, m: u8, ctx: ?*anyopaque) void {
+            _ = c;
+            const cx: *Ctx = @ptrCast(@alignCast(ctx.?));
+            cx.last_h = h;
+            cx.last_m = m;
+            cx.count += 1;
+        }
+    }.f;
+    tp.control.ctx = &ctx_data;
+    tp.setTime(17, 45);
+    try testing.expectEqual(@as(u32, 1), ctx_data.count); // never the mixed 17:30
+    try testing.expectEqual(@as(u8, 17), ctx_data.last_h);
+    try testing.expectEqual(@as(u8, 45), ctx_data.last_m);
+    tp.setTime(17, 45);
+    try testing.expectEqual(@as(u32, 1), ctx_data.count);
+    tp.setTime(99, 99);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    try testing.expectEqual(@as(u8, 59), tp.currentMinute());
+    try testing.expectEqual(@as(u32, 2), ctx_data.count);
+}
+
 test "TimePicker: on_change fires on hour + minute change, not on same value" {
     const Ctx = struct { last_h: u8, last_m: u8, count: u32 };
     var ctx_data = Ctx{ .last_h = 0, .last_m = 0, .count = 0 };
@@ -434,11 +478,15 @@ test "TimePicker: renders HH:MM ^v in ascii7" {
     try testing.expectEqualStrings("v", s.at(7, 0).glyph());
 }
 
-test "TimePicker: role = .field, focusable, no native widget" {
+test "TimePicker: role = .field, focusable, maps to WidgetKind.timepicker" {
     const tp = TimePicker.init(0, 0);
     try testing.expectEqual(core.Role.field, tp.control.role);
     try testing.expect(tp.control.on_keystroke != null);
-    try testing.expect(tp.control.nativeWidget() == null);
+    const wgt = tp.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.timepicker, wgt.kind());
+    try testing.expectEqual(@as(u8, 0), wgt.payload.timepicker.hour);
+    const t2 = TimePicker.init(13, 45);
+    try testing.expectEqual(@as(u8, 45), t2.control.nativeWidget().?.payload.timepicker.minute);
 }
 
 // ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────
@@ -558,4 +606,14 @@ test "TimePicker via FocusRing: Tab reaches minute, Tab on minute leaves, Shift+
     try testing.expect(!tp.control.focused);
     try testing.expect(ring.focus(&tp.control));
     try testing.expectEqual(Field.hour, tp.active);
+}
+
+test "TimePicker: a host that measured a native picker (PixelMetrics.time_picker_min) gets that size" {
+    var pm = core.PixelMetrics{};
+    pm.time_picker_min = .{ .w = 70, .h = 24 };
+    const ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    var tp = TimePicker.init(9, 30);
+    const d = tp.control.measure(.{ .w = 400, .h = 400 }, ctx);
+    try testing.expectEqual(@as(u16, 70), d.w);
+    try testing.expectEqual(@as(u16, 24), d.h);
 }

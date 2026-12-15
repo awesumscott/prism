@@ -71,12 +71,17 @@ pub const layout = core.layout; // per-projection layout metrics (prism.layout.c
 pub const LayoutContext = core.LayoutContext;
 pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, focus ring)
 pub const BevelDepth = core.BevelDepth; // PixelMetrics.bevel_depth: .solid | .gradient
+pub const DateTimeMin = core.DateTimeMin; // a native date / time picker's measured size (PixelMetrics.date_picker_min / time_picker_min)
+pub const CalendarMin = core.CalendarMin; // a native month calendar's measured minimum size (PixelMetrics.calendar_min)
 pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's measured display-rect inset (PixelMetrics.tab_display_inset)
 
 // ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────
 pub const Theme = core.Theme; // appearance contract: semantic role/token → rendering tokens
+pub const Palette = core.Palette; // the eight colour tokens a `Themed` scope replaces
 pub const ColorToken = core.ColorToken; // the narrow color-token vocabulary (focus→accent, danger, border…)
 pub const Density = core.Density; // pad/gap defaults a theme sets (minimal by default)
+pub const Scheme = core.Scheme; // light | dark: what a host reports beside its colours
+pub const SystemColors = core.SystemColors; // the host's own colours (`theme.system`'s `sys_*` roles resolve to them)
 pub const default_theme = core.default_theme; // the ruled black/green hacker identity; Surface.theme's default
 pub const ChromeGeometry = core.ChromeGeometry; // shared compositor bar geometry (bar_h + glyph pad)
 pub const default_chrome_geometry = core.default_chrome_geometry; // bar_h=20, pad=2
@@ -206,6 +211,7 @@ pub const MAX_REBAR_BANDS = controls.MAX_REBAR_BANDS; // the most toolbars a Reb
 pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ win32 msctls_statusbar32)
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
+pub const mnemonic = @import("core/mnemonic.zig"); // prism.mnemonic.display / .toNative / .Mnemonic
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
 pub const SplitView = controls.SplitView; // two-pane layout with a draggable 1-cell divider
 pub const SplitViewOrientation = controls.SplitViewOrientation; // .horizontal (side-by-side) / .vertical (stacked)
@@ -277,6 +283,7 @@ pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page Ga
 const input = @import("input/input.zig");
 const scheduling = @import("scheduling/scheduling.zig");
 pub const FocusRing = input.FocusRing;
+pub const mnemonic_router = input.mnemonic; // the access-key router: `chordChar`, `route`, `scopeRoot` (the core scanner is `prism.mnemonic`)
 pub const Key = input.Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
 pub const Mods = input.Mods;
 pub const knownMask = input.knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)
@@ -334,6 +341,8 @@ pub const resolveById = semantic.resolveById; // automation id → *Control (the
 pub const resolveByKey = semantic.resolveByKey; // mirror key (a control's address) → *Control, under caps
 pub const SemanticMirror = semantic.SemanticMirror; // allocator-backed unbounded sink: the browser host's accessibility mirror stream
 pub const mirror_sink = semantic.mirror_sink; // its stream constants and Reader
+pub const SemanticNodeTable = semantic.SemanticNodeTable; // platform-free snapshot of the projection, with `diff` (UI Automation, design U1)
+pub const node_table = semantic.node_table; // its `Node`, `Change`, `diff`
 pub const streamIdsUnique = semantic.streamIdsUnique; // consumer-side duplicate-id stream reject (fail-closed)
 pub const streamWellFormed = semantic.streamWellFormed; // consumer-side structural validity: a stream serialize could have produced (fail-closed)
 pub const MAX_EVENTS = semantic.MAX_EVENTS; // max events (nodes) per wire projection (the C ABI's PRISM_SEMANTIC_MAX_EVENTS)

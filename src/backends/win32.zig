@@ -5,7 +5,7 @@
 //! the static projection it wires the controls' INTERACTION back to the reactive tree: a button/checkbox/
 //! radio activation drives the bound control by verb; a combo's CBN_SELCHANGE drives the ComboBox; a
 //! trackbar's WM_HSCROLL drives the Slider; a tab strip's TCN_SELCHANGE swaps the live page (re-realizing
-//! its subtree); a menu's mnemonics build an accelerator table so Alt-<letter> fires a command; a status
+//! its subtree); a menu bar is the system's own (its top-level letters open its menus); a status
 //! bar re-divides its panes on resize. Raw `user32`/`kernel32`/`gdi32`/`comctl32` externs (like
 //! `term_windows.zig`), so it doesn't depend on `std.os.windows` churn. Windows-only.
 
@@ -18,6 +18,7 @@ const input = @import("wgz_input"); // wgz's UTF-16 assembler for WM_CHAR (the s
 const hostNow = @import("prism_terminal").hostNow; // the OS monotonic clock as a frame `Instant`: one home, terminal.zig
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
+const dm = @import("win32_darkmode.zig"); // the dark-mode ordinals and classes: nothing else in the backend names one (W1)
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
 // TRACK-mode scope-fence rationale).
 const win32_tooltip = @import("win32_tooltip.zig");
@@ -26,6 +27,8 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const com = @import("win32_com.zig"); // COM by hand: the UI Automation providers' vtables, VARIANT/BSTR/SAFEARRAY (U2)
+const uia = @import("win32_uia.zig"); // the UI Automation providers for prism-drawn islands, over `win32_uia_map` (U2)
 const tab_page = @import("win32_tabpage.zig");
 const win32_textscroll = @import("win32_textscroll.zig"); // what a native TextArea keeps of scroll + selection on a text push (01M970S55)
 const win32_scroll = @import("win32_scroll.zig"); // scroll-code step arithmetic + the follow-tail bottom test: the platform-free half
@@ -63,7 +66,6 @@ const HICON = ?*anyopaque;
 const HCURSOR = ?*anyopaque;
 const HBRUSH = ?*anyopaque;
 const HMENU = ?*anyopaque;
-const HACCEL = ?*anyopaque;
 const WPARAM = usize;
 const LPARAM = isize;
 const LRESULT = isize;
@@ -246,17 +248,16 @@ extern "user32" fn PostMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) BO
 // ClientToScreen (winuser.h): converts a client-coordinate POINT (in place) to screen coordinates —
 // used to anchor a TrackPopupMenu / an owned popup shell window at a control's already-arranged rect.
 extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
-// Accelerator table: build from an ACCEL[] (key + command-id pairs), TranslateAccelerator in the message
-// loop maps a matched Alt-key to a WM_COMMAND on the window, DestroyAcceleratorTable on teardown.
-extern "user32" fn CreateAcceleratorTableW([*]ACCEL, i32) callconv(.winapi) HACCEL;
-extern "user32" fn TranslateAcceleratorW(HWND, HACCEL, *MSG) callconv(.winapi) i32;
-extern "user32" fn DestroyAcceleratorTable(HACCEL) callconv(.winapi) BOOL;
 // Owner-draw paint plumbing: BeginPaint/EndPaint bracket a WM_PAINT; SetDIBitsToDevice blits our cell-
 // rasterized DIB into the child's client DC; InvalidateRect re-queues a paint on resize; FillRect clears
 // the background. (winuser.h / wingdi.h.)
 extern "user32" fn BeginPaint(HWND, *PAINTSTRUCT) callconv(.winapi) HDC;
 extern "user32" fn EndPaint(HWND, *const PAINTSTRUCT) callconv(.winapi) BOOL;
 extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BOOL;
+extern "uxtheme" fn SetWindowTheme(HWND, ?[*:0]const u16, ?[*:0]const u16) callconv(.winapi) i32; // documented: "" / "" = no visual style
+extern "user32" fn SetPropW(HWND, [*:0]const u16, ?*anyopaque) callconv(.winapi) BOOL;
+extern "user32" fn GetPropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "user32" fn RemovePropW(HWND, [*:0]const u16) callconv(.winapi) ?*anyopaque;
 extern "user32" fn FillRect(HDC, *const RECT, HBRUSH) callconv(.winapi) i32;
 extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT, UINT, ?*const anyopaque, *const BITMAPINFO, UINT) callconv(.winapi) i32;
 
@@ -264,6 +265,64 @@ extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT,
 fn labelStyle(style: DWORD, wrap: bool) DWORD {
     return (style & ~w32.SS_TYPEMASK) | (if (wrap) w32.SS_LEFT else w32.SS_LEFTNOWORDWRAP);
 }
+/// The caption USER32 gets for a control of `kind`: the label as every projection shows it, through `mnemonic.toNative`. A class
+/// that parses prefixes (STATIC, BUTTON in every style) reads `&` itself, so a marked label goes as the canonical form (USER32
+/// underlines the character prism matched) and an unmarked one with every `&` doubled (shown literally); no style flag changes.
+/// Kinds that take no label are returned as is. Text without an `&` is the text itself, any length; one over
+/// `mnemonic.display_cap` bytes with an `&` is converted whole on the heap (`nativeLabel`), so the control shows what the projection does.
+const NativeText = struct {
+    s: []const u8,
+    owned: ?[]u8 = null,
+
+    fn deinit(self: NativeText) void {
+        if (self.owned) |o| std.heap.page_allocator.free(o);
+    }
+};
+
+fn nativeCaptionKind(kind: prism.WidgetKind) bool {
+    return switch (kind) {
+        .label, .button, .checkbox, .radio, .group => true,
+        else => false,
+    };
+}
+
+fn nativeText(buf: *[prism.mnemonic.native_cap]u8, kind: prism.WidgetKind, marked: bool, raw: []const u8) NativeText {
+    if (!nativeCaptionKind(kind)) return .{ .s = raw };
+    return nativeLabel(buf, marked, raw);
+}
+
+/// A label for a USER32 class that parses prefixes, whatever its length: the canonical form (`mnemonic.toNative`) in `buf` when the label fits
+/// the display cap, else in memory `deinit` frees. No `&` in it: the label itself. Only an allocation failure leaves a long label cut at the cap.
+fn nativeLabel(buf: *[prism.mnemonic.native_cap]u8, marked: bool, raw: []const u8) NativeText {
+    if (std.mem.findScalar(u8, raw, '&') == null) return .{ .s = raw };
+    if (raw.len > prism.mnemonic.display_cap) {
+        if (prism.mnemonic.toNativeAlloc(std.heap.page_allocator, raw, marked)) |o| return .{ .s = o, .owned = o } else |_| {}
+    }
+    return .{ .s = prism.mnemonic.toNative(buf, raw, marked) };
+}
+
+/// Re-push a native caption through `nativeText` when the window text no longer matches it (a runtime label change); equal text is left
+/// alone, so a sync does not repaint a button every tick.
+fn pushCaptionIfChanged(hwnd: HWND, kind: prism.WidgetKind, marked: bool, raw: []const u8) void {
+    var nb: [prism.mnemonic.native_cap]u8 = undefined;
+    const caption = nativeText(&nb, kind, marked, raw);
+    defer caption.deinit();
+    var buf: [512]u16 = undefined;
+    const w = wide_mod.Wide.init(&buf, caption.s, std.heap.page_allocator) catch return;
+    defer w.deinit(std.heap.page_allocator);
+    const want = std.mem.span(w.z.ptr);
+    // The window's current text, whole (a caption past the stack buffer is read into the heap), so a long label is not re-pushed on every sync.
+    const have: usize = @intCast(@max(GetWindowTextLengthW(hwnd), 0));
+    if (have == want.len) {
+        var cur_buf: [512]u16 = undefined;
+        const cur: []u16 = if (have < cur_buf.len) &cur_buf else std.heap.page_allocator.alloc(u16, have + 1) catch return;
+        defer if (have >= cur_buf.len) std.heap.page_allocator.free(cur);
+        const n: usize = @intCast(GetWindowTextW(hwnd, cur.ptr, @intCast(have + 1)));
+        if (n == have and std.mem.eql(u16, cur[0..n], want)) return;
+    }
+    _ = SetWindowTextW(hwnd, w.z.ptr);
+}
+
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
@@ -340,6 +399,12 @@ const NMHDR = extern struct {
     idFrom: UINT_PTR,
     code: UINT,
 };
+// SYSTEMTIME (minwinbase.h) and NMSELCHANGE (commctrl.h): the date a SysMonthCal32 is told to select and the one it reports (a single-select
+// control has start = end).
+const SYSTEMTIME = extern struct { wYear: u16 = 0, wMonth: u16 = 0, wDayOfWeek: u16 = 0, wDay: u16 = 0, wHour: u16 = 0, wMinute: u16 = 0, wSecond: u16 = 0, wMilliseconds: u16 = 0 };
+const NMSELCHANGE = extern struct { hdr: NMHDR, stSelStart: SYSTEMTIME, stSelEnd: SYSTEMTIME };
+// NMDATETIMECHANGE (commctrl.h): what a SysDateTimePick32 reports when the user changes it (`dwFlags` GDT_VALID with `st`, or GDT_NONE).
+const NMDATETIMECHANGE = extern struct { hdr: NMHDR, dwFlags: DWORD, st: SYSTEMTIME };
 // TCITEMW — the tab item descriptor (commctrl.h). Only TCIF_TEXT/pszText is set, but the layout must be exact so
 // TCM_INSERTITEMW reads the right offsets. Verified on real Windows: see the "TCITEMW: real TCM_INSERTITEMW…" test below.
 const TCITEMW = extern struct {
@@ -449,15 +514,13 @@ const NMLISTVIEW = extern struct {
     lParam: LPARAM = 0,
 };
 
-// ── NM_CUSTOMDRAW themed common-control path (commctrl.h) ─────────────────────────────────────────
+// ── NM_CUSTOMDRAW: colour-only item styling for the tree and the list view (commctrl.h) ───────────────
 
-// Tree/list controls draw in the OS system colors. To honor a prism Theme the parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the
-// returned CDRF_* flags: at the item-prepaint stage it may overwrite the item's COLORREFs in the NM{TV,LV}CUSTOMDRAW payload. This is the WM_DRAWITEM
-// analogue for classes that can't be BS_OWNERDRAW. NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h).
-// Draw stages (NMCUSTOMDRAW.dwDrawStage) + return flags (the LRESULT the parent returns). commctrl.h:
-// CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20) — commctrl.h: "flags are the same, we
-// can distinguish by context". Returned from a LISTVIEW item-prepaint to also get per-column callbacks.
-// Sub-item (column) draw stage bits for SysListView32 report mode (commctrl.h):
+// The parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the returned CDRF_* flags: at the item-prepaint stage it may write the item's
+// COLORREFs in the NM{TV,LV}CUSTOMDRAW payload and return CDRF_NEWFONT, and the control does all the drawing (the documented way to give a row its
+// own colours). It never draws into the HDC and never returns CDRF_SKIPDEFAULT (rendering-projections.md, "the allowed line").
+// NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h). CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20): "flags are the
+// same, we can distinguish by context"; returned from a LISTVIEW item-prepaint it also asks for per-column callbacks.
 // NMCUSTOMDRAW — the base custom-draw payload every NM_CUSTOMDRAW lParam points at (commctrl.h tag
 // _NMCUSTOMDRAW). x64 layout (extern, pointer/8-byte fields force padding): hdr(0,24) dwDrawStage(24,4)
 // pad(28,4) hdc(32,8) rc(40,16) dwItemSpec(56,8) uItemState(64,4) pad(68,4) lItemlParam(72,8) = 80 bytes.
@@ -504,36 +567,6 @@ comptime {
     std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "iSubItem") == 88);
 }
 
-// ── NM_CUSTOMDRAW themed TOOLBAR / TRACKBAR / HEADER path (commctrl.h) ───────────────────────────────
-
-// Extends the themed custom-draw so a `Theme` paints a uniform surface across every comctl32 class. The toolbar carries its colors in
-// NMTBCUSTOMDRAW; the trackbar + header have no color fields, so the parent paints them with GDI.
-
-// NMTBCUSTOMDRAW (commctrl.h), x64: nmcd(0,80) hbrMonoDither@80 hbrLines@88 hpenLines@96 (8-byte HANDLEs) clrText@104 clrMark@108 clrTextHighlight@112
-// clrBtnFace@116 clrBtnHighlight@120 clrHighlightHotTrack@124 rcText(128,16) nStringBkMode@144 nHLStringBkMode@148 iListGap@152 = 156, padded to 160.
-// Header-checked against MinGW commctrl.h; not runtime-exercised (the real-Windows probe never forces a toolbar customdraw).
-const NMTBCUSTOMDRAW = extern struct {
-    nmcd: NMCUSTOMDRAW, // 0..80
-    hbrMonoDither: ?*anyopaque, // 80  HBRUSH (mono-dither brush; unused)
-    hbrLines: ?*anyopaque, // 88  HBRUSH (etched-line brush; unused)
-    hpenLines: ?*anyopaque, // 96  HPEN  (etched-line pen; unused)
-    clrText: DWORD, // 104 button label text
-    clrMark: DWORD, // 108 marked-button color (unused)
-    clrTextHighlight: DWORD, // 112 text on a highlighted button (unused)
-    clrBtnFace: DWORD, // 116 the button face fill
-    clrBtnHighlight: DWORD, // 120 a pressed/checked button fill
-    clrHighlightHotTrack: DWORD, // 124 a hot-tracked (hovered) button fill
-    rcText: RECT, // 128..144 the label rect (unused; we don't relayout text)
-    nStringBkMode: i32, // 144 TRANSPARENT/OPAQUE for the string bg (unused)
-    nHLStringBkMode: i32, // 148 the highlighted-string bg mode (unused)
-    iListGap: i32, // 152 list-style icon↔text gap (unused)
-};
-comptime {
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrText") == 104);
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrBtnFace") == 116);
-    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
-}
-
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BITMAPINFOHEADER = extern struct {
     biSize: DWORD = @sizeOf(BITMAPINFOHEADER),
@@ -564,49 +597,11 @@ const PAINTSTRUCT = extern struct {
 extern "gdi32" fn CreateSolidBrush(DWORD) callconv(.winapi) HBRUSH;
 extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 
-// ── owner-draw themed path: WM_DRAWITEM + GDI paint helpers (winuser.h / wingdi.h) ─────────────────
-
-// To honor a prism Theme natively the backend sets BS_OWNERDRAW on the button at realize time (when spec.theme != null)
-// and paints it from WM_DRAWITEM using the theme's color tokens. Constants below are transcribed verbatim from
-// winuser.h / wingdi.h; ODS_DEFAULT=0x0020, ODA_SELECT=0x0002 and ODA_FOCUS=0x0004 stay unused in dispatch (header-checked only).
-
-// DRAWITEMSTRUCT layout (x64): five UINTs (20 bytes) + a 4-byte pad to align HWND, then HWND@24, HDC@32, RECT@40,
-// ULONG_PTR@56 = 64 bytes. Locked by the comptime asserts below. The active dispatch path is runtime-verified by the
-// "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test, which reads a real owner-draw BUTTON's payload back through this struct.
-const DRAWITEMSTRUCT = extern struct {
-    CtlType: UINT, // ODT_BUTTON = 4
-    CtlID: UINT, // the child control's command id (matches our widget id)
-    itemID: UINT, // unused for buttons (menu/list item index for those kinds)
-    itemAction: UINT, // ODA_DRAWENTIRE / ODA_SELECT / ODA_FOCUS
-    itemState: UINT, // ODS_* flags: ODS_SELECTED (pressed), ODS_FOCUS (keyboard focus), …
-    _pad: u32 = 0, // explicit pad: 5×UINT=20 bytes + 4 bytes → HWND@24 (aligns to 8 on x64)
-    hwndItem: HWND, // handle to the button being drawn (offset 24 on x64)
-    hDC: HDC, // device context to draw into (offset 32 on x64)
-    rcItem: RECT, // bounding rect of the control in parent-client coords (offset 40)
-    itemData: usize, // application-defined value (ULONG_PTR; offset 56 on x64)
-};
-comptime {
-    // ABI guard: DRAWITEMSTRUCT layout must match winuser.h on x64. If padding drifts, WM_DRAWITEM
-    // would dereference the wrong hDC or rcItem. Checked at cross-compile time (x64-windows-gnu);
-    // the "DRAWITEMSTRUCT:" runtime test validates the same offsets on real Windows.
-    std.debug.assert(@sizeOf(DRAWITEMSTRUCT) == 64);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hwndItem") == 24);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hDC") == 32);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "rcItem") == 40);
-    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "itemData") == 56);
-}
-// GDI text drawing + color setup (wingdi.h / winuser.h):
+// The colour hooks' GDI calls (wingdi.h): `WM_CTLCOLOR*` sets the text colour and the background of the DC it is handed.
 extern "gdi32" fn SetTextColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text fg; returns prev
 extern "gdi32" fn SetBkColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text bg; returns prev
 extern "gdi32" fn SetBkMode(HDC, i32) callconv(.winapi) i32; // TRANSPARENT(1)/OPAQUE(2); returns prev
-extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect
-extern "user32" fn DrawTextW(HDC, [*]const u16, i32, *RECT, UINT) callconv(.winapi) i32;
-// CreatePen + drawing primitives for the themed border:
-const HPEN = ?*anyopaque;
-extern "gdi32" fn CreatePen(i32, i32, DWORD) callconv(.winapi) HPEN; // CreatePen(style, width, color)
-extern "gdi32" fn MoveToEx(HDC, i32, i32, ?*POINT) callconv(.winapi) BOOL;
-extern "gdi32" fn LineTo(HDC, i32, i32) callconv(.winapi) BOOL;
-extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrink/grow a RECT in place
+extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect (an island's own focus cue)
 
 // ── common-control registration (comctl32) ───────────────────────────────────────────────────────
 
@@ -620,7 +615,7 @@ var common_controls_inited = false;
 /// to whatever the OS auto-loaded (the legacy v5 behaviour), so the call never blocks window creation.
 fn ensureCommonControls() void {
     if (common_controls_inited) return;
-    const icc = INITCOMMONCONTROLSEX{ .dwICC = w32.ICC_LISTVIEW_CLASSES | w32.ICC_TREEVIEW_CLASSES | w32.ICC_BAR_CLASSES | w32.ICC_TAB_CLASSES | w32.ICC_UPDOWN_CLASS | w32.ICC_COOL_CLASSES };
+    const icc = INITCOMMONCONTROLSEX{ .dwICC = w32.ICC_LISTVIEW_CLASSES | w32.ICC_TREEVIEW_CLASSES | w32.ICC_BAR_CLASSES | w32.ICC_TAB_CLASSES | w32.ICC_UPDOWN_CLASS | w32.ICC_COOL_CLASSES | w32.ICC_DATE_CLASSES };
     _ = InitCommonControlsEx(&icc);
     common_controls_inited = true;
 }
@@ -741,19 +736,11 @@ fn odFontFor(dpi: u16) prism.framebuffer.BitmapFont {
     const k: u8 = @intCast(@max(1, @min(@as(u32, dpi) / prism.PixelMetrics.reference_dpi, 8)));
     return od_font_base.scaled(k);
 }
-const od_palette = &prism.framebuffer.default_palette;
+/// A test's stand-in for what the OS reports (`Window.readHostColors`): null reads the real OS.
+var test_host_colors: ?prism.SystemColors = null;
 const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pixel buffer (16 MP)
 
 // ── MENU (HMENU) — bar/popup builders + attach (winuser.h). ──────────────────────────────────────────
-// ── ACCEL accelerator-table entry + flags (winuser.h). One ACCEL maps a key (with modifiers) to a command id; TranslateAcceleratorW posts WM_COMMAND(id).
-// One is built per top-level menu mnemonic so Alt-<letter> opens the menu even when focus is on a child control that eats Alt.
-const ACCEL = extern struct {
-    fVirt: u8, // modifier flags (FVIRTKEY | FALT | …)
-    key: u16, // the virtual-key code (VK_*; for A–Z the VK == the ASCII uppercase letter)
-    cmd: u16, // the command id posted as WM_COMMAND when the accelerator fires
-};
-const MAX_ACCELS = 32; // cap on accelerator entries (one per top-level menu mnemonic; plenty)
-
 const MENU_ID_BASE: u16 = 0x8000; // menu command ids live at 0x8000+ — ABOVE the child-control id range
 //   (child ids = widget index + 1, ≤ MAX_WIDGETS = 512), so menu + widget command ids never collide.
 const MAX_MENU_COMMANDS = 256; // the menu-id table size (command leaves we can route); excess leaves drop
@@ -796,7 +783,10 @@ const WidgetEntry = struct {
     /// Free the heap this entry owns (owner-draw, scroll-host, LISTBOX-hook and sash data), once, after its window is gone.
     /// `destroyEntry` and `Window.deinit` both call it, so no teardown path frees a different subset.
     fn freeHeap(self: WidgetEntry, gpa: std.mem.Allocator) void {
-        if (self.od_data) |d| gpa.destroy(d);
+        if (self.od_data) |d| {
+            if (d.uia) |i| i.drop(); // disconnects first when the window's own WM_DESTROY did not
+            gpa.destroy(d);
+        }
         if (self.sh_data) |d| gpa.destroy(d);
         if (self.lb_hook) |h| gpa.destroy(h);
         switch (self.role) {
@@ -816,16 +806,9 @@ const WidgetEntry = struct {
     owner_draw: bool = false,
     od_data: ?*OwnerDrawData = null,
     buddy_hwnd: HWND = null, // companion HWND for multi-HWND controls (.numericupdown updown spinner)
-    /// True when the control was created with BS_OWNERDRAW and the themed-draw path paints it (the
-    /// spec.theme was non-null at realize time). WM_DRAWITEM routes to `paintThemedButton` for these.
-    themed_draw: bool = false,
-    /// True when this is a common control (tree/list) whose rows the NM_CUSTOMDRAW path themes (the
-    /// spec.theme was non-null at realize time). WM_NOTIFY/NM_CUSTOMDRAW writes theme colors for these.
-    themed_customdraw: bool = false,
-    /// Cached theme pointer from realize time — used by WM_DRAWITEM (themed_draw) and NM_CUSTOMDRAW
-    /// (themed_customdraw) to paint with the right colors.
-    /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
-    theme_ptr: ?*const prism.Theme = null,
+    /// The control realized without its visual style (`SetWindowTheme(hwnd, "", "")`, `win32_theme.wantsClassic`): a check box, radio button or
+    /// group box under a colour hook, whose text the visual style would ink whatever the hook says.
+    classic: bool = false,
     /// Tab-page index for the per-page HWND show/hide cache. −1 = not a tab-page widget;
     /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`; the owning TabControl is `tab_owner`). On tab switch,
     /// `onTabSelChange` hides that TabControl's entries whose `tab_page` differs from the new index and shows those
@@ -838,9 +821,8 @@ const WidgetEntry = struct {
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
     /// MoveWindow call to avoid clobbering the rebar's internal band layout. (Who destroys it is `role`.)
     rebar_child: bool = false,
-    /// For a themed `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band
-    /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
-    /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
+    /// For a `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band (fetched via LVM_GETHEADER at realize), which
+    /// is the source of a right-click on the column headers. `null` for every other kind.
     header_hwnd: HWND = null,
     /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed by `freeHeap`, mirroring
     /// `od_data`). `null` for every other kind.
@@ -891,6 +873,8 @@ const cls_progress: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msc
 const cls_combo: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("COMBOBOX");
 const cls_listbox: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX");
 const cls_trackbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_trackbar32"); // TRACKBAR_CLASS
+const cls_monthcal: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysMonthCal32"); // MONTHCAL_CLASS
+const cls_datetime: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysDateTimePick32"); // DATETIMEPICK_CLASS
 const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabControl32"); // WC_TABCONTROL
 const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_statusbar32"); // STATUSCLASSNAME
 
@@ -1010,6 +994,8 @@ var dpi_api_resolved = false;
 var pGetDpiForWindow: ?GetDpiForWindowFn = null;
 var pSystemParametersInfoForDpi: ?SystemParametersInfoForDpiFn = null;
 var pSetThreadDpiAwarenessContext: ?SetThreadDpiAwarenessContextFn = null;
+const GetSystemMetricsForDpiFn = *const fn (i32, UINT) callconv(.winapi) i32;
+var pGetSystemMetricsForDpi: ?GetSystemMetricsForDpiFn = null;
 
 fn resolveDpiApi() void {
     if (dpi_api_resolved) return;
@@ -1019,6 +1005,16 @@ fn resolveDpiApi() void {
     if (GetProcAddress(u32dll, "GetDpiForWindow")) |p| pGetDpiForWindow = @ptrCast(p);
     if (GetProcAddress(u32dll, "SystemParametersInfoForDpi")) |p| pSystemParametersInfoForDpi = @ptrCast(p);
     if (GetProcAddress(u32dll, "SetThreadDpiAwarenessContext")) |p| pSetThreadDpiAwarenessContext = @ptrCast(p);
+    if (GetProcAddress(u32dll, "GetSystemMetricsForDpi")) |p| pGetSystemMetricsForDpi = @ptrCast(p);
+}
+
+/// One edge of a 3D border at `dpi` (`SM_CXEDGE` / `SM_CYEDGE`, device px): what a native separator measures, re-read with the DPI. Null when the OS cannot
+/// say (before Windows 10 1607), which leaves `Separator` measuring its own rule.
+fn edgeThickness(metric: i32, dpi: u32) ?u16 {
+    resolveDpiApi();
+    const f = pGetSystemMetricsForDpi orelse return null;
+    const v = f(metric, dpi);
+    return if (v > 0 and v < 64) @intCast(v) else null;
 }
 
 /// This window's DPI, or the 96 reference when the OS is too old to say. Every pixel length the backend
@@ -1183,186 +1179,30 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 
 // ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
 
-// win32 lets the app theme only the window CLASS background brush and controls it owner-draws or answers WM_CTLCOLOR* for;
-// STANDARD controls draw from the OS visual style. So the window/panel bg follows COLOR_BTNFACE (set at class registration)
-// and the owner-draw/themed-draw paths read the OS system colors (`GetSysColor`); app colors are never pushed into standard controls.
-
-// ── Themed owner-draw helpers (platform-free; definitions in win32_theme.zig) ──────────────────────
-// Extracted to `win32_theme.zig` so the host-unit tests run under `zig build test` on any platform.
-// Re-exported here so callers importing `prism_win32` see the same public API unchanged.
-pub const ThemedButtonColors = win32_theme.ThemedButtonColors;
-pub const colorToGdiRgb = win32_theme.colorToGdiRgb;
-pub const ColorRole = win32_theme.ColorRole;
-pub const disabledInk = win32_theme.disabledInk;
-pub const themedButtonColors = win32_theme.themedButtonColors;
-
-/// Paint a themed owner-draw button into `hdc` using the resolved `ThemedButtonColors`. Called from
-/// `WM_DRAWITEM` when `themed_draw == true`. GDI-only; not host-testable (win32 is Windows-only).
-/// Paints: background fill (FillRect) → top+left bevel lines (lit edge) → bottom+right bevel lines
-/// (shadow edge) → centered label text (DrawTextW) → focus rect if focused (DrawFocusRect).
-///
-/// HOST-TEST SPLIT: the semantic/mapping logic (state → fill/text/bevel colors) lives
-/// in `win32_theme.themedButtonColors` and is fully host-tested there. The rect arithmetic here
-/// (r=right-1, b=bottom-1, 2-pixel bevel segments, InflateRect(-3,-3) for the focus rect) is too
-/// trivial to extract independently. The GDI draw calls (FillRect/CreateSolidBrush/CreatePen/LineTo/
-/// DrawTextW/DrawFocusRect) are win32-only with no pure-logic analog — verified on real Windows only.
-/// `DRAWITEMSTRUCT` ABI is comptime-guarded (offsets/size) + runtime-tested ("DRAWITEMSTRUCT:" test).
-fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bool, text: []const u8) void {
-    // 1. Fill the background.
-    if (CreateSolidBrush(colors.fill)) |br| {
-        _ = FillRect(hdc, &rc, br);
-        _ = DeleteObject(br);
-    }
-
-    // 2. Draw the bevel border. Two-pixel bevel: outer and inner lines on two edges each.
-    //    top + left edges: `border_light`; bottom + right edges: `border_dark`.
-    const r = rc.right - 1;
-    const b_edge = rc.bottom - 1;
-
-    // top-left lit edge (outer then inner for a 2-pixel raised look)
-    if (CreatePen(w32.PS_SOLID, 1, colors.border_light)) |pen| {
-        const prev = SelectObject(hdc, pen);
-        _ = MoveToEx(hdc, rc.left, rc.top, null);
-        _ = LineTo(hdc, r, rc.top); // top edge
-        _ = MoveToEx(hdc, rc.left, rc.top, null);
-        _ = LineTo(hdc, rc.left, b_edge); // left edge
-        // inner pixel of the lit edge (1 pixel in from the outer)
-        _ = MoveToEx(hdc, rc.left + 1, rc.top + 1, null);
-        _ = LineTo(hdc, r - 1, rc.top + 1);
-        _ = MoveToEx(hdc, rc.left + 1, rc.top + 1, null);
-        _ = LineTo(hdc, rc.left + 1, b_edge - 1);
-        _ = SelectObject(hdc, prev);
-        _ = DeleteObject(pen);
-    }
-    // bottom-right shadow edge
-    if (CreatePen(w32.PS_SOLID, 1, colors.border_dark)) |pen| {
-        const prev = SelectObject(hdc, pen);
-        _ = MoveToEx(hdc, rc.left, b_edge, null);
-        _ = LineTo(hdc, r, b_edge); // bottom edge
-        _ = MoveToEx(hdc, r, rc.top, null);
-        _ = LineTo(hdc, r, b_edge); // right edge
-        // inner shadow pixel
-        _ = MoveToEx(hdc, rc.left + 1, b_edge - 1, null);
-        _ = LineTo(hdc, r - 1, b_edge - 1);
-        _ = MoveToEx(hdc, r - 1, rc.top + 1, null);
-        _ = LineTo(hdc, r - 1, b_edge - 1);
-        _ = SelectObject(hdc, prev);
-        _ = DeleteObject(pen);
-    }
-
-    // 3. Draw the label text centered in the button rect.
-    _ = SetTextColor(hdc, colors.text);
-    _ = SetBkMode(hdc, w32.TRANSPARENT_BK);
-    if (text.len != 0) {
-        var wbuf: [512]u16 = undefined;
-        if (toWide(&wbuf, text)) |wide| {
-            var tr = rc;
-            _ = DrawTextW(hdc, wide, @intCast(std.mem.len(wide)), &tr, w32.DT_CENTER | w32.DT_VCENTER | w32.DT_SINGLELINE);
-        } else |_| {}
-    }
-
-    // 4. Draw the focus rectangle (a dotted rect inset 3px) when the button has keyboard focus.
-    if (focused) {
-        var fr = rc;
-        _ = InflateRect(&fr, -3, -3);
-        _ = DrawFocusRect(hdc, &fr);
-    }
-}
-
-// ThemedItemColors + themedItemColors: definitions in win32_theme.zig (re-exported here).
-pub const ThemedItemColors = win32_theme.ThemedItemColors;
-pub const themedItemColors = win32_theme.themedItemColors;
-// ThemedToolbar/Trackbar color helpers (re-exported from the pure, host-tested win32_theme module).
-pub const ThemedToolbarColors = win32_theme.ThemedToolbarColors;
-pub const themedToolbarColors = win32_theme.themedToolbarColors;
-pub const ThemedTrackbarColors = win32_theme.ThemedTrackbarColors;
-pub const themedTrackbarColors = win32_theme.themedTrackbarColors;
+// The window's own look is `Window.theme` (the system theme unless `setTheme`) over `Window.sys` (the colours the OS reports): islands, popups and the
+// panel backgrounds paint from it (`paintOwnerDraw`, `eraseBackground`); the title bar, popup menus and the controls that take a dark class follow the
+// scheme (`win32_darkmode`). A STANDARD control is never drawn over: where the target has a native control, only that control is used. prism hands it
+// the VALUES it paints itself with (the `WM_CTLCOLOR*` answer, `LVM_` / `TVM_` / `PBM_` colours, a custom draw that only writes `clrText` /
+// `clrTextBk`, `SetWindowTheme`) and what a control cannot take is dropped (rendering-projections.md, "Native projection: style is a request").
 
 // Tooltip TTM_*/TOOLINFOW: definitions in win32_tooltip.zig (re-exported here so callers that already
 // import `prism_win32` see the whole surface without a second import).
 pub const TOOLINFOW = win32_tooltip.TOOLINFOW;
 pub const trackToolInfo = win32_tooltip.trackToolInfo;
 
+/// Write the colours `ink` asks for into a tree or list item's custom-draw payload (a role it leaves alone keeps the control's own colour, which
+/// `lookEntry` set with `LVM_` / `TVM_`) and answer `CDRF_NEWFONT` | `extra`. The control draws; this only chooses its colours.
+fn writeItemInk(cd: anytype, draw: win32_theme.ItemDraw, extra: isize) LRESULT {
+    if (draw.clr_text) |c| cd.clrText = c;
+    if (draw.clr_text_bk) |c| cd.clrTextBk = c;
+    return if (draw.newfont) w32.CDRF_NEWFONT | extra else extra;
+}
+
 /// Read the `dwDrawStage` from an NM_CUSTOMDRAW lParam (every payload begins with NMCUSTOMDRAW), so the
 /// dispatcher can branch on the stage before casting to the per-control payload struct.
 fn stageOf(lp: LPARAM) DWORD {
     const base: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
     return base.dwDrawStage;
-}
-
-/// Fill `rc` in `hdc` with a solid brush of GDI `color`. The trackbar + header themed custom-draw paths
-/// have no color fields in their payload, so they paint surfaces directly. GDI-only; not host-testable.
-fn fillRectColor(hdc: HDC, rc: RECT, color: u32) void {
-    if (CreateSolidBrush(color)) |br| {
-        var r = rc;
-        _ = FillRect(hdc, &r, br);
-        _ = DeleteObject(br);
-    }
-}
-
-/// Theme a `ToolbarWindow32` custom-draw (NMTBCUSTOMDRAW). At prepaint ask for per-item callbacks; at
-/// item-prepaint write the four button COLORREFs and return USECDCOLORS so the toolbar honors them.
-/// `lp` is the WM_NOTIFY lParam (the live NMTBCUSTOMDRAW). GDI-touching → win32-only, not host-testable.
-fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
-    switch (stage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const cd: *NMTBCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-            const colors = themedToolbarColors(th);
-            cd.clrText = colors.text;
-            cd.clrBtnFace = colors.btn_face;
-            cd.clrBtnHighlight = colors.btn_highlight;
-            cd.clrHighlightHotTrack = colors.hot_track;
-            // USECDCOLORS makes the toolbar use our clr* fields; HILITEHOTTRACK uses clrHighlightHotTrack.
-            return w32.CDRF_NEWFONT | w32.TBCDRF_USECDCOLORS | w32.TBCDRF_HILITEHOTTRACK;
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
-}
-
-/// Theme an `msctls_trackbar32` custom-draw. The payload is the bare NMCUSTOMDRAW (no color fields), so
-/// we FillRect the channel + thumb parts ourselves (dwItemSpec names the part) and SKIPDEFAULT those;
-/// the tick gutter falls through. `lp` is the live NMCUSTOMDRAW. GDI-touching → win32-only.
-fn themeTrackbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
-    switch (stage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-            const colors = themedTrackbarColors(th);
-            switch (cd.dwItemSpec) {
-                w32.TBCD_CHANNEL => {
-                    fillRectColor(cd.hdc, cd.rc, colors.channel);
-                    return w32.CDRF_SKIPDEFAULT;
-                },
-                w32.TBCD_THUMB => {
-                    fillRectColor(cd.hdc, cd.rc, colors.thumb);
-                    return w32.CDRF_SKIPDEFAULT;
-                },
-                else => return w32.CDRF_DODEFAULT, // tics: leave to the control
-            }
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
-}
-
-/// Theme a `SysHeader32` (the listview column-header band) custom-draw. The payload is the bare
-/// NMCUSTOMDRAW: at item-prepaint we FillRect the header-cell background, set the text fg/bg, and return
-/// CDRF_NEWFONT so the control draws its label text in our colors. A header is non-selectable, so it uses
-/// the unselected-row surface (`themedItemColors(theme, false)`). `lp` is the live NMCUSTOMDRAW. win32-only.
-fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
-    const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-    switch (cd.dwDrawStage) {
-        w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-        w32.CDDS_ITEMPREPAINT => {
-            const colors = themedItemColors(th, false); // fg-on-bg surface (a header isn't a selection)
-            fillRectColor(cd.hdc, cd.rc, colors.text_bk);
-            _ = SetTextColor(cd.hdc, colors.text);
-            _ = SetBkColor(cd.hdc, colors.text_bk);
-            _ = SetBkMode(cd.hdc, w32.TRANSPARENT_BK);
-            return w32.CDRF_NEWFONT;
-        },
-        else => return w32.CDRF_DODEFAULT,
-    }
 }
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
@@ -1632,6 +1472,11 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             }
             return 0;
         },
+        // The gaps between a shell's children are the window's own colour, as the top-level client area is: dark under a dark theme.
+        w32.WM_ERASEBKGND => {
+            const d = userData(PopupShellData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            return d.win.eraseBackground(hwnd, @ptrFromInt(wparam));
+        },
         w32.WM_MOUSEACTIVATE => {
             if (userData(PopupShellData, hwnd)) |d| {
                 if (!d.activating) return w32.MA_NOACTIVATE;
@@ -1675,7 +1520,7 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             };
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        w32.WM_COMMAND, w32.WM_NOTIFY, w32.WM_HSCROLL, w32.WM_VSCROLL, w32.WM_DRAWITEM => {
+        w32.WM_COMMAND, w32.WM_NOTIFY, w32.WM_HSCROLL, w32.WM_VSCROLL, w32.WM_DRAWITEM, w32.WM_CTLCOLORSTATIC, w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORBTN => {
             const d = userData(PopupShellData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             // The completion shell's one native child is the LISTBOX the backend made: its double-click is a pointer choice.
             if (msg == w32.WM_COMMAND and d.kind == .completion) {
@@ -1683,8 +1528,8 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
                 if (notify == w32.LBN_DBLCLK) acceptCompletionChoice(d);
                 return 0;
             }
-            // Every other notification from a native control inside a Popup is the main tree's own: the window's WndProc answers
-            // it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
+            // Every other notification from a native control inside a Popup (its colour requests included) is the main tree's own: the window's
+            // WndProc answers it by control id / child HWND (`widgets` holds the shell's entries too), exactly as for a ScrollViewer host's children.
             return wndProc(d.win.hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1768,6 +1613,23 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
 /// The top-level window's WndProc: WM_DESTROY posts WM_QUIT so the message loop ends; resize, DPI change,
 /// commands, notifications, scrolls, owner-draw items, timers, keys, menus and context menus are routed
 /// to the bound prism tree. Anything else (incl. WM_CLOSE → default destroy) is the OS default.
+const bg_prop = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindowBg"); // the window's background brush, a property of the HWND
+
+/// Does a `WM_SETTINGCHANGE` change the OS's look: `SPI_SETHIGHCONTRAST` in wParam, or the string "ImmersiveColorSet" in lParam
+/// (the apps light / dark setting; a NUL-terminated wide string when lParam is non-zero).
+fn settingChangeIsLook(wparam: WPARAM, lparam: LPARAM) bool {
+    const spi_sethighcontrast = 0x0043;
+    if (wparam == spi_sethighcontrast) return true;
+    if (lparam == 0) return false;
+    const s: [*:0]const u16 = @ptrFromInt(@as(usize, @bitCast(lparam)));
+    const want = std.unicode.utf8ToUtf16LeStringLiteral("ImmersiveColorSet");
+    var i: usize = 0;
+    while (i < want.len) : (i += 1) {
+        if (s[i] != want[i]) return false; // stops at the string's own NUL before reading past it
+    }
+    return s[want.len] == 0;
+}
+
 fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         w32.WM_DESTROY => {
@@ -1779,6 +1641,30 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // `present` runs, USERDATA is null and we skip — the OS default suffices.)
             if (userData(Window, hwnd)) |w| w.relayout();
             return 0;
+        },
+        w32.WM_ERASEBKGND => {
+            // The window's own colour (the theme's `bg`), not the class brush: the top-level client area is prism's. The brush rides a window
+            // property, set by `applyLook` at `open`, so the very first paint (before `present` binds the window) is already in the theme.
+            const brush = GetPropW(hwnd, bg_prop) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            var rc: RECT = undefined;
+            if (GetClientRect(hwnd, &rc) == 0) return 0;
+            _ = FillRect(@ptrFromInt(wparam), &rc, brush);
+            return 1;
+        },
+        w32.WM_CTLCOLORSTATIC, w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORBTN => {
+            // A native child asks its parent which colours to draw with. The hook answers only where the window's theme or the control's
+            // `style` has something to say (`win32_theme.ctlAnswer`); every other answer is the OS's own.
+            if (userData(Window, hwnd)) |w| if (w.onCtlColor(msg, @ptrFromInt(wparam), @ptrFromInt(@as(usize, @bitCast(lparam))))) |brush| return brush;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_SYSCOLORCHANGE, w32.WM_THEMECHANGED => {
+            if (userData(Window, hwnd)) |w| w.systemColorsChanged();
+            return if (msg == w32.WM_THEMECHANGED) 0 else DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_SETTINGCHANGE => {
+            // Many settings change; two matter here: the dark / light switch ("ImmersiveColorSet") and high contrast (SPI_SETHIGHCONTRAST).
+            if (userData(Window, hwnd)) |w| if (settingChangeIsLook(wparam, lparam)) w.systemColorsChanged();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_DPICHANGED => {
             // The window moved to a monitor with a different DPI (or the scale changed). Under PMv2 this is the ONLY notice; ignoring it
@@ -1792,9 +1678,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         w32.WM_COMMAND => {
-            // LOWORD(wParam) is the command id, HIWORD the notification code (0 for a menu/accelerator). Menu and accelerator
-            // commands live at MENU_ID_BASE+, above the widget range (index + 1, <= MAX_WIDGETS), so routing is by range:
-            // a widget activation drives the bound control by verb, a menu/accelerator id runs the recorded MenuItem action.
+            // LOWORD(wParam) is the command id, HIWORD the notification code (0 for a menu). Menu commands live at MENU_ID_BASE+,
+            // above the widget range (index + 1, <= MAX_WIDGETS), so routing is by range: a widget activation drives the bound
+            // control by verb, a menu id runs the recorded MenuItem action.
             if (userData(Window, hwnd)) |w| {
                 const id: u16 = @truncate(wparam);
                 const notify: u16 = @truncate(wparam >> 16);
@@ -1827,6 +1713,18 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                     // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
                     // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's range_step and applied through setValue.
                     return @intFromBool(w.onNudDelta(nm.hwndFrom, lparam)); // non-zero rejects the OS's own +-1 step: the model is the value
+                }
+                if (nm.code == w32.MCN_SELCHANGE or nm.code == w32.MCN_SELECT) {
+                    w.onCalendarChange(lparam);
+                    return 0;
+                }
+                if (nm.code == w32.DTN_DROPDOWN) {
+                    w.onPickerDropDown(nm.hwndFrom);
+                    return 0;
+                }
+                if (nm.code == w32.DTN_DATETIMECHANGE) {
+                    w.onPickerChange(lparam);
+                    return 0;
                 }
                 if (nm.code == w32.TVN_SELCHANGEDW) {
                     w.onTreeSelChange(lparam);
@@ -1872,32 +1770,6 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
-        w32.WM_DRAWITEM => {
-            // An owner-draw control needs painting. lParam → DRAWITEMSTRUCT. We only handle ODT_BUTTON
-            // entries for controls that were realized with BS_OWNERDRAW (themed_draw == true). All other
-            // owner-draw notifications fall through to the OS default (we don't owner-draw any other kind).
-            if (userData(Window, hwnd)) |w| {
-                const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                if (dis.CtlType == w32.ODT_BUTTON) {
-                    // Find the widget entry by HWND. If it's themed_draw, paint it; otherwise let the OS handle it.
-                    if (w.widgetByHwnd(dis.hwndItem)) |e| {
-                        if (e.themed_draw) {
-                            if (e.theme_ptr) |th| {
-                                const pressed = (dis.itemState & w32.ODS_SELECTED) != 0;
-                                const focused = (dis.itemState & w32.ODS_FOCUS) != 0;
-                                const disabled = (dis.itemState & w32.ODS_DISABLED) != 0;
-                                const colors = themedButtonColors(th, pressed, disabled);
-                                // Retrieve the label from the control's current widget descriptor.
-                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| nw.text else "";
-                                paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
-                                return 1; // non-zero return = we handled it
-                            }
-                        }
-                    }
-                }
-            }
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        },
         w32.WM_TIMER => {
             // Our reactive-sync tick: fire the app's per-tick hook (socket drains, cadences), then push
             // any model changes (Signal-driven dirty controls, incl. the hook's own) to the HWNDs.
@@ -1924,6 +1796,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // ups now, because the real ones will go to whoever has focus. A held press is taken away the same way.
             if (userData(Window, hwnd)) |w| {
                 w.chars = .{}; // half a surrogate pair never joins a unit typed after the focus returns
+                w.alt_taken = false; // the Alt's release will go to whoever has the keyboard now
                 w.releaseKeys();
                 w.releasePointers();
                 w.invalidateIslands(); // the islands' focus cues follow whether this window holds the keyboard
@@ -1931,7 +1804,10 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_SETFOCUS, w32.WM_ACTIVATE => {
-            if (userData(Window, hwnd)) |w| w.invalidateIslands();
+            if (userData(Window, hwnd)) |w| {
+                if (msg == w32.WM_ACTIVATE and @as(u16, @truncate(wparam)) == w32.WA_INACTIVE) w.alt_taken = false; // the Alt's release will go elsewhere
+                w.invalidateIslands();
+            }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_KEYDOWN => {
@@ -2053,11 +1929,21 @@ fn populateStrings(hwnd: HWND, add_msg: UINT, items: []const []const u8) void {
     }
 }
 
-/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab).
-fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
+/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab). The strip parses
+/// `&` like USER32 does (measured: the "M5 record" test; a tab's width follows the stripped text), so a title goes through
+/// `mnemonic.toNative` with the TabControl's flag; Alt+letter routes through prism's router (`Window.mnemonic`).
+fn insertTabs(hwnd: HWND, titles: []const []const u8, marked: bool) void {
     var buf: [512]u16 = undefined;
     for (titles, 0..) |title, i| {
-        var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&buf, title) };
+        var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+        const label = nativeLabel(&native_buf, marked, title); // whole, as the projection names the tab
+        defer label.deinit();
+        const wide = wide_mod.Wide.initOrEmpty(&buf, label.s, std.heap.page_allocator) catch blk: { // no memory: an empty tab keeps the index
+            buf[0] = 0;
+            break :blk wide_mod.Wide{ .z = buf[0..0 :0] };
+        };
+        defer wide.deinit(std.heap.page_allocator);
+        var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = wide.z.ptr };
         _ = SendMessageW(hwnd, w32.TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
     }
 }
@@ -2092,6 +1978,7 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContex
     _ = sb.truncatedIn(total, lx, chrome, cut[0..m]);
     var buf: [512]u16 = undefined;
     for (panes[0..m], 0..) |pane, i| {
+        // msctls_statusbar32 draws `&` literally (measured: the "M5 record" test), and a pane is literal text: sent as is.
         if (toWide(&buf, pane)) |wide| {
             _ = SendMessageW(hwnd, w32.SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
         } else |_| {}
@@ -2113,7 +2000,121 @@ const OwnerDrawData = struct {
     window: *Window,
     router: prism.PointerRouter = .{ .synth_context = false }, // WM_CONTEXTMENU is the request (`onContextMenu`)
     track: ptr.Tracker = .{},
+    /// The UI Automation side of this island, made when UI Automation first asks (`WM_GETOBJECT`); null until then.
+    uia: ?*uia.Island = null,
+
+    /// The island's UI Automation state, made on first use.
+    fn uiaIsland(self: *OwnerDrawData, hwnd: HWND) ?*uia.Island {
+        if (self.uia == null) self.uia = uia.Island.create(hwnd, .{ .ctx = self, .build = uiaBuild, .act = uiaAct, .focus = uiaFocus });
+        return self.uia;
+    }
+
+    /// The island is going: UI Automation gets a null provider and the root is disconnected. Idempotent.
+    fn uiaDisconnect(self: *OwnerDrawData) void {
+        if (self.uia) |i| i.disconnect();
+    }
 };
+
+/// Does the keyboard sit with this window: the window itself, or the island (an island takes the keyboard for its own keys, and
+/// `SetFocus` through UI Automation puts it there).
+fn uiaHostFocused(d: *OwnerDrawData, win: *Window) bool {
+    const f = GetFocus();
+    if (f == win.hwnd) return true;
+    const own = if (d.uia) |i| i.hwnd else null;
+    return own != null and f == own;
+}
+
+/// Rebuild an island's `SemanticNodeTable` from its live subtree for the UI Automation providers: the projection walk
+/// (`semanticView`, the one the web mirror reads) inside the island's layout scope, with the window's focus ring and keyboard
+/// state. Rects come out in island pixels (cells times the island font's cell).
+fn uiaBuild(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const win = d.window;
+    const font = odFontFor(win.dpi);
+    table.begin(win.focus_ring);
+    table.cell_w = font.cellW();
+    table.cell_h = font.cellH();
+    const Walk = struct {
+        table: *prism.SemanticNodeTable,
+        control: *prism.Control,
+        host_focused: bool,
+        fn run(self: @This()) void {
+            prism.semanticView(self.control, .{ .host_focused = self.host_focused, .overlay = null }, self.table);
+        }
+    };
+    coords.inIslandScope(d.control, font, Walk{ .table = table, .control = d.control, .host_focused = uiaHostFocused(d, win) }, Walk.run);
+    if (!table.finish()) return false;
+    uiaRefine(table);
+    return true;
+}
+
+/// What the table cannot know, added by the host right after a build, while the tree it was built from is live (each key is a control
+/// address of this very walk). Node VISIBILITY stays under the table's public caps; but a verb the user holds under the caps its own
+/// activation presents (`activationCaps`, what the keyboard presents) is offered as well, so a screen reader can do what the keyboard can
+/// (a cap not held stays hidden and refuses at call time). And a sorted TableView's rows get the place they are shown at.
+fn uiaRefine(table: *prism.SemanticNodeTable) void {
+    for (table.nodes.items, 0..) |*n, i| {
+        if (n.tomb or n.synth != .none) continue;
+        const c: *prism.Control = @ptrFromInt(@as(usize, @intCast(n.key)));
+        const caps = activation.activationCaps(c);
+        if (caps.held.len > 0) for (c.actionList()) |a| {
+            if (caps.has(a.cap)) n.verbs.insert(a.verb);
+        };
+        if (n.kind == .table) if (prism.TableView.fromControl(c)) |tv| {
+            var it = table.children(@intCast(i));
+            var data: usize = 0;
+            while (it.next()) |row| {
+                if (table.nodes.items[row].synth != .none) continue;
+                table.nodes.items[row].display_row = @intCast(tv.displayRow(prism.DataRow.at(data)).index());
+                data += 1;
+            }
+        };
+    }
+}
+
+/// The live control whose node key is `key` in the island's own subtree (the projection's resolver: a key is an address, compared and
+/// never dereferenced, so a key from a tree since rebuilt resolves to whatever now sits there or to nothing).
+fn uiaControl(d: *OwnerDrawData, key: u64) ?*prism.Control {
+    if (key == 0) return null;
+    return prism.resolveByKey(d.control, null, .{}, @fromBackingInt(@intCast(key)));
+}
+
+/// A UI Automation pattern acts on a control (design U3): through `win32_uia_act`, which runs prism's own cap-checked verbs and
+/// typed setters with the caps the user's activation presents (`activationCaps`, as the keyboard), then the window syncs and the
+/// island repaints, as after a key or a click. The island, even the window, may be gone afterwards: nothing of `d` is read after the sync.
+fn uiaAct(ctx: *anyopaque, key: u64, parent_key: u64, index: usize, req: uia.Request) @import("win32_uia_act.zig").Outcome {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const c = uiaControl(d, key) orelse return .unsupported;
+    const parent = uiaControl(d, parent_key);
+    const caps = activation.activationCaps(c);
+    const out = uia.run(req, .{ .control = c, .parent = parent, .index = index }, caps);
+    if (out == .done) {
+        const win = d.window;
+        const hwnd = if (d.uia) |i| i.hwnd else null;
+        if (hwnd != null) _ = InvalidateRect(hwnd, null, 1);
+        win.sync();
+    }
+    return out;
+}
+
+/// Fragment `SetFocus`: the ring takes the control and the island's window the keyboard (the access key's own move, `mnemonicFocus`).
+fn uiaFocus(ctx: *anyopaque, key: u64) bool {
+    const d: *OwnerDrawData = @ptrCast(@alignCast(ctx));
+    const hwnd = if (d.uia) |i| i.hwnd else return false;
+    const win = d.window;
+    const ring = win.focus_ring orelse return false;
+    if (key == @intFromPtr(d.control)) { // the island's own root takes the window focus even when it is not a ring stop
+        _ = ring.focus(d.control);
+        _ = SetFocus(hwnd);
+        return true;
+    }
+    const c = uiaControl(d, key) orelse return false;
+    if (!ring.focus(c)) return false;
+    _ = SetFocus(hwnd);
+    _ = InvalidateRect(hwnd, null, 1);
+    win.sync();
+    return true;
+}
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
 /// repaint). No class background brush — we clear + paint the whole client area ourselves in WM_PAINT.
@@ -2136,12 +2137,23 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         w32.WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
+        w32.WM_GETOBJECT => {
+            // UI Automation asks the island for its root provider: the island's projected subtree, answered from a snapshot table.
+            if (@as(i32, @truncate(lparam)) == com.UiaRootObjectId) {
+                if (userData(OwnerDrawData, hwnd)) |d| if (d.uiaIsland(hwnd)) |i| return i.getObject(@bitCast(wparam), lparam);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        w32.WM_DESTROY => {
+            if (userData(OwnerDrawData, hwnd)) |d| d.uiaDisconnect();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         w32.WM_PAINT => {
             const data = userData(OwnerDrawData, hwnd);
             var ps: PAINTSTRUCT = .{};
             const hdc = BeginPaint(hwnd, &ps);
             defer _ = EndPaint(hwnd, &ps);
-            if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
+            if (data) |d| paintOwnerDraw(hwnd, hdc, d.control, d.window);
             return 0;
         },
         w32.WM_MOUSEMOVE, w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP, w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP, w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL, w32.WM_MOUSELEAVE, w32.WM_CAPTURECHANGED => {
@@ -2209,6 +2221,7 @@ fn sashForward(d: *SashData, phase: prism.PointerPhase, lparam: LPARAM) bool {
 fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     const d = userData(SashData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
     switch (msg) {
+        w32.WM_ERASEBKGND => return d.window.eraseBackground(hwnd, @ptrFromInt(wparam)),
         w32.WM_SETCURSOR => {
             if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != w32.HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sf = d.control.vtable.sash orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2327,6 +2340,10 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
     // return ITS result: a veto, CDRF_* flags and a brush travel in it. The host's own frame-bar WM_HSCROLL/WM_VSCROLL (lParam 0) stay here.
     if (notify_fwd.forwardsToParent(msg, lparam)) return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
     switch (msg) {
+        w32.WM_ERASEBKGND => {
+            const d = userData(ScrollHostData, hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            return d.window.eraseBackground(hwnd, @ptrFromInt(wparam)); // the panel behind an under-scrolled sliver: the window's colour
+        },
         w32.WM_CONTEXTMENU => {
             // Measured on real Windows (verify): a WM_CONTEXTMENU sent to this class does NOT reach its parent through `DefWindowProc`, so a
             // TableView's ListView inside a ScrollViewer would never be asked. Hand it up with its source HWND in wParam intact; the top level
@@ -2399,49 +2416,26 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
     };
 }
 
-/// An etched rule through the middle of `rc` (already cleared to the window colour): a shadow line with a highlight line beside it,
-/// each `dpi / 96` pixels thick (at least 1), across the width (horizontal) or down the height (vertical).
-fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32) void {
-    const t: i32 = @intCast(@max(1, (dpi + 48) / 96));
-    const sides = [2]struct { color: usize, off: i32 }{ .{ .color = w32.COLOR_BTNSHADOW, .off = -t }, .{ .color = w32.COLOR_BTNHIGHLIGHT, .off = 0 } };
-    for (sides) |s| {
-        const brush = CreateSolidBrush(GetSysColor(@intCast(s.color))) orelse continue;
-        defer _ = DeleteObject(brush);
-        var bar = rc;
-        if (vertical) {
-            const mid = rc.left + @divTrunc(rc.right - rc.left, 2);
-            bar.left = mid + s.off;
-            bar.right = bar.left + t;
-        } else {
-            const mid = rc.top + @divTrunc(rc.bottom - rc.top, 2);
-            bar.top = mid + s.off;
-            bar.bottom = bar.top + t;
-        }
-        _ = FillRect(hdc, &bar, brush);
-    }
-}
-
 /// Paint `control`'s cell render into `hdc` (the child's client DC). Lays the control's subtree out in island
 /// cells sized to the client area (px / cell), renders it into a transient cell Surface, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
 /// freed before returning; on OOM (or a degenerate size) it clears to the window bg and returns (no crash).
-fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
+fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control, win: *const Window) void {
     const od_font = odFontFor(dpiForWindow(hwnd));
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
     const px = coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
     const w_px: u32 = px.w;
     const h_px: u32 = px.h;
+    // The window's own look: its theme (the system theme, unless the author set one) over the host colours it last read.
+    const th = win32_theme.paintTheme(&win.theme, &win.sys);
+    const bg_rgb = win32_theme.backgroundRgb(th, &win.sys);
     // Always clear first (so a smaller-than-rect surface leaves a clean bg, and OOM still looks intentional).
-    if (CreateSolidBrush(GetSysColor(@intCast(w32.COLOR_BTNFACE)))) |brush| {
+    if (CreateSolidBrush(win32_theme.colorrefFromRgb(bg_rgb))) |brush| {
         _ = FillRect(hdc, &rc, brush);
         _ = DeleteObject(brush);
     }
     if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
-
-    // A Separator is a rule, not a cell picture: its cell render would paint the terminal theme's black behind a one-glyph line. Draw the
-    // OS's etched rule on the window colour instead.
-    if (prism.Separator.fromControl(control)) |sep| return paintEtchedRule(hdc, rc, sep.orientation == .vertical, dpiForWindow(hwnd));
 
     const alloc = std.heap.page_allocator;
 
@@ -2451,9 +2445,7 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
         const npix_src = @as(usize, w_px) * @as(usize, h_px);
         const buf = alloc.alloc(u32, npix_src) catch return;
         defer alloc.free(buf);
-        const c: u32 = GetSysColor(@intCast(w32.COLOR_BTNFACE));
-        const bg: u32 = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
-        if (img.renderSourceInto(buf, w_px, h_px, bg)) {
+        if (img.renderSourceInto(buf, w_px, h_px, bg_rgb)) {
             var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = @intCast(w_px), .biHeight = -@as(i32, @intCast(h_px)) } };
             _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, buf.ptr, &bmi, w32.DIB_RGB_COLORS);
             return;
@@ -2465,6 +2457,8 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
     var surface = prism.Surface.init(alloc, grid.w, grid.h) catch return;
     defer surface.deinit(alloc);
+    surface.theme = th; // every control in the island reads the window's theme, as it would in the host tree
+    th.fillBackground(&surface, .{ .x = 0, .y = 0, .w = grid.w, .h = grid.h }); // an unwritten cell is the theme's bg, not the palette's black
     // An island never takes the OS keyboard itself: its keys arrive at the top-level window's own key path, so a focus cue is lit exactly
     // while that window holds the keyboard (not while another window is active, nor while a native child, an EDIT or the sash, holds it).
     if (userData(OwnerDrawData, hwnd)) |d| surface.host_focused = (GetFocus() == d.window.hwnd);
@@ -2475,8 +2469,8 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     const npix = @as(usize, w_px) * @as(usize, h_px);
     const pixels = alloc.alloc(u32, npix) catch return;
     defer alloc.free(pixels);
-    @memset(pixels, 0); // black behind any unwritten edge cells (rare; the bg fill already covered it)
-    _ = prism.framebuffer.rasterizeToDib(&surface, pixels, w_px, h_px, od_font, od_palette);
+    @memset(pixels, bg_rgb); // the window colour behind any edge the grid does not reach
+    _ = win32_theme.rasterizeIsland(&surface, pixels, w_px, h_px, od_font, th, &win.sys);
 
     var bmi = BITMAPINFO{
         .bmiHeader = .{
@@ -2756,9 +2750,11 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
 /// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + n` (n = its index among the non-empty labels) so WM_COMMAND routes
 /// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
 /// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONSW (gives comctl32 the struct size). Best-effort:
-/// overlong labels are truncated to 255 UTF-16 code units; invalid UTF-8 gives an empty caption.
+/// a label of any length is shown whole; invalid UTF-8 gives an empty caption.
+/// ToolbarWindow32 parses `&` (no TBSTYLE_NOPREFIX): each label goes through `mnemonic.toNative` with its button's flag (`buttons[i]`
+/// parallel to `labels`; a button past the slice is literal), so USER32 shows what the cell and pixel looks show.
 /// Returns the count of buttons actually added (≤ labels.len, capped at MAX_TB_REALIZE_BUTTONS).
-fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
+fn populateToolbar(hwnd: HWND, labels: []const []const u8, buttons: []const *prism.Control, base_id: i32) usize {
     // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONSW).
     _ = SendMessageW(hwnd, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
     var btns: [MAX_TB_REALIZE_BUTTONS]TBBUTTON = undefined;
@@ -2766,13 +2762,23 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     // For text-only buttons we set iString to the literal UTF-16 pointer (TB_ADDSTRING alternative).
     // Use a static buffer per button; TB_ADDBUTTONSW reads the pointers synchronously (safe on-stack).
     var label_bufs: [MAX_TB_REALIZE_BUTTONS][256]u16 = undefined;
+    var label_heap: [MAX_TB_REALIZE_BUTTONS]?[]u16 = @splat(null); // a label past the stack buffer is converted whole on the heap
+    defer for (label_heap) |h| if (h) |m| std.heap.page_allocator.free(m);
     const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
-    for (labels[0..cap]) |label| {
+    for (labels[0..cap], 0..) |label, li| {
         if (label.len == 0) continue; // skip blanks (composite children with no widget text)
-        _ = wide_mod.toWideOrEmpty(&label_bufs[n], label); // truncated to fit, NUL-terminated; invalid UTF-8 => empty caption
+        var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+        const marked = li < buttons.len and buttons[li].mnemonics;
+        const text = nativeLabel(&native_buf, marked, label);
+        defer text.deinit();
+        const wide = wide_mod.Wide.initOrEmpty(&label_bufs[n], text.s, std.heap.page_allocator) catch blk: { // invalid UTF-8 is already an empty caption; no memory: the same
+            label_bufs[n][0] = 0;
+            break :blk wide_mod.Wide{ .z = label_bufs[n][0..0 :0] };
+        };
+        label_heap[n] = wide.heap;
         btns[n] = TBBUTTON{
             .idCommand = base_id + @as(i32, @intCast(n)),
-            .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
+            .iString = @bitCast(@intFromPtr(wide.z.ptr)), // cast *u16 → isize for iString
         };
         n += 1;
     }
@@ -2877,6 +2883,176 @@ fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
     return g_mask_char;
 }
 
+/// Select the model's day in a month calendar (`MCM_SETCURSEL`, which shows that month and sends no notification). The control always has a
+/// selection, so a model with no day shows the month's first (`win32_realize.calendarSelection`).
+fn pushCalendar(h: HWND, date: prism.NativeWidget.Date) void {
+    const d = realize_plan.calendarSelection(date);
+    var st = SYSTEMTIME{ .wYear = d.year, .wMonth = d.month, .wDay = d.day };
+    _ = SendMessageW(h, w32.MCM_SETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+}
+
+/// The picker's current value as `DTM_GETSYSTEMTIME` answers it: GDT_VALID (0) with the time filled in, or GDT_NONE (1).
+fn pickerGet(h: HWND, st: *SYSTEMTIME) u32 {
+    return @truncate(@as(usize, @bitCast(SendMessageW(h, w32.DTM_GETSYSTEMTIME, 0, @bitCast(@intFromPtr(st))))));
+}
+
+/// Show the model's date in a date picker, or its "none" (the control's own box cleared). A date the control cannot hold leaves it as it was.
+/// Skipped when the control already shows it: setting it again would interrupt the user's typing in a field. `DTM_SETSYSTEMTIME` sends no
+/// `DTN_DATETIMECHANGE` (observed), so there is no echo to guard; one that did would write the model's own value back through its setters.
+fn pushDatePicker(h: HWND, date: prism.NativeWidget.Date) void {
+    const want = realize_plan.pickerDate(date) orelse return;
+    var cur = SYSTEMTIME{};
+    const flag = pickerGet(h, &cur);
+    switch (want) {
+        .none => if (flag != w32.GDT_NONE) {
+            _ = SendMessageW(h, w32.DTM_SETSYSTEMTIME, w32.GDT_NONE, 0);
+        },
+        .set => |d| if (flag != w32.GDT_VALID or cur.wYear != d.year or cur.wMonth != d.month or cur.wDay != d.day) {
+            var st = SYSTEMTIME{ .wYear = d.year, .wMonth = d.month, .wDay = d.day };
+            _ = SendMessageW(h, w32.DTM_SETSYSTEMTIME, w32.GDT_VALID, @bitCast(@intFromPtr(&st)));
+        },
+    }
+}
+
+/// Show the model's time of day in a time picker (on the fixed date `realize_plan.time_picker_date`, which the model does not carry).
+fn pushTimePicker(h: HWND, t: anytype) void {
+    var cur = SYSTEMTIME{};
+    const flag = pickerGet(h, &cur);
+    if (flag == w32.GDT_VALID and cur.wHour == t.hour and cur.wMinute == t.minute) return;
+    const d = realize_plan.time_picker_date;
+    var st = SYSTEMTIME{ .wYear = d.year, .wMonth = d.month, .wDay = d.day, .wHour = t.hour, .wMinute = t.minute };
+    _ = SendMessageW(h, w32.DTM_SETSYSTEMTIME, w32.GDT_VALID, @bitCast(@intFromPtr(&st)));
+}
+
+extern "kernel32" fn GetLocaleInfoEx(?[*:0]const u16, u32, ?[*]u16, i32) callconv(.winapi) i32;
+const LOCALE_SSHORTTIME: u32 = 0x79; // the locale's short time format picture: hours and minutes, 12 or 24-hour as the locale has it
+const LOCALE_NAME_USER_DEFAULT: ?[*:0]const u16 = null;
+
+/// The format a time picker shows: the user's locale's short time (`LOCALE_SSHORTTIME`: minute resolution, 12 or 24-hour as the locale has it,
+/// the same picture syntax `DTM_SETFORMATW` takes), or 24-hour `HH:mm` when the locale gives none. Read when a window realizes or re-probes.
+fn timePickerFormat(buf: *[80]u16) [*:0]const u16 {
+    const n = GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, buf, buf.len);
+    if (n > 1 and n <= buf.len) return @ptrCast(buf);
+    const fallback = std.unicode.utf8ToUtf16LeStringLiteral("HH:mm");
+    @memcpy(buf[0..6], fallback[0..6]);
+    return @ptrCast(buf);
+}
+
+fn setTimePickerFormat(h: HWND) void {
+    var fb: [80]u16 = undefined;
+    _ = SendMessageW(h, w32.DTM_SETFORMATW, 0, @bitCast(@intFromPtr(timePickerFormat(&fb))));
+}
+
+/// The size a `kind` picker (date or time) realized under `parent` with `font` draws its one line in: the larger of `DTM_GETIDEALSIZE` on a
+/// hidden probe in its visual style and on one unthemed (a dark theme realizes it unthemed). Probes are destroyed before returning. Null when a
+/// probe fails (the control measures its text grid). A function of the font, the DPI, the locale's date format and the comctl32 version.
+fn pickerMin(kind: prism.WidgetKind, parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.DateTimeMin {
+    var best: ?prism.DateTimeMin = null;
+    // A date picker is probed with and without its none box (`allow_none` is the control's, so the slot fits either).
+    const nones: []const bool = if (kind == .datepicker) &.{ false, true } else &.{false};
+    for ([_]bool{ false, true }) |classic| for (nones) |none| {
+        const style = (mappedClass(kind)[1] & ~w32.WS_VISIBLE) | (if (none) w32.DTS_SHOWNONE else 0);
+        const probe = CreateWindowExW(0, cls_datetime, std.unicode.utf8ToUtf16LeStringLiteral(""), style, 0, 0, 0, 0, parent, null, hinst, null);
+        if (probe == null) return null;
+        defer _ = DestroyWindow(probe);
+        if (kind == .timepicker) setTimePickerFormat(probe);
+        if (classic) _ = SetWindowTheme(probe, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
+        if (font) |f| _ = SendMessageW(probe, w32.WM_SETFONT, @intFromPtr(f), 0);
+        var sz = SIZE{ .cx = 0, .cy = 0 };
+        if (SendMessageW(probe, w32.DTM_GETIDEALSIZE, 0, @bitCast(@intFromPtr(&sz))) == 0) return null;
+        if (sz.cx <= 0 or sz.cy <= 0) return null;
+        const got = prism.DateTimeMin{ .w = @intCast(sz.cx), .h = @intCast(sz.cy) };
+        best = if (best) |b| .{ .w = @max(b.w, got.w), .h = @max(b.h, got.h) } else got;
+    };
+    return best;
+}
+
+// ── an accessible name for a native control that Windows derives none for ──────────────────────────────────────────────────────────────────
+// UI Automation's provider for a `SysDateTimePick32` / `SysMonthCal32` names it from the nearest preceding STATIC in z-order, never from its window text
+// (measured: `SetWindowTextW` changes nothing). A control with a prism `name` (and no label before it) is named through the MSAA property service:
+// `IAccPropServices::SetHwndPropStr(PROPID_ACC_NAME)`, which the OS's own proxy answers from. Nothing of prism's is a provider here.
+const IID_IAccPropServices = com.guid("6e26e776-04f0-495d-80e4-3330352e3169");
+const CLSID_AccPropServices = com.guid("b5f8350b-0548-48b1-a6ee-88bd00b4a5e7");
+const PROPID_ACC_NAME = com.guid("608d3df8-8128-4aa7-a428-f55e49267291");
+const AccPropServices = extern struct {
+    vtbl: *const extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*AccPropServices) callconv(.winapi) u32,
+        SetPropValue: *const anyopaque,
+        SetPropServer: *const anyopaque,
+        ClearProps: *const anyopaque,
+        SetHwndProp: *const fn (*AccPropServices, HWND, u32, u32, *const com.GUID, com.VARIANT) callconv(.winapi) i32,
+        SetHwndPropStr: *const fn (*AccPropServices, HWND, u32, u32, *const com.GUID, [*:0]const u16) callconv(.winapi) i32,
+        SetHwndPropServer: *const anyopaque,
+        ClearHwndProps: *const fn (*AccPropServices, HWND, u32, u32, [*]const com.GUID, u32) callconv(.winapi) i32,
+    },
+};
+const OBJID_CLIENT: u32 = 0xFFFFFFFC;
+const PROPID_ACC_ROLE = com.guid("cb905ff2-7bd1-4c05-b3c8-e6c241364d70");
+const ROLE_SYSTEM_SEPARATOR: i32 = 0x15;
+
+/// Tell Windows' own accessibility proxy that the etched STATIC `h` is a separator (MSAA role), not the graphic it would otherwise report.
+fn setSeparatorRole(h: HWND) void {
+    const raw_svc = com.createInstance(&CLSID_AccPropServices, &IID_IAccPropServices) orelse return;
+    const svc: *AccPropServices = @ptrCast(@alignCast(raw_svc));
+    defer _ = svc.vtbl.Release(svc);
+    _ = svc.vtbl.SetHwndProp(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_ROLE, com.VARIANT.int(ROLE_SYSTEM_SEPARATOR));
+}
+
+/// Give `h` the accessible name `c` carries (`semanticName`, else `name`, `&` stripped for a marked one) through Windows' own UI Automation provider,
+/// or take a name away when the control has none. Re-run on every push of the control.
+fn setAccessibleName(h: HWND, c: *const prism.Control) void {
+    const raw: []const u8 = if (c.vtable.semanticName) |sn| sn(c) else c.name;
+    var nb: [prism.mnemonic.display_cap]u8 = undefined;
+    // The name the projection emits: a marked label stripped whole (a scratch sized to `strippedLen` past the cap, as `projection.openLong` does).
+    var long: ?[]u8 = null;
+    defer if (long) |l| std.heap.page_allocator.free(l);
+    const name: []const u8 = if (!prism.mnemonic.Spans.applies(raw, c.mnemonics)) raw else if (prism.mnemonic.strippedLen(raw) <= prism.mnemonic.display_cap) prism.mnemonic.display(&nb, raw, true).text else blk: {
+        const l = std.heap.page_allocator.alloc(u8, prism.mnemonic.strippedLen(raw)) catch break :blk prism.mnemonic.display(&nb, raw, true).text;
+        long = l;
+        break :blk prism.mnemonic.stripInto(l, raw);
+    };
+    const raw_svc = com.createInstance(&CLSID_AccPropServices, &IID_IAccPropServices) orelse return;
+    const svc: *AccPropServices = @ptrCast(@alignCast(raw_svc));
+    defer _ = svc.vtbl.Release(svc);
+    if (name.len == 0) {
+        // A rule has no name, and Windows would give it its nearest preceding label's text (measured): an explicit empty name stops that.
+        if (c.nativeWidget()) |nw| if (nw.kind() == .separator) {
+            _ = svc.vtbl.SetHwndPropStr(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_NAME, std.unicode.utf8ToUtf16LeStringLiteral(""));
+            return;
+        };
+        _ = svc.vtbl.ClearHwndProps(svc, h, OBJID_CLIENT, 0, @ptrCast(&PROPID_ACC_NAME), 1);
+        return;
+    }
+    var wb: [512]u16 = undefined;
+    const w = wide_mod.Wide.init(&wb, name, std.heap.page_allocator) catch return;
+    defer w.deinit(std.heap.page_allocator);
+    _ = svc.vtbl.SetHwndPropStr(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_NAME, w.z.ptr);
+}
+
+/// The room a `.calendar` realized under `parent` with `font` needs for one month: the larger of what `MCM_GETMINREQRECT` answers on a hidden
+/// probe in its visual style and on one unthemed (the classic look a dark theme or a style colour gives it is a different size, so the slot
+/// fits either; the HWND itself takes the live control's size, `extentOf`). Probes are destroyed before returning. Null when a probe fails,
+/// which leaves `Calendar` measuring its text grid. The size is a function of the font, the DPI and the comctl32 version, none of which the
+/// static `PixelMetrics` know.
+fn calendarMin(parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.CalendarMin {
+    var best: ?prism.CalendarMin = null;
+    for ([_]bool{ false, true }) |classic| {
+        const probe = CreateWindowExW(0, cls_monthcal, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(.calendar)[1] & ~w32.WS_VISIBLE, 0, 0, 0, 0, parent, null, hinst, null);
+        if (probe == null) return null;
+        defer _ = DestroyWindow(probe);
+        if (classic) _ = SetWindowTheme(probe, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
+        if (font) |f| _ = SendMessageW(probe, w32.WM_SETFONT, @intFromPtr(f), 0);
+        var rc = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+        if (SendMessageW(probe, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&rc))) == 0) return null;
+        if (rc.right <= rc.left or rc.bottom <= rc.top) return null;
+        const got = prism.CalendarMin{ .w = @intCast(rc.right - rc.left), .h = @intCast(rc.bottom - rc.top) };
+        best = if (best) |b| .{ .w = @max(b.w, got.w), .h = @max(b.h, got.h) } else got;
+    }
+    return best;
+}
+
 /// The display-rect inset a `.tab` realized under `parent` with `font` will have (`TCM_ADJUSTRECT` on a hidden one-tab probe of
 /// the same class and style, destroyed before returning), or null when the probe fails, which keeps `TabControl`'s estimate. The
 /// inset is a function of the comctl32 version, the theme, the font and the DPI, none of which the static `PixelMetrics` know:
@@ -2953,6 +3129,14 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
         .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+        // The OS date field with a drop-down calendar: the locale's short date and a four-digit year (`DTS_SHOWNONE`, the box that clears it, is added at realize for `allow_none`).
+        .datepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_SHORTDATECENTURYFORMAT },
+        // The same control as a time of day: a spin box over `HH:mm` (`DTM_SETFORMATW` after create).
+        .timepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_TIMEFORMAT | w32.DTS_UPDOWN },
+        // An etched rule: the orientation style (`SS_ETCHEDHORZ` / `SS_ETCHEDVERT`) is added at realize from the descriptor.
+        .separator => .{ cls_static, w32.WS_CHILD | w32.WS_VISIBLE },
+        // A month calendar: one day selected, no "Today" line (prism's Calendar has none); the date is pushed after create (MCM_SETCURSEL).
+        .calendar => .{ cls_monthcal, w32.WS_CHILD | w32.WS_VISIBLE | w32.MCS_NOTODAY },
     };
 }
 
@@ -2991,20 +3175,10 @@ const MenuBuild = struct {
     cmds: [MAX_MENU_COMMANDS]MenuCommand = undefined,
     n_opens: usize = 0,
     opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
-    n_accels: usize = 0,
-    accels: [MAX_ACCELS]ACCEL = undefined,
-
-    /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
-    /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
-    /// mnemonics are silently skipped — the menu still navigates natively).
-    fn recordAccel(self: *MenuBuild, label: []const u8, cmd_id: u16) void {
-        if (self.n_accels >= MAX_ACCELS) return;
-        const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
-        // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
-        const vk: u16 = std.ascii.toUpper(m);
-        self.accels[self.n_accels] = .{ .fVirt = w32.FVIRTKEY | w32.FALT, .key = vk, .cmd = cmd_id };
-        self.n_accels += 1;
-    }
+    /// The letters the bar owns: its top-level labels' mnemonics (see `keys.MenuMnemonics`). Native Windows has the menu's own letters act
+    /// only while that menu is open (the menu loop takes them), so a leaf's letter is NOT one of these and claims nothing window-wide: a
+    /// button "&Cancel" is reachable beside an Edit menu holding "&Copy".
+    mnemonics: keys.MenuMnemonics = .{},
 };
 
 /// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
@@ -3046,24 +3220,94 @@ fn appendMenuItems(b: *MenuBuild, hmenu: HMENU, items: []const menu_mod.MenuItem
                 b.cmds[b.n_cmds] = .{ .action = noopMenuAction, .ctx = null };
             }
             b.n_cmds += 1;
-            // Record an Alt-mnemonic accelerator for an action-bearing leaf (Alt-O fires `&Open`'s
-            // command directly, even from a focused child). Action-less leaves get no accelerator.
-            if (it.action != null) b.recordAccel(it.label, @intCast(id));
             _ = AppendMenuW(hmenu, w32.MF_STRING, id, label);
         }
     }
 }
 
+/// `PRISM_WIN32_DEBUG_STYLE=1`: log, once per (kind, field), a style a native control cannot take (`win32_theme.dropped`). Read once.
+var debug_style_state: enum { unread, off, on } = .unread;
+fn debugStyleOn() bool {
+    if (debug_style_state == .unread) {
+        var buf: [4]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_DEBUG_STYLE"), &buf, buf.len);
+        debug_style_state = if (n == 1 and buf[0] == '1') .on else .off;
+    }
+    return debug_style_state == .on;
+}
+var debug_style_seen: [@typeInfo(prism.WidgetKind).@"enum".field_names.len]u8 = @splat(0);
+
+/// The appearance requests entry `e`'s control carries, as the OS control sees them.
+fn styleRequested(e: WidgetEntry) win32_theme.StyleSet {
+    var set = win32_theme.StyleSet{
+        .fg = e.control.style.fg != null,
+        .bg = e.control.style.bg != null,
+        .elevation = e.control.style.elevation != null,
+    };
+    switch (e.kind) {
+        .table => if (prism.TableView.fromControl(e.control)) |t| {
+            set.row_style = t.row_style != null;
+            set.header_style = !t.header_style.isUnset();
+            for (t.columns) |col| if (!col.style.isUnset()) {
+                set.column_style = true;
+            };
+        },
+        .tree => if (prism.TreeView.fromControl(e.control)) |t| {
+            set.row_style = t.row_style != null;
+        },
+        .listbox => if (prism.List.fromControl(e.control)) |l| {
+            set.row_style = l.row_style != null;
+        },
+        .tab => if (prism.TabControl.fromControl(e.control)) |t| {
+            set.selected_tab_style = !t.selected_tab_style.isUnset();
+        },
+        else => {},
+    }
+    return set;
+}
+
+fn reportDroppedStyle(e: WidgetEntry) void {
+    if (e.owner_draw or e.role == .sash) return; // an island is prism-drawn: it takes every field; a sash is the window's own divider, not a control the style reached
+    const d = win32_theme.dropped(e.kind, styleRequested(e));
+    inline for (@typeInfo(win32_theme.StyleSet).@"struct".field_names, 0..) |name, bit| {
+        if (@field(d, name)) {
+            const mask: u8 = 1 << bit;
+            const seen = &debug_style_seen[@backingInt(e.kind)];
+            if (seen.* & mask == 0) {
+                seen.* |= mask;
+                std.debug.print("prism win32: style.{s} dropped on a native {s} (the OS control cannot take it; see rendering-projections.md)\n", .{ name, @tagName(e.kind) });
+            }
+        }
+    }
+}
+
+const ctl_brush_cap = 32;
+const CtlBrush = struct { colorref: u32, brush: HBRUSH };
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
+    /// The window's theme (`setTheme`), held by value so the caller's lifetime does not matter. Until one is set it is `theme.system`: the
+    /// OS's own colours, as a VB form takes the desktop's.
+    theme: prism.Theme = prism.theme.system,
+    /// The host colours the system theme resolves to (`sys_*` roles and `.default`), read from `GetSysColor`, the dark apps mode and high
+    /// contrast at `open` and again by `systemColorsChanged`. Islands and the window background paint from it.
+    sys: prism.SystemColors = prism.theme.classic_system_colors,
+    /// The brush of the window's own background (the theme's `bg`), made on demand and remade when the theme or the host colours change.
+    bg_brush: HBRUSH = null,
+    /// The window's native children took the dark visual style at the last `applyLook`.
+    dark_levers: bool = false,
+    /// The brushes `WM_CTLCOLOR*` answers returned, one per colour, kept until the look changes or the cache fills (a brush must outlive the
+    /// message that returned it: the control paints with it after). The hook never makes a brush it cannot keep.
+    ctl_brushes: [ctl_brush_cap]CtlBrush = undefined,
+    n_ctl_brushes: usize = 0,
     /// Where this window's entry heap data (owner-draw, scroll-host, sash and LISTBOX-hook records) comes from and goes back to. The page
     /// allocator; a test sets the leak-checking one right after `open` to see that every teardown path frees what its realize allocated.
     heap: std.mem.Allocator = std.heap.page_allocator,
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
-    prev_radio: bool = false, // realize-walk state: was the previous HWND-creating widget a radio? (WS_GROUP)
+    prev_radio: ?*const anyopaque = null, // realize-walk state: the previous HWND-creating widget's radio group key, null for a non-radio (WS_GROUP)
     /// Tab-page index being realized during `realizeTabPages` (−1 = not inside a tab-page subtree). When
     /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
     /// show/hide page groups instead of destroying + recreating the whole widget set.
@@ -3091,12 +3335,11 @@ pub const Window = struct {
     // Searched linearly on WM_INITMENUPOPUP (the popup set is small); built in setMenu / appendItems.
     n_menu_opens: usize = 0,
     menu_opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
-    // Accelerator table built from the menu's command mnemonics (a leaf `&Open` ⇒ Alt-O → its WM_COMMAND).
-    // `pumpUntilClosed` runs `TranslateAcceleratorW` against it so Alt-<letter> fires the command directly,
-    // even when keyboard focus sits on a child control. Built in `setMenu`; destroyed in `deinit`/rebuild.
-    haccel: HACCEL = null,
-    accels: [MAX_ACCELS]ACCEL = undefined,
-    n_accels: usize = 0,
+    /// The Alt+letter set the menu owns; the access-key router never takes one of these (`mnemonic`).
+    menu_mnemonics: keys.MenuMnemonics = .{},
+    /// An Alt+letter was taken by the router: the Alt key's release is swallowed too, or DefWindowProc would take it as a lone Alt
+    /// and start the system menu loop.
+    alt_taken: bool = false,
     // Popup-family shell CACHE (the shared OWNED WS_POPUP window), keyed by the entry control's pointer so a re-opened entry
     // reuses its shell. Not the open-state: that is the `overlay` layer's membership, and `surfaces` is what this window
     // projects from it. A shell's heap `PopupShellData` is freed at teardown (`deinit`).
@@ -3110,6 +3353,8 @@ pub const Window = struct {
     // `ring.handleKey` (same keystrokes), so cell-composite controls are typeable. Native child widgets hold their own
     // focus and never bubble WM_CHAR here, so the two paths cannot fight.
     focus_ring: ?*prism.FocusRing = null,
+    /// The ring `mnemonic` routes over when the app set none: no stops, so only the native controls' own HWNDs take an access key.
+    no_ring: prism.FocusRing = prism.FocusRing.init(&.{}),
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
     // low surrogate); wgz's assembler folds them into one u21 and is reset on WM_KILLFOCUS.
     chars: input.Utf16Assembler = .{},
@@ -3164,6 +3409,12 @@ pub const Window = struct {
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
     pub fn open(title: []const u8, width: i32, height: i32) !Window {
+        return openThemed(title, width, height, null);
+    }
+
+    /// `open` with the window's theme (null: the system theme), applied before the window is first shown: its first paint, title
+    /// bar included, is already in that theme.
+    pub fn openThemed(title: []const u8, width: i32, height: i32, theme: ?*const prism.Theme) !Window {
         refreshDebugLayoutFlag();
         const hinst = GetModuleHandleW(null);
         ensureCommonControls(); // load comctl32's tab/trackbar/status + tree/list classes before any create
@@ -3215,15 +3466,239 @@ pub const Window = struct {
             );
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
-        _ = ShowWindow(hwnd, w32.SW_SHOW);
-        _ = UpdateWindow(hwnd);
-        return .{
+        _ = com.threadApartment(); // once per thread, an STA held for its life (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider; an MTA host thread is left alone and its providers drop that option
+        var win: Window = .{
             .hwnd = hwnd,
             .hinst = hinst,
             .dpi = dpi,
             .pixel_metrics = win32_pixel_metrics.scaledFor(dpi),
             .prev_dpi_ctx = prev_dpi_ctx,
         };
+        if (theme) |t| win.theme = t.*;
+        win.applyLook(); // the OS's colours and light / dark scheme, before the window is first seen (the title bar's flag included)
+        _ = ShowWindow(hwnd, w32.SW_SHOW);
+        _ = UpdateWindow(hwnd);
+        return win;
+    }
+
+    /// The host colours as the OS reports them now (or the test's stand-in): `GetSysColor`, high contrast and the dark apps mode.
+    fn readHostColors() prism.SystemColors {
+        if (builtin.is_test) if (test_host_colors) |h| return h;
+        return win32_theme.systemColorsFrom(GetSysColor, dm.highContrast(), dm.shouldAppsUseDark());
+    }
+
+    /// The theme islands, popups and the window background paint with: the window's own, or the system theme under high contrast.
+    fn paintLook(self: *const Window) *const prism.Theme {
+        return win32_theme.paintTheme(&self.theme, &self.sys);
+    }
+
+    /// Give the window a theme (copied: the caller's value need not outlive the call). Islands, popups and the window background paint
+    /// with it from the next paint, and the window's native levers follow its scheme: the title bar, popup menus and the controls
+    /// that take a dark visual style (`win32_darkmode`; none of it unless the OS offers it). A theme that holds no host colour
+    /// (a set theme) is unaffected by later `systemColorsChanged` calls; the system theme (the default) follows them.
+    pub fn setTheme(self: *Window, t: *const prism.Theme) void {
+        self.theme = t.*;
+        self.applyLook();
+    }
+
+    /// The OS changed its colours, its light / dark setting or its visual style (`WM_SYSCOLORCHANGE`, `WM_SETTINGCHANGE`,
+    /// `WM_THEMECHANGED`; a host with its own message loop calls this on them): the host colours are read again and the whole window
+    /// repaints from them, colours only, no measure pass.
+    pub fn systemColorsChanged(self: *Window) void {
+        self.applyLook();
+    }
+
+    /// Re-read the host colours, make the window's brush, scheme levers and children follow, and repaint everything.
+    fn applyLook(self: *Window) void {
+        // The OS's own light / dark preference only shows through while the process mode is not forced: `ShouldAppsUseDarkMode`
+        // answers the current mode (see `win32_darkmode`).
+        dm.setPreferredAppMode(.allow_dark);
+        dm.refreshPolicy();
+        self.sys = readHostColors();
+        const scheme = win32_theme.windowScheme(&self.theme, &self.sys);
+        // High contrast wins: Windows draws its own palette, and none of the dark levers would agree with it.
+        const dark = scheme == .dark and !self.sys.high_contrast;
+        dm.setPreferredAppMode(if (self.sys.high_contrast) .default else if (dark) .force_dark else .force_light);
+        dm.flushMenuThemes(); // popup menus already themed re-theme
+        dm.setTitleBar(self.hwnd, dark); // the window itself is not `allowDarkForWindow`'d: the controls that take a dark class are (`setControlTheme`)
+        const was_dark = self.dark_levers;
+        self.dark_levers = dark;
+        if (dark or was_dark) self.applyControlThemes(dark);
+        self.dropCtlBrushes();
+        for (0..self.n_widgets) |i| self.lookEntry(i);
+        _ = RemovePropW(self.hwnd, bg_prop);
+        if (self.bg_brush) |b| _ = DeleteObject(b);
+        self.bg_brush = null;
+        _ = SetPropW(self.hwnd, bg_prop, self.backgroundBrush());
+        // Every surface: the client area (erase), the islands (their pixels) and the native children.
+        _ = RedrawWindow(self.hwnd, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_ALLCHILDREN | w32.RDW_FRAME);
+    }
+
+    /// The dark (or, back to light, the default) visual style on every native child that has one (`win32_darkmode.controlClass`).
+    fn applyControlThemes(self: *Window, dark: bool) void {
+        for (self.widgets[0..self.n_widgets]) |e| self.themeEntry(e, dark);
+        if (self.tooltip_hwnd) |h| dm.setControlTheme(h, "tooltip", dark);
+    }
+
+    /// The `WidgetKind` tag the dark class of `e`'s HWND (or, `buddy`, its companion) is chosen by. A NumericUpDown's own HWND is its buddy EDIT,
+    /// the field, themed as an "edit" (`DarkMode_CFD`); its companion is the updown spinner.
+    fn themeKind(e: WidgetEntry, buddy: bool) []const u8 {
+        return if (e.kind == .numericupdown and !buddy) "edit" else @tagName(e.kind);
+    }
+
+    fn themeEntry(self: *const Window, e: WidgetEntry, dark: bool) void {
+        _ = self;
+        dm.setControlTheme(e.hwnd, themeKind(e, false), dark);
+        if (e.buddy_hwnd) |b| dm.setControlTheme(b, themeKind(e, true), dark);
+    }
+
+    /// The brush a window's background is filled with: the theme's `bg`, made on first use.
+    fn backgroundBrush(self: *Window) HBRUSH {
+        if (self.bg_brush == null) self.bg_brush = CreateSolidBrush(win32_theme.colorrefFromRgb(win32_theme.backgroundRgb(self.paintLook(), &self.sys)));
+        return self.bg_brush;
+    }
+
+    // ── what a native control is handed (W2): the colour hooks, the list and tree colours, the classic lever ──────────────────────────
+    // The line: prism hands a native control values it paints itself with (`WM_CTLCOLOR*`, `LVM_` / `TVM_` colours, a custom draw that only
+    // writes `clrText` / `clrTextBk`, `SetWindowTheme`); it never paints in the control's place. What a control cannot take is dropped, and
+    // `rendering-projections.md` records which. While Windows is in high contrast every hook is silent. `win32_theme` holds the decisions.
+
+    /// The colours a month calendar is handed for `ink` (`want`: the calendar is realized unthemed, so its roles take the look's; otherwise each takes the OS's own
+    /// back). The weekday names are drawn in the title's background colour, so the title is the ink on a face-coloured text.
+    const MonthCalColor = struct { role: u32, cref: u32 };
+    fn monthCalColors(ink: win32_theme.Ink, want: bool) [6]MonthCalColor {
+        const os = osColors();
+        const fg = if (want) ink.fg orelse os.window_text else null;
+        const bg = if (want) ink.bg orelse os.window else null;
+        const roles = [_]struct { role: u32, color: ?u32, sys: i32 }{
+            .{ .role = w32.MCSC_BACKGROUND, .color = bg, .sys = @intCast(w32.COLOR_BTNFACE) },
+            .{ .role = w32.MCSC_MONTHBK, .color = bg, .sys = @intCast(w32.COLOR_WINDOW) },
+            .{ .role = w32.MCSC_TEXT, .color = fg, .sys = w32.COLOR_WINDOWTEXT },
+            .{ .role = w32.MCSC_TITLEBK, .color = fg, .sys = w32.COLOR_ACTIVECAPTION },
+            .{ .role = w32.MCSC_TITLETEXT, .color = bg, .sys = w32.COLOR_CAPTIONTEXT },
+            .{ .role = w32.MCSC_TRAILINGTEXT, .color = if (fg != null and bg != null) win32_theme.mixRgb(fg.?, bg.?) else null, .sys = w32.COLOR_GRAYTEXT },
+        };
+        var out: [6]MonthCalColor = undefined;
+        for (roles, 0..) |r, i| out[i] = .{ .role = r.role, .cref = if (r.color) |c| win32_theme.colorrefFromRgb(c) else GetSysColor(r.sys) };
+        return out;
+    }
+
+    fn osColors() win32_theme.OsColors {
+        return .{
+            .window = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_WINDOW))),
+            .window_text = win32_theme.rgbFromColorref(GetSysColor(w32.COLOR_WINDOWTEXT)),
+            .btn_face = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_BTNFACE))),
+            .btn_text = win32_theme.rgbFromColorref(GetSysColor(w32.COLOR_BTNTEXT)),
+        };
+    }
+
+    /// What a control's `style` over the window's theme asks of its native control.
+    fn inkOf(self: *const Window, c: *const prism.Control) win32_theme.Ink {
+        return win32_theme.inkFor(&self.theme, &self.sys, c.style);
+    }
+
+    fn dropCtlBrushes(self: *Window) void {
+        for (self.ctl_brushes[0..self.n_ctl_brushes]) |b| _ = DeleteObject(b.brush);
+        self.n_ctl_brushes = 0;
+    }
+
+    /// The cached brush of `colorref`, made on first use. A full cache is emptied first: the brushes in it were returned by earlier messages,
+    /// which have finished painting with them.
+    fn ctlBrush(self: *Window, colorref: u32) HBRUSH {
+        for (self.ctl_brushes[0..self.n_ctl_brushes]) |b| if (b.colorref == colorref) return b.brush;
+        if (self.n_ctl_brushes == ctl_brush_cap) self.dropCtlBrushes();
+        const br = CreateSolidBrush(colorref) orelse return null;
+        self.ctl_brushes[self.n_ctl_brushes] = .{ .colorref = colorref, .brush = br };
+        self.n_ctl_brushes += 1;
+        return br;
+    }
+
+    /// `WM_CTLCOLORSTATIC` / `EDIT` / `LISTBOX` / `BTN` for the child `child`: the brush to answer, after setting the DC's text colour and
+    /// background, or null for the OS's own (a kind with no hook, the system theme with no style, high contrast).
+    fn onCtlColor(self: *Window, msg: UINT, hdc: HDC, child: HWND) ?LRESULT {
+        const e = self.widgetByHwnd(child) orelse return null;
+        const ans = win32_theme.ctlAnswer(e.kind, msg, self.inkOf(e.control), win32_theme.backgroundRgb(self.paintLook(), &self.sys), osColors()) orelse return null;
+        const br = self.ctlBrush(ans.bg) orelse return null;
+        _ = SetTextColor(hdc, ans.fg);
+        _ = SetBkColor(hdc, ans.bg);
+        _ = SetBkMode(hdc, w32.OPAQUE_BK);
+        return @bitCast(@intFromPtr(br));
+    }
+
+    /// Realize the entry's control without its visual style (`want`), or give it back.
+    fn setClassic(e: *WidgetEntry, want: bool) void {
+        if (want == e.classic) return;
+        e.classic = want;
+        const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+        _ = SetWindowTheme(e.hwnd, if (want) empty else null, if (want) empty else null);
+        _ = InvalidateRect(e.hwnd, null, 1);
+    }
+
+    /// Apply what entry `i`'s control takes of the window's look that is not a per-message hook: the list's and tree's colours, and the classic
+    /// lever of a check box, radio button or group box. Run when the entry is realized and again whenever the look changes.
+    fn lookEntry(self: *Window, i: usize) void {
+        const e = &self.widgets[i];
+        if (e.role == .sash or e.owner_draw) return;
+        const ink = self.inkOf(e.control);
+        switch (e.kind) {
+            .table => {
+                const os = osColors();
+                const bk = win32_theme.colorrefFromRgb(ink.bg orelse os.window);
+                _ = SendMessageW(e.hwnd, w32.LVM_SETBKCOLOR, 0, @intCast(bk));
+                _ = SendMessageW(e.hwnd, w32.LVM_SETTEXTBKCOLOR, 0, @intCast(w32.CLR_NONE));
+                _ = SendMessageW(e.hwnd, w32.LVM_SETTEXTCOLOR, 0, @intCast(win32_theme.colorrefFromRgb(ink.fg orelse os.window_text)));
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
+            .tree => {
+                _ = SendMessageW(e.hwnd, w32.TVM_SETBKCOLOR, 0, @bitCast(@as(isize, if (ink.bg) |b| win32_theme.colorrefFromRgb(b) else -1)));
+                _ = SendMessageW(e.hwnd, w32.TVM_SETTEXTCOLOR, 0, @bitCast(@as(isize, if (ink.fg) |f| win32_theme.colorrefFromRgb(f) else -1)));
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
+            .checkbox, .radio, .group => {
+                const os = osColors();
+                const window_rgb = win32_theme.backgroundRgb(self.paintLook(), &self.sys);
+                const ans = win32_theme.ctlAnswer(e.kind, w32.WM_CTLCOLORSTATIC, ink, window_rgb, os);
+                setClassic(e, win32_theme.wantsClassic(e.kind, ans, os, window_rgb));
+            },
+            .calendar => {
+                // The visual style ignores `MCM_SETCOLOR`, so a dark window or a style colour realizes the calendar unthemed; the colours it
+                // is handed are the look's, the OS's own for a role the look leaves alone (a light unstyled window hands it all back). The weekday names
+                // are drawn in the title's background colour, so the title is the ink on a face-coloured text.
+                const want = win32_theme.rangeClassic(e.kind, ink, self.dark_levers, e.control.style);
+                setClassic(e, want);
+                for (monthCalColors(ink, want)) |r| _ = SendMessageW(e.hwnd, w32.MCM_SETCOLOR, r.role, @intCast(r.cref));
+                // The classic look is a little smaller than the visual style's: the window takes the control's size as it now is.
+                const r = e.control.rect;
+                const ext = self.extentOf(e.hwnd, .calendar, r.w, @intCast(r.h));
+                _ = SetWindowPos(e.hwnd, null, 0, 0, ext.w, ext.h, w32.SWP_NOMOVE | w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+                _ = InvalidateRect(e.hwnd, null, 1);
+            },
+            // The field has no lever (measured: no `WM_CTLCOLOR*`, no custom draw, no dark class darkens it); its drop-down month calendar takes
+            // the look's colours (`DTM_SETMCCOLOR`, and unthemed at each drop-down: `onPickerDropDown`).
+            .datepicker => {
+                for (monthCalColors(ink, win32_theme.rangeClassic(.calendar, ink, self.dark_levers, e.control.style))) |r|
+                    _ = SendMessageW(e.hwnd, w32.DTM_SETMCCOLOR, r.role, @intCast(r.cref));
+            },
+            .slider, .progress => {
+                const want = win32_theme.rangeClassic(e.kind, ink, self.dark_levers, e.control.style);
+                setClassic(e, want);
+                if (e.kind == .progress) {
+                    // Only a progress bar without its visual style takes these; with one they are ignored, so they are always sent.
+                    _ = SendMessageW(e.hwnd, w32.PBM_SETBKCOLOR, 0, if (want and ink.bg != null) @intCast(win32_theme.colorrefFromRgb(ink.bg.?)) else @intCast(w32.CLR_DEFAULT));
+                    _ = SendMessageW(e.hwnd, w32.PBM_SETBARCOLOR, 0, if (want and ink.fg != null) @intCast(win32_theme.colorrefFromRgb(ink.fg.?)) else @intCast(w32.CLR_DEFAULT));
+                }
+            },
+            else => {},
+        }
+    }
+
+    /// `WM_ERASEBKGND` for the window itself and its panel hosts: the client area in the window's colour.
+    fn eraseBackground(self: *Window, hwnd: HWND, hdc: HDC) LRESULT {
+        var rc: RECT = undefined;
+        if (GetClientRect(hwnd, &rc) == 0) return 0;
+        const brush = self.backgroundBrush() orelse return 0;
+        _ = FillRect(hdc, &rc, brush);
+        return 1;
     }
 
     /// Close the window (destroy it ⇒ WM_DESTROY ⇒ the message loop ends). Used by a menu/command that
@@ -3251,8 +3726,9 @@ pub const Window = struct {
         const bar = CreateMenu() orelse return error.CreateMenuFailed;
         errdefer _ = DestroyMenu(bar); // destroys every popup already appended to it
         try appendMenuItems(&build, bar, items);
+        for (items) |it| if (!it.isSeparator()) build.mnemonics.add(it.label); // the bar's own letters open its menus (system Alt handling)
         if (SetMenu(self.hwnd, bar) == 0) return error.SetMenuFailed;
-        // Committed: the old bar is no longer attached, so it (and its popups) go now; the tables and accelerators swap in.
+        // Committed: the old bar is no longer attached, so it (and its popups) go now; the tables swap in.
         const old = self.hmenu;
         self.hmenu = bar;
         if (old) |m| _ = DestroyMenu(m);
@@ -3260,18 +3736,7 @@ pub const Window = struct {
         self.menu_cmds = build.cmds;
         self.n_menu_opens = build.n_opens;
         self.menu_opens = build.opens;
-        self.n_accels = build.n_accels;
-        self.accels = build.accels;
-        if (self.haccel) |h| _ = DestroyAcceleratorTable(h);
-        self.haccel = null;
-        self.buildAccelTable(); // make Alt-<letter> for each command mnemonic fire its WM_COMMAND
-    }
-
-    /// Build the HACCEL from the `accels` collected while appending the menu (best-effort: a build failure
-    /// leaves `haccel` null and the bar still works via native Alt-navigation). Called once per `setMenu`.
-    fn buildAccelTable(self: *Window) void {
-        if (self.n_accels == 0) return;
-        self.haccel = CreateAcceleratorTableW(self.accels[0..self.n_accels].ptr, @intCast(self.n_accels));
+        self.menu_mnemonics = build.mnemonics;
     }
 
     /// A menu command id (≥ MENU_ID_BASE) fired: run its recorded action. Out-of-range ⇒ ignored.
@@ -3309,7 +3774,7 @@ pub const Window = struct {
         self.teardownRealization();
         self.root = root;
         self.pointer = .{ .synth_context = false }; // a replaced tree's controls are not ours to deliver a leave into
-        self.prev_radio = false;
+        self.prev_radio = null;
         _ = SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
         // LayoutContext carries a pointer to `self.measure_ctx`, so each window measures with its
@@ -3321,6 +3786,11 @@ pub const Window = struct {
         self.resendFont(); // the widgets are gone, but a completion shell survives (hidden) with its LISTBOX still holding the old font
         releaseMeasureFont(&old_font);
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
+        self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.date_picker_min = pickerMin(.datepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.time_picker_min = pickerMin(.timepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.separator_thick_h = edgeThickness(w32.SM_CYEDGE, self.dpi);
+        self.pixel_metrics.separator_thick_v = edgeThickness(w32.SM_CXEDGE, self.dpi);
         self.layoutTree();
         try self.realize(self.hwnd, root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
@@ -3395,6 +3865,9 @@ pub const Window = struct {
     fn record(self: *Window, e: WidgetEntry) void {
         self.widgets[self.n_widgets] = e;
         self.n_widgets += 1;
+        if (self.dark_levers) self.themeEntry(e, true); // a control realized into a dark window is dark from its first paint
+        self.lookEntry(self.n_widgets - 1);
+        if (debugStyleOn()) reportDroppedStyle(e);
     }
 
     /// Mark the entries from `from` as living under a host window that destroys them (`rebar_child`/`scroll_child` say which host,
@@ -3414,10 +3887,10 @@ pub const Window = struct {
 
     /// Project `c` and its subtree into native children of `parent` (the top-level window, a popup shell, a rebar or a scroll host).
     fn realize(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
-        // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
+        // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
-        if (c.nativeWidget()) |spec| {
+        if (realize_plan.realizedWidget(c)) |spec| {
             // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
             // `realizeEntry`), not WS_CHILD widgets of the static walk, so they return here (the reconcile re-enters for a shell's CONTENTS).
             // Embedded directly in the static tree they are a silent no-HWND no-op, matching their hidden => no `children()` cell semantics.
@@ -3437,9 +3910,9 @@ pub const Window = struct {
             try self.reserve(realize_plan.slotsNeeded(spec.kind(), if (spec.kind() == .toolbar) c.vtable.children(c) else &.{}, spec.items()));
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
-            // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
-            // one. This groups by ADJACENCY in realize order, so two logical groups realized as neighbours would merge; the robust fix is driving
-            // each radio's BM_SETCHECK from its group Signal in `sync()` (every radio `.subscribe()`d to the group; init does not auto-subscribe).
+            // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on a radio whose group key differs from the previous
+            // HWND-creating widget's (`prev_radio`, null for a non-radio) and on the first NON-radio after a run. A run is therefore one
+            // group key, so two groups realized as neighbours are two runs.
             var style = mapped[1];
             // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
             // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
@@ -3447,26 +3920,15 @@ pub const Window = struct {
                 style |= if (spec.payload.scrollbar.horizontal) w32.SBS_HORZ else w32.SBS_VERT;
             }
             if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
+            if (spec.kind() == .separator) style |= if (spec.payload.separator.horizontal) w32.SS_ETCHEDHORZ else w32.SS_ETCHEDVERT;
+            if (spec.kind() == .datepicker and spec.payload.datepicker.allow_none) style |= w32.DTS_SHOWNONE;
             if (realize_plan.clipsSiblings(spec.kind())) style |= w32.WS_CLIPSIBLINGS;
             if (spec.isPassword()) style |= w32.ES_PASSWORD;
-            // Themed owner-draw: when a button carries a prism Theme override, replace the default
-            // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
-            // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
-            const is_themed_button = (spec.kind() == .button and spec.theme != null);
-            // Themed common controls cannot be flipped to BS_OWNERDRAW; the parent honors the theme via NM_CUSTOMDRAW (WM_NOTIFY ->
-            // `handleCustomDraw`), so we only remember the theme and flag the entry. tree/list theme rows; trackbar + toolbar theme parts.
-            const is_themed_customdraw = ((spec.kind() == .tree or spec.kind() == .table or
-                spec.kind() == .slider or spec.kind() == .toolbar) and spec.theme != null);
-            if (is_themed_button) {
-                // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
-                // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
-                const WS_STYLE_MASK: DWORD = 0x0000FFFF; // the lower 16 bits of a BUTTON style are the BS_* bits
-                style = (style & ~WS_STYLE_MASK) | w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_OWNERDRAW;
-            }
             if (spec.kind() == .radio) {
-                if (self.prev_radio) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
+                const key = (if (c.vtable.radioGroup) |f| f(c) else null);
+                if (key != null and self.prev_radio == key) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
                 // a run-opening radio keeps the WS_GROUP already in its mapped style
-            } else if (self.prev_radio) {
+            } else if (self.prev_radio != null) {
                 style |= w32.WS_GROUP; // first control after a radio run closes the group
             }
             // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer. Invalid
@@ -3475,10 +3937,16 @@ pub const Window = struct {
             // `sync` would never repair it.
             const caption_crlf: ?edit_plan.Crlf = if (spec.kind() == .textarea) textareaCrlf(spec.text) else null;
             defer if (caption_crlf) |cr| cr.deinit(std.heap.page_allocator);
-            const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else spec.editText(), std.heap.page_allocator);
+            var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+            const caption = nativeText(&native_buf, spec.kind(), c.mnemonics, spec.editText());
+            defer caption.deinit();
+            const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else caption.s, std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
+            // A group box paints its frame and caption over its members' rect: WS_EX_TRANSPARENT, so what it overlays is not clipped away
+            // and it answers HTTRANSPARENT, and it stays above them in z-order (see `realize_plan.clipsSiblings`).
+            const ex_style: DWORD = if (spec.kind() == .group) w32.WS_EX_TRANSPARENT else 0;
             const child = CreateWindowExW(
-                0,
+                ex_style,
                 mapped[0],
                 text_w.z.ptr,
                 style,
@@ -3499,8 +3967,7 @@ pub const Window = struct {
                 } else if (GetStockObject(w32.DEFAULT_GUI_FONT)) |font| {
                     _ = SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
                 }
-                // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
-                // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
+                // A `.table`'s embedded column header (SysHeader32) HWND, captured below. `null` for every other kind.
                 var table_header_hwnd: HWND = null;
                 switch (spec.payload) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
@@ -3539,7 +4006,7 @@ pub const Window = struct {
                         _ = SendMessageW(child, w32.LB_SETCURSEL, list_plan.indexToWParam(list_plan.selectionToPush(lb.selected, lb.items.len)), 0);
                     },
                     .tab => |tb| {
-                        insertTabs(child, tb.items);
+                        insertTabs(child, tb.items, c.mnemonics);
                         // Restore the selected tab: rebuildBody() recreates the strip per page switch and a fresh SysTabControl32 defaults
                         // to tab 0, so without this a click on the falsely-selected tab fires no TCN_SELCHANGE and wedges the switch.
                         // Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
@@ -3555,11 +4022,8 @@ pub const Window = struct {
                         const lv_ex = realize_plan.listViewExStyles(spec.kind());
                         if (lv_ex != 0) _ = SendMessageW(child, w32.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
                         populateTable(child, tbl.columns, tbl.rows, tbl.selected orelse 0);
-                        // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
-                        // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
-                        if (is_themed_customdraw) {
-                            table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, w32.LVM_GETHEADER, 0, 0))));
-                        }
+                        // The header is the listview's own child; record its HWND (a right-click on it reports it as the source). LVM_GETHEADER → HWND.
+                        table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, w32.LVM_GETHEADER, 0, 0))));
                     },
                     .scrollbar => |sb| {
                         // Set range + page + initial position via SetScrollInfo (SIF_RANGE_PAGE_POS). The control
@@ -3577,6 +4041,31 @@ pub const Window = struct {
                     // Popup-family kinds + Tooltip never reach this switch — `realize()` returns before
                     // `mappedClass` (and thus before any `CreateWindowExW`/this population switch) runs for them.
                     .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                    .separator => {
+                        setAccessibleName(child, c);
+                        setSeparatorRole(child);
+                        const ext = self.extentOf(child, .separator, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
+                    .datepicker => |d| {
+                        pushDatePicker(child, d);
+                        setAccessibleName(child, c);
+                        const ext = self.extentOf(child, .datepicker, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
+                    .timepicker => |t| {
+                        setTimePickerFormat(child);
+                        setAccessibleName(child, c);
+                        pushTimePicker(child, t);
+                        const ext = self.extentOf(child, .timepicker, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
+                    .calendar => |d| {
+                        pushCalendar(child, d);
+                        setAccessibleName(child, c);
+                        const ext = self.extentOf(child, .calendar, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -3612,27 +4101,18 @@ pub const Window = struct {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
                         self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .tab_page = self.realize_tab_page });
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                 } else if (spec.kind() == .toolbar) {
                     // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
                     const bar_idx = self.n_widgets;
-                    // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
-                    // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
-                    self.record(.{
-                        .control = c,
-                        .hwnd = child,
-                        .kind = .toolbar,
-                        .themed_customdraw = is_themed_customdraw,
-                        .theme_ptr = if (is_themed_customdraw) spec.theme else null,
-                        .tab_page = self.realize_tab_page,
-                    });
+                    self.record(.{ .control = c, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page });
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
                     const tb_children = c.vtable.children(c);
-                    _ = populateToolbar(child, spec.items(), tb_base_id);
+                    _ = populateToolbar(child, spec.items(), tb_children, tb_base_id);
                     // Record one WidgetEntry per child (same HWND; the id is tb_base_id + child_index so
                     // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
                     var ci: usize = 0;
@@ -3645,7 +4125,7 @@ pub const Window = struct {
                         if (!realize_plan.toolbarButton(tb_child, label)) continue;
                         self.record(.{ .control = tb_child, .hwnd = child, .kind = .toolbar, .role = .{ .shares_hwnd_with = bar_idx }, .tab_page = self.realize_tab_page });
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
@@ -3669,7 +4149,7 @@ pub const Window = struct {
                         insertRebarBand(child, bar_hwnd, if (ci < spec.items().len) spec.items()[ci] else "", dpi);
                     }
                     self.tagHosted(n_before, .rebar);
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     return; // children already realized above; skip the standard recursion
                 } else if (spec.kind() == .scrollviewer) {
                     // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
@@ -3701,7 +4181,7 @@ pub const Window = struct {
                     if (svp.scroll_x != 0 or svp.scroll_y != 0 or shape == .self_scrolling) {
                         self.repositionScrollChildren(child, svp.scroll_x, svp.scroll_y);
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     return; // children already realized above; skip the standard trailing recursion
                 } else {
                     {
@@ -3709,11 +4189,8 @@ pub const Window = struct {
                             .control = c,
                             .hwnd = child,
                             .kind = spec.kind(),
-                            .themed_draw = is_themed_button,
-                            .themed_customdraw = is_themed_customdraw,
-                            .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
-                            .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
+                            .header_hwnd = table_header_hwnd, // non-null only for a `.table`
                             .items_seen = list_plan.Seen.of(switch (spec.payload) {
                                 inline .combo, .tab, .listbox, .statusbar, .completion_list => |p| p.items_gen,
                                 else => 0,
@@ -3728,7 +4205,7 @@ pub const Window = struct {
                         });
                     }
                     if (spec.kind() == .listbox) self.hookListPaging(child);
-                    self.prev_radio = (spec.kind() == .radio); // track for the next widget's WS_GROUP decision
+                    self.prev_radio = if (spec.kind() == .radio) (if (c.vtable.radioGroup) |f| f(c) else null) else null; // the next widget's WS_GROUP decision reads it
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
@@ -3744,8 +4221,8 @@ pub const Window = struct {
             // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
             // trailing recursion below (an island would rasterize a native pane into a bitmap).
             try self.realizeSash(parent, c, sashFn(c));
-        } else if (c.isOwnerDraw()) {
-            // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
+        } else if (realize_plan.isIsland(c)) {
+            // A COMPOSITE control with no native widget, or a widget of a kind `realizes` answers false for: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
             // into its children (they're the composite's own internal cell structure, not native widgets).
             try self.realizeOwnerDraw(parent, c);
@@ -3759,7 +4236,7 @@ pub const Window = struct {
     }
 
     /// Put `hwnd` at the bottom of its parent's z-order. A later-created child is created BELOW the earlier ones (verified on
-    /// Windows 2026-12-03: the first-created child is `GetWindow(parent, GW_CHILD)`), so a tab or group box realized before
+    /// Windows 2026-12-03: the first-created child is `GetWindow(parent, GW_CHILD)`), so a tab realized before
     /// its page widgets sits ABOVE them, and its `WS_CLIPSIBLINGS` (which clips only siblings above it) excluded nothing: its
     /// paint, and every hot-track repaint of a tab, covered them. Called once its subtree is realized, so the widgets inside
     /// its rect are above it and its own paint is clipped around them. Z-order is paint order only here; prism's focus
@@ -3914,6 +4391,11 @@ pub const Window = struct {
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
         var old_font = self.reprimeMeasure(); // bumps `LayoutContext.generation`: the relayout below must re-measure, not read the old DPI's memo
         self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
+        self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.date_picker_min = pickerMin(.datepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.time_picker_min = pickerMin(.timepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.separator_thick_h = edgeThickness(w32.SM_CYEDGE, self.dpi);
+        self.pixel_metrics.separator_thick_v = edgeThickness(w32.SM_CXEDGE, self.dpi);
         self.resendFont();
         releaseMeasureFont(&old_font); // nothing holds it now
         self.relayout();
@@ -3970,7 +4452,8 @@ pub const Window = struct {
             // skipped: a nested ScrollViewer entry still refreshes its own range and children below, a spinner still re-links.
             if (!e.scroll_child) {
                 const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
-                _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
+                const ext = self.extentOf(e.hwnd, e.kind, r.w, hwnd_h);
+                _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
             }
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
@@ -4037,7 +4520,8 @@ pub const Window = struct {
             const rc = entryRect(we);
             const pl = list_scroll.placement(shape, rc, scroll_x, scroll_y, vp.w, vp.h);
             const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, pl.h, self.dpi) else @intCast(pl.h);
-            _ = MoveWindow(we.hwnd, pl.x, pl.y, @intCast(pl.w), hwnd_h, 1);
+            const ext = self.extentOf(we.hwnd, we.kind, pl.w, hwnd_h);
+            _ = MoveWindow(we.hwnd, pl.x, pl.y, ext.w, ext.h, 1);
         }
     }
 
@@ -4108,6 +4592,11 @@ pub const Window = struct {
     /// The app calls this from its message loop (a `WM_TIMER` tick, see `startSync`) or after dispatching input. It does NOT
     /// relayout: the widget keeps its arranged rect, so a measure-affecting change must also call `relayout`.
     pub fn sync(self: *Window) void {
+        self.syncPush();
+        self.followTabSelection(); // a model-side tab change (a chord, a bound Signal) moves the strip too, so the two never disagree
+    }
+
+    fn syncPush(self: *Window) void {
         // The overlay reconcile rides the SAME model->view fold (rendering-projections.md §3a item 1), gated on the layer's change
         // generation read through this window's OWN last-seen value. `bounds` is published here so a control that opens an entry
         // sizes and clamps it against the LIVE surface, which under a native run is the client area in PIXELS.
@@ -4125,6 +4614,7 @@ pub const Window = struct {
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
             if (e.owner_draw) {
+                if (e.od_data) |d| if (d.uia) |i| i.noteSync(); // a client's next read sees the tree as this sync left it
                 if (subtreeNeedsRender(e.control)) {
                     _ = InvalidateRect(e.hwnd, null, 1);
                     clearSubtreeRender(e.control);
@@ -4157,7 +4647,10 @@ pub const Window = struct {
                         }
                     }
                     const push = e.kind != .edit or editNeedsPush(e.hwnd, .edit, spec.editText());
-                    if (!push) {} else if (wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator)) |w| {
+                    var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+                    const caption = nativeText(&native_buf, e.kind, e.control.mnemonics, spec.editText());
+                    defer caption.deinit();
+                    if (!push) {} else if (wide_mod.Wide.init(&buf, caption.s, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
                         defer g_edit_echo.leave();
@@ -4213,6 +4706,7 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .checkbox, .radio => {
+                    pushCaptionIfChanged(e.hwnd, e.kind, e.control.mnemonics, spec.text); // a label changed at runtime
                     _ = SendMessageW(e.hwnd, w32.BM_SETCHECK, if (spec.payload == .checkbox) (if (spec.payload.checkbox.checked) 1 else 0) else (if (spec.payload.radio.checked) 1 else 0), 0);
                 },
                 .progress => {
@@ -4297,6 +4791,22 @@ pub const Window = struct {
                 // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
                 .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                // A rule holds no value: the orientation is the style it was created with.
+                .separator => setAccessibleName(e.hwnd, e.control),
+                // The model's value drives the picker (DTM_SETSYSTEMTIME, skipped when it already shows it).
+                .datepicker => {
+                    pushDatePicker(e.hwnd, spec.payload.datepicker);
+                    setAccessibleName(e.hwnd, e.control);
+                },
+                .timepicker => {
+                    pushTimePicker(e.hwnd, spec.payload.timepicker);
+                    setAccessibleName(e.hwnd, e.control);
+                },
+                // The model's date drives the control (MCM_SETCURSEL, which sends no notification, so there is no echo to guard).
+                .calendar => {
+                    pushCalendar(e.hwnd, spec.payload.calendar);
+                    setAccessibleName(e.hwnd, e.control);
+                },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -4741,7 +5251,103 @@ pub const Window = struct {
             .textarea => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
             .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+            // A month calendar's and a date / time picker's changes are WM_NOTIFY (MCN_SELCHANGE / MCN_SELECT, DTN_DATETIMECHANGE), never WM_COMMAND.
+            .calendar, .datepicker, .timepicker => {},
+            .separator => {}, // a STATIC rule sends nothing
         }
+    }
+
+    /// The pixel size the HWND of a `kind` control takes in a slot of `w` x `h`. A month calendar draws one month at the size the OS gives it
+    /// (`MCM_GETMINREQRECT`, `PixelMetrics.calendar_min`) and shows more months in a larger rect, so it keeps that size at the slot's origin
+    /// whatever the layout stretched the slot to; every other kind fills its slot.
+    fn extentOf(self: *const Window, hwnd: HWND, kind: prism.WidgetKind, w: u32, h: i32) struct { w: i32, h: i32 } {
+        if (kind == .separator) {
+            // A rule is as thick as the OS's etched edge and no thicker: SS_ETCHEDHORZ / SS_ETCHEDVERT draw an edge on each side of whatever
+            // rect the control has, so a taller slot would show two rules. It stays at the slot's origin, across the slot's length.
+            const vertical = hwnd != null and (@as(u32, @truncate(@as(usize, @bitCast(GetWindowLongPtrW(hwnd, w32.GWL_STYLE))))) & w32.SS_TYPEMASK) == w32.SS_ETCHEDVERT;
+            const t: i32 = @intCast((if (vertical) self.pixel_metrics.separator_thick_v else self.pixel_metrics.separator_thick_h) orelse 2);
+            return if (vertical) .{ .w = @min(@as(i32, @intCast(w)), t), .h = h } else .{ .w = @intCast(w), .h = @min(h, t) };
+        }
+        if (kind == .calendar) {
+            // The live control's own minimum (it differs a little between its visual style and the classic look the dark themes give it);
+            // the probe's (`calendar_min`) stands in until it answers.
+            var rc = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+            if (hwnd != null and SendMessageW(hwnd, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&rc))) != 0 and rc.right > rc.left and rc.bottom > rc.top)
+                return .{ .w = @min(@as(i32, @intCast(w)), rc.right - rc.left), .h = @min(h, rc.bottom - rc.top) };
+            if (self.pixel_metrics.calendar_min) |mn| return .{ .w = @min(@as(i32, @intCast(w)), mn.w), .h = @min(h, mn.h) };
+        }
+        if (kind == .datepicker or kind == .timepicker) {
+            // The live control's own ideal size; the probe's stands in until it answers. It stays at the slot's origin: a field stretched
+            // across a wide slot is not what the OS draws.
+            var sz = SIZE{ .cx = 0, .cy = 0 };
+            if (hwnd != null and SendMessageW(hwnd, w32.DTM_GETIDEALSIZE, 0, @bitCast(@intFromPtr(&sz))) != 0 and sz.cx > 0 and sz.cy > 0)
+                return .{ .w = @min(@as(i32, @intCast(w)), sz.cx), .h = @min(h, sz.cy) };
+            const mn = if (kind == .datepicker) self.pixel_metrics.date_picker_min else self.pixel_metrics.time_picker_min;
+            if (mn) |m| return .{ .w = @min(@as(i32, @intCast(w)), m.w), .h = @min(h, m.h) };
+        }
+        return .{ .w = @intCast(w), .h = h };
+    }
+
+    /// The date picker `from` is about to show its month calendar: that calendar takes what a `.calendar` takes of the look (unthemed with the
+    /// look's colours on a dark window or under a style colour, its visual style otherwise).
+    fn onPickerDropDown(self: *Window, from: HWND) void {
+        const e = self.widgetByHwnd(from) orelse return;
+        if (e.kind != .datepicker) return;
+        const mc: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(from, w32.DTM_GETMONTHCAL, 0, 0))));
+        if (mc == null) return;
+        const ink = self.inkOf(e.control);
+        const want = win32_theme.rangeClassic(.calendar, ink, self.dark_levers, e.control.style);
+        const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+        _ = SetWindowTheme(mc, if (want) empty else null, if (want) empty else null);
+        for (monthCalColors(ink, want)) |r| _ = SendMessageW(mc, w32.MCM_SETCOLOR, r.role, @intCast(r.cref));
+        _ = InvalidateRect(mc, null, 1);
+    }
+
+    /// A date or time picker reported a new value (DTN_DATETIMECHANGE: a typed field, a spin, a day chosen in the drop-down, the "none" box):
+    /// the model takes it through the control's own setters (the bound signals and the visual invalidate follow). The OS control keeps its
+    /// keyboard and mouse; only the result comes back.
+    fn onPickerChange(self: *Window, lparam: LPARAM) void {
+        const nm: *const NMDATETIMECHANGE = @ptrFromInt(@as(usize, @bitCast(lparam)));
+        const e = self.widgetByHwnd(nm.hdr.hwndFrom) orelse return;
+        switch (e.kind) {
+            .datepicker => {
+                const dp: *prism.DatePicker = @fieldParentPtr("control", e.control);
+                if (nm.dwFlags == w32.GDT_NONE) {
+                    dp.calendar.setDay(0);
+                } else {
+                    const st = nm.st;
+                    if (st.wMonth < 1 or st.wMonth > 12 or st.wDay < 1 or st.wDay > 31 or st.wYear < 1 or st.wYear > 9999) return;
+                    dp.calendar.showMonth(st.wYear, @fromBackingInt(@intCast(st.wMonth)));
+                    dp.calendar.setDay(@intCast(st.wDay));
+                }
+                dp.control.invalidate(.visual);
+            },
+            .timepicker => {
+                if (nm.dwFlags != w32.GDT_VALID) return;
+                const tp: *prism.TimePicker = @fieldParentPtr("control", e.control);
+                tp.setTime(@intCast(@min(nm.st.wHour, 23)), @intCast(@min(nm.st.wMinute, 59))); // one change: never a mixed time
+            },
+            else => return,
+        }
+        self.sync();
+    }
+
+    /// The month calendar `from` reported a new selection (MCN_SELCHANGE: a click, an arrow key, a month paged to; MCN_SELECT: a chosen
+    /// day): the model shows that month and takes that day, through the control's own setters (the bound signal and the visual
+    /// invalidate follow). The OS control keeps its keyboard and mouse; only the result comes back.
+    fn onCalendarChange(self: *Window, lparam: LPARAM) void {
+        const nm: *const NMSELCHANGE = @ptrFromInt(@as(usize, @bitCast(lparam)));
+        const e = self.widgetByHwnd(nm.hdr.hwndFrom) orelse return;
+        if (e.kind != .calendar) return;
+        const cal: *prism.Calendar = @fieldParentPtr("control", e.control);
+        const st = nm.stSelStart;
+        if (st.wMonth < 1 or st.wMonth > 12 or st.wDay > 31) return;
+        // A click sends MCN_SELCHANGE and then MCN_SELECT for the same day: the model is written once per actual change.
+        const month: @TypeOf(cal.month) = @fromBackingInt(@intCast(st.wMonth));
+        if (cal.year == st.wYear and cal.month == month and cal.rawDay() == st.wDay) return;
+        cal.showMonth(st.wYear, month);
+        cal.setDay(@intCast(st.wDay));
+        self.sync();
     }
 
     /// EN_CHANGE on a TextInput/TextArea EDIT: read the whole text back and let `win32_edit.applyEnChange` decide whether it is
@@ -4925,81 +5531,45 @@ pub const Window = struct {
         return null;
     }
 
-    /// The theme of the realized `.table` whose embedded SysHeader32 is `from`, or null. Used by the
-    /// NM_CUSTOMDRAW handler to theme a column-header notification (its `hwndFrom` is the header, NOT the
-    /// listview, so `widgetByHwnd` won't match it — we scan the recorded `header_hwnd` instead).
-    fn themeForHeaderHwnd(self: *Window, from: HWND) ?*const prism.Theme {
-        if (from == null) return null;
-        for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.themed_customdraw and e.header_hwnd != null and e.header_hwnd == from) return e.theme_ptr;
-        }
-        return null;
-    }
-
-    /// Dispatch an NM_CUSTOMDRAW (sent for a themed common control) by the realized control kind; each native class carries its
-    /// colors in a different payload:
-    ///   - tree    — color the whole item at item-prepaint (clrText/clrTextBk), CDRF_NEWFONT.
-    ///   - table   — report mode paints only column 0 at the item stage; ask for per-subitem callbacks and theme EACH column.
-    ///   - toolbar — write the NMTBCUSTOMDRAW button colors + USECDCOLORS.
-    ///   - slider  — FillRect the trackbar channel/thumb (no color fields).
-    /// A header notification (the listview's column band) is matched separately via `themeForHeaderHwnd`. Non-themed controls and
-    /// unmatched senders fall through to CDRF_DODEFAULT (the OS default paint).
+    /// Dispatch an NM_CUSTOMDRAW (asked for only by a table or a tree whose rows carry a style) by the realized control kind. The answer only
+    /// ever writes the item's `clrText` / `clrTextBk` and returns `CDRF_NEWFONT`: the control does all the drawing, so its visual-style states,
+    /// selection and focus rectangle are the OS's own. A selected row keeps the OS's selection colours. Everything else is `CDRF_DODEFAULT`.
     fn handleCustomDraw(self: *Window, from: HWND, lp: LPARAM) LRESULT {
-        if (self.widgetByHwnd(from)) |e| {
-            if (e.themed_customdraw) {
-                if (e.theme_ptr) |th| {
-                    const stage = stageOf(lp);
-                    switch (e.kind) {
-                        .tree => switch (stage) {
-                            w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-                            w32.CDDS_ITEMPREPAINT => {
-                                const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                                const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                const colors = themedItemColors(th, selected);
-                                cd.clrText = colors.text;
-                                cd.clrTextBk = colors.text_bk;
-                                return w32.CDRF_NEWFONT;
-                            },
-                            else => return w32.CDRF_DODEFAULT,
-                        },
-                        .table => {
-                            const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                            switch (stage) {
-                                w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
-                                w32.CDDS_ITEMPREPAINT => {
-                                    // Set the row's column-0 colors AND request per-column callbacks so the
-                                    // whole row is themed (report mode only paints column 0 at this stage).
-                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                    const colors = themedItemColors(th, selected);
-                                    cd.clrText = colors.text;
-                                    cd.clrTextBk = colors.text_bk;
-                                    return w32.CDRF_NEWFONT | w32.CDRF_NOTIFYSUBITEMDRAW;
-                                },
-                                w32.CDDS_SUBITEMPREPAINT => {
-                                    // One column's cell. The themed surface is uniform, so every subitem
-                                    // gets the row's themed colors (full-row theming). `cd.iSubItem` names
-                                    // the column if a future per-column tint is wanted.
-                                    const selected = (cd.nmcd.uItemState & w32.CDIS_SELECTED) != 0;
-                                    const colors = themedItemColors(th, selected);
-                                    cd.clrText = colors.text;
-                                    cd.clrTextBk = colors.text_bk;
-                                    return w32.CDRF_NEWFONT;
-                                },
-                                else => return w32.CDRF_DODEFAULT,
-                            }
-                        },
-                        .toolbar => return themeToolbarCustomDraw(th, lp, stage),
-                        .slider => return themeTrackbarCustomDraw(th, lp, stage),
-                        else => return w32.CDRF_DODEFAULT,
-                    }
+        if (self.sys.high_contrast) return w32.CDRF_DODEFAULT;
+        const e = self.widgetByHwnd(from) orelse return w32.CDRF_DODEFAULT;
+        const stage = stageOf(lp);
+        switch (e.kind) {
+            .tree => {
+                const tv = prism.TreeView.fromControl(e.control) orelse return w32.CDRF_DODEFAULT;
+                switch (stage) {
+                    w32.CDDS_PREPAINT => return if (tv.row_style != null) w32.CDRF_NOTIFYITEMDRAW else w32.CDRF_DODEFAULT,
+                    w32.CDDS_ITEMPREPAINT => {
+                        const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                        const ink = win32_theme.inkFor(&self.theme, &self.sys, tv.nativeRowStyle(@intCast(cd.nmcd.lItemlParam))); // the item's lParam is its row
+                        return writeItemInk(cd, win32_theme.itemDraw(ink, cd.nmcd.uItemState & w32.CDIS_SELECTED != 0), 0);
+                    },
+                    else => return w32.CDRF_DODEFAULT,
                 }
-            }
+            },
+            .table => {
+                const tbl = prism.TableView.fromControl(e.control) orelse return w32.CDRF_DODEFAULT;
+                if (!tbl.hasPartStyles()) return w32.CDRF_DODEFAULT;
+                const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                switch (stage) {
+                    w32.CDDS_PREPAINT => return w32.CDRF_NOTIFYITEMDRAW,
+                    w32.CDDS_ITEMPREPAINT, w32.CDDS_SUBITEMPREPAINT => {
+                        const col: usize = if (stage == w32.CDDS_SUBITEMPREPAINT) @intCast(@max(0, cd.iSubItem)) else 0;
+                        const ink = win32_theme.inkFor(&self.theme, &self.sys, tbl.nativeCellStyle(.at(@intCast(cd.nmcd.dwItemSpec)), col));
+                        // A list view's `uItemState` flags every row selected (comctl32 v6, measured), so ask the control which rows are.
+                        const selected = SendMessageW(from, w32.LVM_GETITEMSTATE, cd.nmcd.dwItemSpec, w32.LVIS_SELECTED) & w32.LVIS_SELECTED != 0;
+                        // Report mode paints only column 0 at the item stage: ask for each column's own callback too.
+                        return writeItemInk(cd, win32_theme.itemDraw(ink, selected), if (stage == w32.CDDS_ITEMPREPAINT) w32.CDRF_NOTIFYSUBITEMDRAW else 0);
+                    },
+                    else => return w32.CDRF_DODEFAULT,
+                }
+            },
+            else => return w32.CDRF_DODEFAULT,
         }
-        // A SysListView32 forwards its embedded SysHeader32's NM_CUSTOMDRAW to the listview's parent with `hwndFrom` = the HEADER, so
-        // `widgetByHwnd(from)` misses it and `themeForHeaderHwnd` matches the recorded `header_hwnd`; no subclassing. Verified on real
-        // Windows ("LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the probe below, which needs the comctl32-v6 manifest).
-        if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
-        return w32.CDRF_DODEFAULT;
     }
 
     /// Find a realized widget entry by its `buddy_hwnd` (the companion HWND, e.g. the updown spinner for
@@ -5090,7 +5660,10 @@ pub const Window = struct {
             .owns_hwnd => {
                 // An island's data goes with the entry, but the window's last messages (WM_CAPTURECHANGED from its own destroy, a handler
                 // that closed it from inside its own press) must find none: clear it before the destroy.
-                if (e.od_data != null) _ = SetWindowLongPtrW(e.hwnd, w32.GWLP_USERDATA, 0);
+                if (e.od_data) |d| {
+                    d.uiaDisconnect(); // while the HWND is whole: UI Automation gets its null provider
+                    _ = SetWindowLongPtrW(e.hwnd, w32.GWLP_USERDATA, 0);
+                }
                 // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's unlinked before the buddy EDIT
                 // goes away (avoids a stale-buddy notification on teardown).
                 if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
@@ -5768,6 +6341,7 @@ pub const Window = struct {
         var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
         _ = SendMessageW(hwnd, w32.TTM_ADDTOOLW, 0, @bitCast(@intFromPtr(&ti)));
         self.tooltip_hwnd = hwnd;
+        if (self.dark_levers) dm.setControlTheme(hwnd, "tooltip", true); // created into a dark window: dark from its first show
         return hwnd;
     }
 
@@ -5890,9 +6464,107 @@ pub const Window = struct {
         }
     };
 
-    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
-    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
-    /// WM_COMMAND before normal translate/dispatch.
+    /// `keys.dispatchMnemonic`'s context: Alt+`ch` aimed at this window. The bar's top-level letters are the system's (false: the menu loop
+    /// takes them; a leaf's letter acts only while its popup is open); else the access-key router runs over the root of the surface the keyboard is in (a popup shell's
+    /// content, or the main tree), moving focus with `SetFocus` on a control's own HWND. True when a control took it.
+    pub fn mnemonic(self: *Window, ch: u8) bool {
+        if (self.menu_mnemonics.has(ch)) return false;
+        const ring = self.focus_ring orelse &self.no_ring; // an app with no ring still has access keys: the native controls are the stops
+        const root = self.mnemonicScope() orelse return false;
+        // Router step 2a: the focused control gets the chord first when the keyboard is on this window or an owner-draw island (a native
+        // child keeps its own keys): a control with its own use for the Alt chord keeps it.
+        const fh = GetFocus();
+        const on_island = fh == self.hwnd or (if (self.widgetByHwnd(fh)) |fe| fe.owner_draw else false);
+        if (on_island) if (keys.mnemonicChord(ch)) |chord| {
+            if (ring.handleKey(chord)) {
+                self.afterKey();
+                return true;
+            }
+        };
+        const host = prism.mnemonic_router.Host{ .ctx = self, .focus = mnemonicFocus, .focused = mnemonicFocused };
+        if (!prism.mnemonic_router.route(root, ring, ch, host)) return false;
+        self.sync();
+        return true;
+    }
+
+    /// A tab stub's chord selects its page in the MODEL; the strip is the OS's and only tells the model (`TCN_SELCHANGE`), so a
+    /// model-side change is pushed here the way a click would arrive: the strip moves, then the page content swaps.
+    fn followTabSelection(self: *Window) void {
+        var i: usize = 0;
+        while (i < self.n_widgets) : (i += 1) {
+            const e = self.widgets[i];
+            if (e.kind != .tab or !holdsOwnHwnd(e)) continue;
+            const spec = e.control.nativeWidget() orelse continue;
+            const want = spec.payload.tab.selected orelse continue;
+            if (SendMessageW(e.hwnd, w32.TCM_GETCURSEL, 0, 0) == @as(isize, @intCast(want))) continue;
+            _ = SendMessageW(e.hwnd, w32.TCM_SETCURSEL, want, 0);
+            self.onTabSelChange(e.hwnd);
+            return; // a page swap may rebuild the entries this loop walks
+        }
+    }
+
+    /// A FRESH Alt press (not an auto-repeat: `lParam` bit 30 clear) starts a new Alt, so `alt_taken` left set by a release that never came
+    /// here (the chord opened a modal loop, a later menu-letter chord went to the system, or `keys.dispatch` ate the up edge) cannot swallow
+    /// the next lone Alt. Called first for every message, before anything can consume it.
+    fn altDown(self: *Window, message: u32, wparam: usize, lparam: isize) void {
+        if (wparam != w32.VK_MENU or (message != w32.WM_SYSKEYDOWN and message != w32.WM_KEYDOWN)) return;
+        if (@as(usize, @bitCast(lparam)) & (1 << 30) == 0) self.alt_taken = false;
+    }
+
+    /// The release of the Alt that carried a taken chord is swallowed, so it does not end as a lone Alt that would open the system menu.
+    fn altUp(self: *Window, message: u32, wparam: usize) bool {
+        if (!self.alt_taken or wparam != w32.VK_MENU or (message != w32.WM_SYSKEYUP and message != w32.WM_KEYUP)) return false;
+        self.alt_taken = false;
+        return true;
+    }
+
+    /// The tree an access key is routed over: the popup shell holding the keyboard, else the main root.
+    fn mnemonicScope(self: *Window) ?*prism.Control {
+        const fg = GetFocus();
+        if (fg != null) {
+            const top = GetAncestor(fg, w32.GA_ROOT);
+            for (self.popup_shells[0..self.n_popup_shells]) |sh| if (sh.hwnd == top and sh.data.popup != null) return sh.control;
+        }
+        return self.root;
+    }
+
+    fn mnemonicFocused(ctx: ?*anyopaque) ?*prism.Control {
+        const self: *Window = @ptrCast(@alignCast(ctx.?));
+        if (self.widgetByHwnd(GetFocus())) |e| return e.control;
+        return if (self.focus_ring) |ring| ring.focused() else null;
+    }
+
+    /// Whether the entry's HWND is the control's own, to focus or push to: the entry that owns it, or one a scroll host / rebar reaps
+    /// (`tagHosted`). A sash window and a shared HWND are not the control's.
+    fn holdsOwnHwnd(e: WidgetEntry) bool {
+        return e.role == .owns_hwnd or e.role == .parent_reaps;
+    }
+
+    /// Whether the control's own HWND is a keyboard stop a caption's access key can move to.
+    fn takesNativeFocus(kind: prism.WidgetKind) bool {
+        return switch (kind) {
+            .button, .checkbox, .radio, .edit, .textarea, .combo, .listbox, .tab, .tree, .table, .slider, .numericupdown, .calendar, .datepicker, .timepicker => true,
+            else => false,
+        };
+    }
+
+    fn mnemonicFocus(ctx: ?*anyopaque, c: *prism.Control) bool {
+        const self: *Window = @ptrCast(@alignCast(ctx.?));
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.control != c or e.hwnd == null or !holdsOwnHwnd(e) or e.owner_draw or !takesNativeFocus(e.kind)) continue;
+            if (IsWindowEnabled(e.hwnd) == 0 or IsWindowVisible(e.hwnd) == 0) return false;
+            _ = SetFocus(e.hwnd);
+            return GetFocus() == e.hwnd;
+        }
+        // Not a native stop: a control the ring owns (a cell composite inside an owner-draw island): the ring focuses it and the
+        // island's HWND takes the keyboard so its keys arrive.
+        const ring = self.focus_ring orelse &self.no_ring;
+        if (!ring.focus(c)) return false;
+        if (self.islandHostOf(c)) |isl| _ = SetFocus(isl.hwnd);
+        return true;
+    }
+
+    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks.
     pub fn pumpUntilClosed(self: *Window) void {
         // The OS clipboard for `prism.clipboard.setText`, for as long as this window pumps.
         prism.clipboard.install(.{ .ctx = self, .set = clipboardSet });
@@ -5910,7 +6582,15 @@ pub const Window = struct {
             // Paging is pure VIEW state the native EDIT owns: route by FOCUS first (`msg.hwnd` is the focused HWND): a focused textarea
             // pages ITSELF; only when focus is on neither (a prompt EDIT, a button) fall back to the first follow-tail textarea (the
             // one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
+            self.altDown(msg.message, msg.wParam, msg.lParam);
             if (keys.dispatch(KeyPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, msg.lParam, msg.hwnd == self.hwnd) == .swallow) continue;
+            // Alt+letter / digit: the access-key router, before the system's own Alt handling. The bar's top-level letters are declined
+            // inside `mnemonic`, so Alt+F still opens the File menu.
+            if (keys.dispatchMnemonic(self, msg.message, msg.wParam, currentMods()) == .swallow) {
+                self.alt_taken = true;
+                continue;
+            }
+            if (self.altUp(msg.message, msg.wParam)) continue;
             if (keys.dispatchChildChord(ChordPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, currentMods()) == .swallow) continue;
             if (msg.message == w32.WM_KEYDOWN and msg.wParam == w32.VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
@@ -5931,15 +6611,12 @@ pub const Window = struct {
                     }
                 }
             }
-            // An accelerator match is consumed here (posts WM_COMMAND to the window); otherwise translate +
-            // dispatch as usual. TranslateAcceleratorW returns nonzero when it handled the message.
-            if (self.haccel != null and TranslateAcceleratorW(self.hwnd, self.haccel, &msg) != 0) continue;
             _ = TranslateMessage(&msg);
             _ = DispatchMessageW(&msg);
         }
     }
 
-    /// Release the accelerator table + menu (the HWND's child windows + timer die with the window). Frees any
+    /// Release the menu (the HWND's child windows + timer die with the window). Frees any
     /// owner-draw children's heap `OwnerDrawData` (the HWNDs die with the parent, but the heap data wouldn't).
     /// Also destroys every open popup shell + frees its heap `PopupShellData` — a shell is an OWNED, not a
     /// WS_CHILD, top-level window, so it does NOT die automatically with the main window.
@@ -5948,10 +6625,6 @@ pub const Window = struct {
         // Hand the thread's DPI-awareness context back to whoever owned it before `open`.
         restoreDpiContext(self.prev_dpi_ctx);
         self.prev_dpi_ctx = null;
-        if (self.haccel) |h| {
-            _ = DestroyAcceleratorTable(h);
-            self.haccel = null;
-        }
         if (self.hmenu) |m| {
             // A live window still owns its attached bar: detach it so DestroyMenu is ours to do. A destroyed window took the bar with it
             // (a handle a second DestroyMenu would hit again).
@@ -5972,7 +6645,15 @@ pub const Window = struct {
             _ = DestroyWindow(h);
             self.tooltip_hwnd = null;
         }
+        _ = RemovePropW(self.hwnd, bg_prop);
+        if (self.bg_brush) |b| _ = DeleteObject(b);
+        self.bg_brush = null;
+        self.dropCtlBrushes();
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
+        // The thread's COM apartment is NOT left here: it lives as long as the thread. UI Automation ties a `UseComThreading` provider to the
+        // apartment it first saw, and a thread whose last window left the apartment (the count reaching zero) then re-entered it for the
+        // next window gets `E_INVALIDARG` from `UiaReturnRawElementProvider`, so every later window is a bare pane to a screen reader
+        // (reproduced: a client reads one window, it closes and is `deinit`ed, the next window's root request fails).
     }
 };
 
@@ -5993,28 +6674,10 @@ test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past t
     try testing.expectEqual(@as(UINT, 0xFFFFFFF4), w32.NM_CUSTOMDRAW);
 }
 
-test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets match winuser.h" {
-    // winuser.h DRAWITEMSTRUCT on x64: five UINTs (20 bytes) + a 4-byte pad -> HWND@24, HDC@32, RECT@40, ULONG_PTR@56 = 64 bytes. Drifting
-    // offsets make WM_DRAWITEM dereference the wrong hDC or rcItem and silently corrupt the themed paint. Pairs with the comptime asserts
-    // that fire during the cross-build; this runtime form validates on real Windows.
-    try testing.expectEqual(@as(usize, 64), @sizeOf(DRAWITEMSTRUCT));
-    try testing.expectEqual(@as(usize, 24), @offsetOf(DRAWITEMSTRUCT, "hwndItem"));
-    try testing.expectEqual(@as(usize, 32), @offsetOf(DRAWITEMSTRUCT, "hDC"));
-    try testing.expectEqual(@as(usize, 40), @offsetOf(DRAWITEMSTRUCT, "rcItem"));
-    try testing.expectEqual(@as(usize, 56), @offsetOf(DRAWITEMSTRUCT, "itemData"));
-    // winuser.h verbatim constants used by WM_DRAWITEM dispatch and the BS_OWNERDRAW realize path:
-    try testing.expectEqual(@as(UINT, 0x002B), w32.WM_DRAWITEM);
-    try testing.expectEqual(@as(UINT, 4), w32.ODT_BUTTON);
-    try testing.expectEqual(@as(UINT, 0x0001), w32.ODS_SELECTED);
-    try testing.expectEqual(@as(UINT, 0x0004), w32.ODS_DISABLED);
-    try testing.expectEqual(@as(UINT, 0x0010), w32.ODS_FOCUS);
-    try testing.expectEqual(@as(DWORD, 0x0000000B), w32.BS_OWNERDRAW);
-}
-
 // ── real-Windows verify probe ────────────────────────────────────────────────────────────────────────
 
 // The tests above are pure ABI-layout checks. These exercise the BEHAVIORAL half: real comctl32 message round-trips, WM_NOTIFY/WM_DRAWITEM
-// payloads written by the OS, and the hwndFrom-forwarding assumption at `themeForHeaderHwnd`. Windows are headless (no GUI interaction) and
+// payloads written by the OS, and the hwndFrom-forwarding assumption behind `header_hwnd`. Windows are headless (no GUI interaction) and
 // WM_PAINT is forced synchronously via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)`, so no GetMessage pump is needed.
 
 // Run (cross-compiled; WSL executes a Windows PE transparently):
@@ -6036,10 +6699,6 @@ var g_lvn_itemchanged_seen = false;
 var g_lv_itemchange_iitem: i32 = -1;
 var g_lv_itemchange_newstate: UINT = 0;
 var g_updown_delta: i32 = 0;
-var g_drawitem_ctltype: UINT = 0xFFFFFFFF;
-var g_drawitem_hwnditem: HWND = null;
-var g_drawitem_hdc: HDC = null;
-var g_drawitem_itemaction: UINT = 0;
 // The header-forwarding check watches for one SPECIFIC hwndFrom across a whole batch (the listview's OWN customdraw stream is interleaved
 // with its header's), so a single "last seen" field is not enough.
 var g_watch_hwndFrom: HWND = null;
@@ -6057,10 +6716,6 @@ fn verifyResetCapture() void {
     g_lv_itemchange_iitem = -1;
     g_lv_itemchange_newstate = 0;
     g_updown_delta = 0;
-    g_drawitem_ctltype = 0xFFFFFFFF;
-    g_drawitem_hwnditem = null;
-    g_drawitem_hdc = null;
-    g_drawitem_itemaction = 0;
     g_watch_hwndFrom = null;
     g_watch_hwndFrom_seen = false;
 }
@@ -6107,14 +6762,6 @@ fn verifyWndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi
                 },
                 else => {},
             }
-        },
-        w32.WM_DRAWITEM => {
-            const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lp)));
-            g_drawitem_ctltype = dis.CtlType;
-            g_drawitem_hwnditem = dis.hwndItem;
-            g_drawitem_hdc = dis.hDC;
-            g_drawitem_itemaction = dis.itemAction;
-            return 1; // TRUE: we "handled" it (no actual paint needed for the probe)
         },
         else => {},
     }
@@ -6278,8 +6925,8 @@ test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview inser
     try testing.expect(rowr >= 0);
     try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, w32.LVM_GETITEMCOUNT, 0, 0));
 
-    // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way `themeForHeaderHwnd`
-    // can match a header custom-draw notification back to its owning listview's theme.
+    // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way a header's own
+    // notification can be matched to the table that realized it (`WidgetEntry.header_hwnd`).
     const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, w32.LVM_GETHEADER, 0, 0))));
     try testing.expect(header_hwnd != null);
     // Watch for `header_hwnd` specifically: the forced repaint interleaves the LISTVIEW's own NM_CUSTOMDRAW stream with its header's,
@@ -6342,7 +6989,7 @@ test "TB_ADDBUTTONSW: a populated toolbar's button text reads back as UTF-16 (01
     defer _ = DestroyWindow(parent);
     const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT | w32.TBSTYLE_LIST, 1, 200, 30);
     try testing.expect(toolbar != null);
-    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, 100));
+    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, &.{}, 100));
     var text: [16]u16 = undefined;
     const len = SendMessageW(toolbar, w32.TB_GETBUTTONTEXTW, 100, @bitCast(@intFromPtr(&text)));
     try testing.expectEqual(@as(LRESULT, 4), len);
@@ -6387,22 +7034,6 @@ test "NMUPDOWN/UDM_*: real EDIT+UPDOWN buddy link and position round-trip" {
     try testing.expectEqual(@as(i32, 42), @as(i32, @truncate(pos)));
     // UDN_DELTAPOS (an arrow-button click) is not exercised: a reliable click position is flaky headlessly. The NMUPDOWN layout is
     // comptime-verified above and matches commctrl.h field-for-field.
-}
-
-test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW button" {
-    verifyResetCapture();
-    const parent = verifyMakeParent();
-    try testing.expect(parent != null);
-    defer _ = DestroyWindow(parent);
-    const btn = verifyChild(parent, std.unicode.utf8ToUtf16LeStringLiteral("BUTTON"), w32.BS_OWNERDRAW, 1, 80, 24);
-    try testing.expect(btn != null);
-    verifyForcePaint(btn);
-    // These are fields the OS itself populates in a struct WE define but never allocate — the only
-    // genuine way to confirm our offset transcription matches what USER32 actually writes.
-    try testing.expectEqual(w32.ODT_BUTTON, g_drawitem_ctltype);
-    try testing.expectEqual(btn, g_drawitem_hwnditem);
-    try testing.expect(g_drawitem_hdc != null);
-    try testing.expect((g_drawitem_itemaction & w32.ODA_DRAWENTIRE) != 0);
 }
 
 extern "user32" fn GetWindow(HWND, UINT) callconv(.winapi) HWND; // verify-only: walk a parent's children in z-order
@@ -6998,6 +7629,9 @@ test "the Menu key on a TableView inside an owner-draw island: the request names
     try testing.expectEqual(@as(u16, @intCast(row_rect.y + row_rect.h)), g_ctx_y);
 }
 
+extern "user32" fn WindowFromPoint(POINT) callconv(.winapi) HWND;
+extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsWindowEnabled(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetUpdateRect(HWND, ?*RECT, BOOL) callconv(.winapi) BOOL;
 extern "user32" fn ValidateRect(HWND, ?*const RECT) callconv(.winapi) BOOL;
 
@@ -7065,7 +7699,6 @@ test "island focus cue: a focused TableView in a Card island shows its cue only 
 extern "user32" fn PeekMessageW(*MSG, HWND, UINT, UINT, UINT) callconv(.winapi) BOOL;
 extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn EnumThreadWindows(DWORD, *const fn (HWND, LPARAM) callconv(.winapi) BOOL, LPARAM) callconv(.winapi) BOOL;
-extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
 extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetActiveWindow() callconv(.winapi) HWND;
 extern "user32" fn GetCursor() callconv(.winapi) HCURSOR;
@@ -8229,40 +8862,1084 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
     defer _ = DeleteObject(bmp);
     const old = SelectObject(mem, bmp);
     defer _ = SelectObject(mem, old);
-    paintOwnerDraw(h, mem, control);
+    const od = userData(OwnerDrawData, h) orelse return error.NoIsland;
+    paintOwnerDraw(h, mem, control, od.window);
     const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
     w_out.* = cw;
     h_out.* = ch;
     return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
 }
 
-test "Separator island: its slot is the window colour with a rule drawn across it, not the terminal theme's black (win32 gallery fault 1, 01M8XW22X)" {
-    var sep = prism.Separator.init(.horizontal);
+/// The Separator fixture of the N4 tests: a label, a rule across, and a row of label, rule down, label.
+const VSeparators = struct {
+    before: prism.TextBlock = prism.TextBlock.init("above"),
+    hs: prism.Separator = prism.Separator.init(.horizontal),
+    left: prism.TextBlock = prism.TextBlock.init("left"),
+    vs: prism.Separator = prism.Separator.init(.vertical),
+    right: prism.TextBlock = prism.TextBlock.init("right"),
+    row_kids: [3]*prism.Control = undefined,
+    row: prism.StackPanel = undefined,
+    kids: [3]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+
+    fn wire(self: *VSeparators) void {
+        self.row_kids = .{ &self.left.control, &self.vs.control, &self.right.control };
+        self.row = prism.StackPanel.init(&self.row_kids);
+        self.row.orientation = .horizontal;
+        self.kids = .{ &self.before.control, &self.hs.control, &self.row.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+    }
+
+    fn style(self: *VSeparators, st: prism.Style) void {
+        self.hs.control.style = st;
+        self.vs.control.style = st;
+    }
+};
+
+fn vSeparatorHwnd(w: *Window, c: *const prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == .separator and e.control == c) return e.hwnd;
+    return null;
+}
+
+/// A window's rect in its parent's client px.
+fn vRectInParent(h: HWND) RECT {
+    var r: RECT = undefined;
+    _ = GetWindowRect(h, &r);
+    var tl = POINT{ .x = r.left, .y = r.top };
+    var br = POINT{ .x = r.right, .y = r.bottom };
+    const p = GetParent(h);
+    _ = ScreenToClient(p, &tl);
+    _ = ScreenToClient(p, &br);
+    return .{ .left = tl.x, .top = tl.y, .right = br.x, .bottom = br.y };
+}
+
+test "N4 (real Windows): a Separator realizes as an etched STATIC, SS_ETCHEDHORZ or SS_ETCHEDVERT by orientation, exactly the OS's edge thick, at its arranged rect, and is no island" {
+    var f = VSeparators{};
+    f.wire();
+    try testing.expect(realize_plan.realizes(.separator));
     var w = try Window.open("verify separator", 400, 300);
     defer {
         w.close();
         w.deinit();
     }
-    try w.present(&sep.control);
-    const isl = vOwnerDraw(&w) orelse return error.TestUnexpectedResult;
+    try w.present(&f.stack.control);
+    try testing.expect(vOwnerDraw(&w) == null);
+    var n_seps: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.kind == .separator) n_seps += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), n_seps);
+    const edge_h: i32 = edgeThickness(w32.SM_CYEDGE, w.dpi).?;
+    const edge_v: i32 = edgeThickness(w32.SM_CXEDGE, w.dpi).?;
+    try testing.expectEqual(@as(?u16, @intCast(edge_h)), w.pixel_metrics.separator_thick_h); // probed with the window's DPI
+    try testing.expectEqual(@as(?u16, @intCast(edge_v)), w.pixel_metrics.separator_thick_v);
+    const hh = vSeparatorHwnd(&w, &f.hs.control);
+    const vh = vSeparatorHwnd(&w, &f.vs.control);
+    try testing.expect(hh != null and vh != null);
+    try vClassIs(hh, "Static");
+    try vClassIs(vh, "Static");
+    try testing.expectEqual(w32.SS_ETCHEDHORZ, vWindowStyle(hh) & w32.SS_TYPEMASK);
+    try testing.expectEqual(w32.SS_ETCHEDVERT, vWindowStyle(vh) & w32.SS_TYPEMASK);
+    // The window is the rule: the arranged rect across its axis and the OS's edge thick across the other; both take the rect the layout gave.
+    const rh = f.hs.control.rect;
+    const rv = f.vs.control.rect;
+    const wh = vRectInParent(hh);
+    const wv = vRectInParent(vh);
+    try testing.expectEqual(@as(i32, rh.x), wh.left);
+    try testing.expectEqual(@as(i32, rh.y), wh.top);
+    try testing.expectEqual(@as(i32, rh.w), wh.right - wh.left);
+    try testing.expectEqual(edge_h, wh.bottom - wh.top);
+    try testing.expectEqual(@as(i32, rh.h), edge_h); // the layout measured the same thickness
+    try testing.expectEqual(@as(i32, rv.x), wv.left);
+    try testing.expectEqual(@as(i32, rv.y), wv.top);
+    try testing.expectEqual(edge_v, wv.right - wv.left);
+    try testing.expectEqual(@as(i32, rv.w), edge_v);
+    try testing.expectEqual(@as(i32, rv.h), wv.bottom - wv.top);
+    // A resize keeps both rules at the layout's rects.
+    w.relayout();
+    const wh2 = vRectInParent(hh);
+    try testing.expectEqual(@as(i32, f.hs.control.rect.w), wh2.right - wh2.left);
+    try testing.expectEqual(edge_h, wh2.bottom - wh2.top);
+}
+
+test "N4 (real Windows): the OS's edge thickness is read at the window's DPI and again when it changes" {
+    var f = VSeparators{};
+    f.wire();
+    var w = try Window.open("verify separator dpi", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&f.stack.control);
+    resolveDpiApi();
+    const get = pGetSystemMetricsForDpi orelse return error.SkipZigTest;
+    // The metric is the OS's, per DPI; the window's pixel metrics are that, and a changed DPI re-reads it.
+    for ([_]u32{ 96, 216 }) |d| {
+        try testing.expectEqual(@as(?u16, @intCast(get(w32.SM_CYEDGE, d))), edgeThickness(w32.SM_CYEDGE, d));
+        try testing.expectEqual(@as(?u16, @intCast(get(w32.SM_CXEDGE, d))), edgeThickness(w32.SM_CXEDGE, d));
+    }
+    w.dpi = if (w.dpi == 216) 96 else 216; // the window "moved" from another DPI
+    w.pixel_metrics.separator_thick_h = 9;
+    w.pixel_metrics.separator_thick_v = 9;
+    w.reprimeForDpi();
+    try testing.expectEqual(edgeThickness(w32.SM_CYEDGE, w.dpi), w.pixel_metrics.separator_thick_h);
+    try testing.expectEqual(edgeThickness(w32.SM_CXEDGE, w.dpi), w.pixel_metrics.separator_thick_v);
+    try testing.expectEqual(@as(i32, w.pixel_metrics.separator_thick_h.?), @as(i32, f.hs.control.rect.h));
+}
+
+test "N4 (real Windows): the etched rule is drawn in the system 3D colours whatever the window's theme and the control's style are; no colour hook or classic lever reaches it" {
+    // Measured: SS_ETCHEDHORZ / SS_ETCHEDVERT paint an EDGE_ETCHED border in the NON-CLIENT area (the client is 0 px thick), so WM_CTLCOLORSTATIC,
+    // which colours the client, is never asked for it, and the edge is COLOR_3DSHADOW then COLOR_3DHILIGHT as GetSysColor reads them.
+    const shadow = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_3DSHADOW)));
+    const hilight = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_3DHILIGHT)));
+    for ([_]struct { t: ?*const prism.Theme, st: prism.Style, classic: bool, name: []const u8 }{
+        .{ .t = &prism.theme.default, .st = .{}, .classic = false, .name = "dark" }, // dark
+        .{ .t = &prism.theme.light, .st = .{}, .classic = false, .name = "light" },
+        .{ .t = null, .st = .{}, .classic = false, .name = "system" }, // the system theme
+        .{ .t = null, .st = .{ .fg = .red, .bg = .blue }, .classic = false, .name = "style" },
+        .{ .t = &prism.theme.default, .st = .{ .fg = .red, .bg = .blue }, .classic = true, .name = "dark-style-classic" }, // dark and styled, with the classic lever pulled
+    }) |look| {
+        var f = VSeparators{};
+        f.wire();
+        f.style(look.st);
+        var w = try Window.openThemed("verify separator look", 400, 300, look.t);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(&f.stack.control);
+        vSettle(&w);
+        if (look.classic) for (w.widgets[0..w.n_widgets]) |e| {
+            if (e.kind == .separator) _ = SetWindowTheme(e.hwnd, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
+        };
+        vSettle(&w);
+        var cw: i32 = 0;
+        const px = try vComposeClient(testing.allocator, w.hwnd, &cw);
+        defer testing.allocator.free(px);
+        const o: usize = @intCast(cw);
+        const rh = f.hs.control.rect;
+        const rv = f.vs.control.rect;
+        try testing.expectEqual(shadow, px[rh.y * o + rh.x + 10] & 0xFFFFFF); // horizontal: shadow row on top, highlight row below
+        try testing.expectEqual(hilight, px[(rh.y + 1) * o + rh.x + 10] & 0xFFFFFF);
+        try testing.expectEqual(shadow, px[(rv.y + 10) * o + rv.x] & 0xFFFFFF); // vertical: shadow column left, highlight column right
+        try testing.expectEqual(hilight, px[(rv.y + 10) * o + rv.x + 1] & 0xFFFFFF);
+        // Nothing of the window colour or the style is on the rule's own two pixels.
+        try testing.expect(px[rh.y * o + rh.x + 10] & 0xFFFFFF != w.sys.bg);
+        try vShot(&w, look.name);
+    }
+}
+
+test "N4 (real Windows): Windows' own UI Automation reports a native Separator as ControlType Separator once annotated with the separator role, with no name, and the control's name when it has one; no prism provider covers it" {
+    var f = VSeparators{};
+    f.wire();
+    f.vs.control.name = "Divider";
+    var w = try Window.open("verify separator uia", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&f.stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    // Measured on Windows 11 (26300): an etched STATIC is a Graphic (UIA Image, 50006) until `setSeparatorRole` annotates it (`PROPID_ACC_ROLE` =
+    // `ROLE_SYSTEM_SEPARATOR` through `IAccPropServices`), after which Windows' own provider reports UIA Separator (50038). No prism provider is involved.
+    // The OS names a nameless STATIC after the nearest preceding label ("above" here), so the rule is given an explicit empty name.
+    for ([_]struct { c: *const prism.Control, name: []const u8 }{ .{ .c = &f.hs.control, .name = "" }, .{ .c = &f.vs.control, .name = "Divider" } }) |want| {
+        var el: ?*com.IUIAutomationElement = null;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, vSeparatorHwnd(&w, want.c), &el));
+        defer com.release(el.?);
+        var seen: [8]UiaNode = undefined;
+        var n: usize = 0;
+        ui.walk(el.?, 0, &seen, &n);
+        try testing.expectEqual(@as(usize, 1), n);
+        try testing.expectEqual(@as(i32, 50038), seen[0].ctype);
+        try testing.expectEqualStrings(want.name, seen[0].nameStr());
+    }
+}
+
+/// The day a month calendar HWND has selected: `{year, month, day}`.
+fn vCalSel(h: HWND) [3]u16 {
+    var st = SYSTEMTIME{};
+    _ = SendMessageW(h, w32.MCM_GETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+    return .{ st.wYear, st.wMonth, st.wDay };
+}
+
+fn vCalSet(h: HWND, y: u16, m: u16, d: u16) void {
+    var st = SYSTEMTIME{ .wYear = y, .wMonth = m, .wDay = d };
+    _ = SendMessageW(h, w32.MCM_SETCURSEL, 0, @bitCast(@intFromPtr(&st)));
+}
+
+/// What the control sends its parent when the user changes the selection, delivered to the window by hand.
+fn vCalNotify(w: *Window, h: HWND, code: u32, y: u16, m: u16, d: u16) void {
+    var nm = NMSELCHANGE{ .hdr = .{ .hwndFrom = h, .idFrom = 0, .code = code }, .stSelStart = .{ .wYear = y, .wMonth = m, .wDay = d }, .stSelEnd = .{ .wYear = y, .wMonth = m, .wDay = d } };
+    _ = SendMessageW(w.hwnd, w32.WM_NOTIFY, 0, @bitCast(@intFromPtr(&nm)));
+}
+
+test "N2 (real Windows): a Calendar realizes as SysMonthCal32, shows the model's date, and is its own window rather than an island" {
+    var sig = prism.Signal(u8).init(15);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    try testing.expect(realize_plan.realizes(.calendar));
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(vOwnerDraw(&w) == null); // not an island
+    const h = vWidget(&w, .calendar);
+    try testing.expect(h != null);
+    var cls: [32]u16 = undefined;
+    const n: usize = @intCast(GetClassNameW(h, &cls, cls.len));
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("SysMonthCal32")[0..13], cls[0..n]);
+    try testing.expectEqual([3]u16{ 2025, 6, 15 }, vCalSel(h));
+    // Sized to the control's own minimum, not to prism's cell grid.
+    var min = RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    _ = SendMessageW(h, w32.MCM_GETMINREQRECT, 0, @bitCast(@intFromPtr(&min)));
+    try testing.expect(min.right > 0 and min.bottom > 0);
+    const cr = vClientRect(h);
+    try testing.expectEqual(min.right - min.left, cr.right); // the HWND is one month at the OS's own size, in a slot the layout may have stretched
+    try testing.expectEqual(min.bottom - min.top, cr.bottom);
+    try testing.expect(cal.control.rect.h >= @as(u16, @intCast(min.bottom - min.top))); // and the slot measured to hold it, in either look
+}
+
+test "N2 (real Windows): a month calendar's change reaches the model (a notification, and the control's own arrow key), and a model change moves the control" {
+    var sig = prism.Signal(u8).init(15);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    var w = try Window.open("verify calendar bind", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&cal.control);
+    const h = vWidget(&w, .calendar);
+    // A set on the control plus the notification the control would send: the bound signal and the shown month follow.
+    vCalSet(h, 2025, 6, 20);
+    vCalNotify(&w, h, w32.MCN_SELCHANGE, 2025, 6, 20);
+    try testing.expectEqual(@as(u8, 20), sig.get());
+    // The user paged to another month: the model shows that month, and its day is written back clamped where the month is shorter.
+    vCalSet(h, 2025, 2, 28);
+    vCalNotify(&w, h, w32.MCN_SELECT, 2025, 2, 28);
+    try testing.expectEqual(@as(u16, 2025), cal.year);
+    try testing.expectEqual(@as(u8, 2), @backingInt(cal.month));
+    try testing.expectEqual(@as(u8, 28), sig.get());
+    // The control's own keyboard: Right moves one day and the control itself sends MCN_SELCHANGE (no notification built here).
+    _ = SetFocus(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_RIGHT, 1);
+    vPump(50);
+    try testing.expectEqual(@as(u8, 1), sig.get());
+    try testing.expectEqual(@as(u8, 3), @backingInt(cal.month));
+    try testing.expectEqual([3]u16{ 2025, 3, 1 }, vCalSel(h));
+    // A model change moves the control: a day, then a month and a day.
+    sig.set(9);
+    w.sync();
+    try testing.expectEqual([3]u16{ 2025, 3, 9 }, vCalSel(h));
+    cal.showMonth(2026, .jan);
+    cal.setDay(31);
+    w.sync();
+    try testing.expectEqual([3]u16{ 2026, 1, 31 }, vCalSel(h));
+}
+
+test "N2 (real Windows): a Calendar with no day selected shows its month with day 1 and leaves the model's 0 alone until the user picks" {
+    var sig = prism.Signal(u8).init(0);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    var w = try Window.open("verify calendar none", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&cal.control);
+    const h = vWidget(&w, .calendar);
+    try testing.expectEqual([3]u16{ 2025, 6, 1 }, vCalSel(h)); // the control always has a selection: the month's first day
+    w.sync();
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    vCalNotify(&w, h, w32.MCN_SELECT, 2025, 6, 12);
+    try testing.expectEqual(@as(u8, 12), sig.get());
+}
+
+test "N2 (real Windows): a month calendar takes the look's colours unthemed on a dark theme, and gives them back with its visual style on a light one" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar theme", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setTheme(&prism.theme.default);
+    vSettle(&w);
+    const e = vEntry(&w, .calendar).?;
+    const want = vInk(&prism.theme.default, &w.sys, .{});
+    try testing.expect(e.classic);
+    try testing.expect(GetWindowTheme(e.hwnd) == null);
+    const get = struct {
+        fn color(h: HWND, role: u32) u32 {
+            return @truncate(@as(usize, @bitCast(SendMessageW(h, w32.MCM_GETCOLOR, role, 0))));
+        }
+    }.color;
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), get(e.hwnd, w32.MCSC_MONTHBK));
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), get(e.hwnd, w32.MCSC_TEXT));
+    // What the control painted: the look's background fills the day grid and its ink is in the day numbers.
+    const cr = vClientRect(e.hwnd);
+    try testing.expectEqual(want.bg.?, vPixel(e.hwnd, cr.right - 6, cr.bottom - 6));
+    try testing.expect(vShows(e.hwnd, cr, want.fg.?, 40));
+    try vShot(&w, "n2-calendar-dark");
+    // Light: the visual style returns and the control's own colours with it.
+    w.setTheme(&prism.theme.light);
+    vSettle(&w);
+    const e2 = vEntry(&w, .calendar).?;
+    try testing.expect(!e2.classic);
+    try testing.expect(GetWindowTheme(e2.hwnd) != null);
+    try testing.expectEqual(GetSysColor(@intCast(w32.COLOR_WINDOW)), get(e2.hwnd, w32.MCSC_MONTHBK));
+    try vShot(&w, "n2-calendar-light");
+}
+
+test "N2 (real Windows): a UI Automation client reads the native month calendar's own tree from Windows (previous / next buttons, a table of day items), and no prism provider covers it" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var kids = [_]*prism.Control{&cal.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify calendar uia", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null); // no island: nothing of prism's provider is attached to this control
+    const h = vWidget(&w, .calendar);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, h, &el));
+    defer com.release(el.?);
+    var seen: [96]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    // Measured on Windows 11 (26300): the root is a Pane named "Calendar Control" (not ControlType Calendar), its children the Previous and Next
+    // buttons, the selected date as a Custom node, the title (a button too), and a Table whose rows hold the weekday headers and the day DataItems. Prism's
+    // own provider would have answered a Group named by the control and a node per day it does not carry.
+    try testing.expectEqualStrings("Calendar Control", seen[0].nameStr());
+    try testing.expectEqual(@as(i32, 50033), seen[0].ctype);
+    var next = false;
+    var previous = false;
+    var tables: usize = 0;
+    var days: usize = 0;
+    for (seen[1..n]) |nd| switch (nd.ctype) {
+        50000 => {
+            if (std.mem.eql(u8, nd.nameStr(), "Next")) next = true;
+            if (std.mem.eql(u8, nd.nameStr(), "Previous")) previous = true;
+        },
+        50036 => tables += 1,
+        50029 => days += 1,
+        else => {},
+    };
+    try testing.expect(next and previous);
+    try testing.expectEqual(@as(usize, 1), tables);
+    try testing.expect(days >= 30);
+}
+
+/// The value a date / time picker HWND holds: `{flag, year, month, day, hour, minute}`.
+extern "kernel32" fn GetTimeFormatEx(?[*:0]const u16, u32, ?*const SYSTEMTIME, ?[*:0]const u16, ?[*]u16, i32) callconv(.winapi) i32;
+
+/// `hour:minute` as the locale's short time format writes it: the picture the picker was given (`timePickerFormat`) run through `GetTimeFormatEx`,
+/// UTF-8 in the first 32 bytes of `buf`.
+fn vLocaleTime(hour: u16, minute: u16, buf: *[64]u8) []const u8 {
+    var fb: [80]u16 = undefined;
+    const st = SYSTEMTIME{ .wYear = 2000, .wMonth = 1, .wDay = 1, .wHour = hour, .wMinute = minute };
+    var out: [32]u16 = undefined;
+    const n = GetTimeFormatEx(null, 0, &st, timePickerFormat(&fb), &out, out.len);
+    if (n < 2) return "";
+    const len = std.unicode.utf16LeToUtf8(buf[0..32], out[0..@intCast(n - 1)]) catch return "";
+    return buf[0..len];
+}
+
+fn vPickerVal(h: HWND) [6]u16 {
+    var st = SYSTEMTIME{};
+    const flag = pickerGet(h, &st);
+    return .{ @intCast(flag), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute };
+}
+
+fn vPickerSet(h: HWND, y: u16, mo: u16, d: u16, hr: u16, mi: u16) void {
+    var st = SYSTEMTIME{ .wYear = y, .wMonth = mo, .wDay = d, .wHour = hr, .wMinute = mi };
+    _ = SendMessageW(h, w32.DTM_SETSYSTEMTIME, w32.GDT_VALID, @bitCast(@intFromPtr(&st)));
+}
+
+/// What the control sends its parent when the user changes it, delivered to the window by hand.
+fn vPickerNotify(w: *Window, h: HWND, flags: u32, y: u16, mo: u16, d: u16, hr: u16, mi: u16) void {
+    var nm = NMDATETIMECHANGE{ .hdr = .{ .hwndFrom = h, .idFrom = 0, .code = w32.DTN_DATETIMECHANGE }, .dwFlags = flags, .st = .{ .wYear = y, .wMonth = mo, .wDay = d, .wHour = hr, .wMinute = mi } };
+    _ = SendMessageW(w.hwnd, w32.WM_NOTIFY, 0, @bitCast(@intFromPtr(&nm)));
+}
+
+fn vClassIs(h: HWND, want: []const u8) !void {
+    var cls: [64]u16 = undefined;
+    const n: usize = @intCast(GetClassNameW(h, &cls, cls.len));
+    var buf: [64]u8 = undefined;
+    const len = try std.unicode.utf16LeToUtf8(&buf, cls[0..n]);
+    try testing.expectEqualStrings(want, buf[0..len]);
+}
+
+fn vWindowStyle(h: HWND) u32 {
+    return @truncate(@as(usize, @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE))));
+}
+
+fn vPickerText(h: HWND, buf: []u8) []const u8 {
+    var wb: [64]u16 = undefined;
+    const n: usize = @intCast(GetWindowTextW(h, &wb, wb.len));
+    const len = std.unicode.utf16LeToUtf8(buf, wb[0..n]) catch return "";
+    return buf[0..len];
+}
+
+test "N3 (real Windows): a DatePicker realizes as SysDateTimePick32 with the short century format and a none box only when it allows none, shows the model's date, and is no island" {
+    var sig = prism.Signal(u8).init(15);
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    try dp.calendar.bindDay(&sig);
+    try testing.expect(realize_plan.realizes(.datepicker));
+    // The none box only where the app allows none.
+    var dpn = try prism.DatePicker.init(2025, 6, 15);
+    dpn.allow_none = true;
+    var wn = try Window.open("verify datepicker allow_none", 300, 200);
+    defer {
+        wn.close();
+        wn.deinit();
+    }
+    try wn.present(&dpn.control);
+    try testing.expect(vWindowStyle(vWidget(&wn, .datepicker)) & w32.DTS_SHOWNONE != 0);
+    var kids = [_]*prism.Control{&dp.control};
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify datepicker", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const h = vWidget(&w, .datepicker);
+    try testing.expect(h != null);
+    try vClassIs(h, "SysDateTimePick32");
+    const st = vWindowStyle(h);
+    try testing.expectEqual(w32.DTS_SHORTDATECENTURYFORMAT, st & w32.DTS_SHORTDATECENTURYFORMAT);
+    try testing.expect(st & w32.DTS_SHOWNONE == 0);
+    try testing.expect(st & w32.DTS_UPDOWN == 0);
+    try testing.expectEqual([6]u16{ 0, 2025, 6, 15, 0, 0 }, blk: {
+        var v = vPickerVal(h);
+        v[4] = 0;
+        v[5] = 0;
+        break :blk v;
+    });
+    // One field at the control's own ideal size, in a slot measured to hold it; the embedded Calendar is not realized.
+    var sz = SIZE{ .cx = 0, .cy = 0 };
+    try testing.expect(SendMessageW(h, w32.DTM_GETIDEALSIZE, 0, @bitCast(@intFromPtr(&sz))) != 0);
+    try testing.expect(sz.cx > 0 and sz.cy > 0);
+    try testing.expect(w.pixel_metrics.date_picker_min != null and w.pixel_metrics.time_picker_min != null); // probed with the window's font and DPI
+    const cr = vClientRect(h);
+    try testing.expectEqual(sz.cx, cr.right);
+    try testing.expectEqual(sz.cy, cr.bottom);
+    try testing.expect(dp.control.rect.h >= @as(u16, @intCast(sz.cy)) and dp.control.rect.w >= @as(u16, @intCast(sz.cx)));
+    var n_pickers: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.kind == .calendar) return error.EmbeddedCalendarRealized;
+        if (e.kind == .datepicker) n_pickers += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), n_pickers);
+}
+
+test "N3 (real Windows): a TimePicker realizes as SysDateTimePick32 with DTS_TIMEFORMAT | DTS_UPDOWN and the locale's short time format" {
+    var tp = prism.TimePicker.init(9, 5);
+    try testing.expect(realize_plan.realizes(.timepicker));
+    var w = try Window.open("verify timepicker", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tp.control);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const h = vWidget(&w, .timepicker);
+    try testing.expect(h != null);
+    try vClassIs(h, "SysDateTimePick32");
+    const st = vWindowStyle(h);
+    try testing.expectEqual(w32.DTS_TIMEFORMAT, st & w32.DTS_TIMEFORMAT);
+    try testing.expect(st & w32.DTS_UPDOWN != 0);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings(vLocaleTime(9, 5, &buf), vPickerText(h, buf[32..])); // the locale's own short time format
+    const v = vPickerVal(h);
+    try testing.expectEqual([3]u16{ 0, 9, 5 }, [3]u16{ v[0], v[4], v[5] });
+}
+
+test "N3 (real Windows): a date picker's value reaches the model (a notification, the none box, and the control's own key), and a model change moves the control" {
+    var sig = prism.Signal(u8).init(15);
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    dp.allow_none = true;
+    try dp.calendar.bindDay(&sig);
+    var w = try Window.open("verify datepicker bind", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&dp.control);
+    const h = vWidget(&w, .datepicker);
+    // A set on the control plus the notification it would send: the bound signal and the shown month follow.
+    vPickerSet(h, 2025, 6, 20, 0, 0);
+    vPickerNotify(&w, h, w32.GDT_VALID, 2025, 6, 20, 0, 0);
+    try testing.expectEqual(@as(u8, 20), sig.get());
+    // Another month: the model shows it, the day clamped where the month is shorter.
+    vPickerSet(h, 2025, 2, 28, 0, 0);
+    vPickerNotify(&w, h, w32.GDT_VALID, 2025, 2, 28, 0, 0);
+    try testing.expectEqual(@as(u16, 2025), dp.getYear());
+    try testing.expectEqual(@as(u8, 2), @backingInt(dp.getMonth()));
+    try testing.expectEqual(@as(u8, 28), sig.get());
+    // The none box cleared: the model has no day.
+    vPickerNotify(&w, h, w32.GDT_NONE, 0, 0, 0, 0, 0);
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    // The control's own keyboard: Up on the focused field changes the value, and the control itself sends the notification.
+    sig.set(15);
+    w.sync();
+    _ = SetFocus(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_RIGHT, 1); // focus starts on the none box; Right moves to the first field
+    const before = vPickerVal(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    vPump(50);
+    const after = vPickerVal(h);
+    try testing.expect(!std.mem.eql(u16, &before, &after));
+    try testing.expectEqual(after[1], dp.getYear());
+    try testing.expectEqual(after[2], @as(u16, @backingInt(dp.getMonth())));
+    try testing.expectEqual(@as(u16, sig.get()), after[3]);
+    // A model change moves the control: a day, then a month and a day, then none, then a day again.
+    sig.set(9);
+    w.sync();
+    try testing.expectEqual(@as(u16, 9), vPickerVal(h)[3]);
+    dp.calendar.showMonth(2026, .jan);
+    dp.calendar.setDay(31);
+    w.sync();
+    try testing.expectEqual([4]u16{ 0, 2026, 1, 31 }, vPickerVal(h)[0..4].*);
+    sig.set(0);
+    w.sync();
+    try testing.expectEqual(@as(u16, w32.GDT_NONE), vPickerVal(h)[0]);
+    sig.set(4);
+    w.sync();
+    try testing.expectEqual([4]u16{ 0, 2026, 1, 4 }, vPickerVal(h)[0..4].*);
+}
+
+test "N3 (real Windows): a date picker whose model has no day shows none when it allows none, and the month's 1st (writing nothing back) when it does not" {
+    var sig = prism.Signal(u8).init(0);
+    var dp = try prism.DatePicker.init(2025, 6, 0);
+    try dp.calendar.bindDay(&sig);
+    var w = try Window.open("verify datepicker none", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&dp.control);
+    const h = vWidget(&w, .datepicker);
+    try testing.expectEqual([4]u16{ 0, 2025, 6, 1 }, vPickerVal(h)[0..4].*);
+    w.sync();
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    vPickerNotify(&w, h, w32.GDT_VALID, 2025, 6, 12, 0, 0);
+    try testing.expectEqual(@as(u8, 12), sig.get());
+    // Allowed: the same model is the box cleared, and it is the control's own none that reaches the model.
+    var sig2 = prism.Signal(u8).init(0);
+    var dp2 = try prism.DatePicker.init(2025, 6, 0);
+    dp2.allow_none = true;
+    try dp2.calendar.bindDay(&sig2);
+    var w2 = try Window.open("verify datepicker allow none", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&dp2.control);
+    const h2 = vWidget(&w2, .datepicker);
+    try testing.expectEqual(@as(u16, w32.GDT_NONE), vPickerVal(h2)[0]);
+    vPickerNotify(&w2, h2, w32.GDT_VALID, 2025, 6, 7, 0, 0);
+    try testing.expectEqual(@as(u8, 7), sig2.get());
+    _ = SetFocus(h2);
+    // A click on the none box clears it (the control's own mouse handling; the box is the first square of the field).
+    const cr = vClientRect(h2);
+    const at: isize = (@as(isize, @divTrunc(cr.bottom, 2)) << 16) | @as(isize, @divTrunc(cr.bottom, 2));
+    _ = SendMessageW(h2, 0x0201, 1, at); // WM_LBUTTONDOWN
+    _ = SendMessageW(h2, 0x0202, 0, at); // WM_LBUTTONUP
+    vPump(50);
+    try testing.expectEqual(@as(u8, 0), sig2.get());
+}
+
+test "N3 (real Windows): the time picker's format is the locale's short time, at minute resolution" {
+    var fb: [80]u16 = undefined;
+    const f = timePickerFormat(&fb);
+    const len = std.mem.len(f);
+    try testing.expect(len > 0);
+    var os_fmt: [80]u16 = undefined;
+    const on = GetLocaleInfoEx(null, LOCALE_SSHORTTIME, &os_fmt, os_fmt.len); // what the OS says the user's short time is, asked afresh
+    try testing.expect(on > 1);
+    try testing.expectEqualSlices(u16, os_fmt[0..@intCast(on - 1)], f[0..len]);
+    for (f[0..len]) |c| try testing.expect(c != 's' and c != 'S'); // no seconds
+    var tp = prism.TimePicker.init(17, 45);
+    var w = try Window.open("verify timepicker locale", 300, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tp.control);
+    var buf: [64]u8 = undefined;
+    const want = vLocaleTime(17, 45, &buf);
+    try testing.expect(want.len > 0);
+    try testing.expectEqualStrings(want, vPickerText(vWidget(&w, .timepicker), buf[32..]));
+}
+
+test "N3 (real Windows): a time picker's value reaches the model (a notification and the control's own Up key), and a model change moves the control" {
+    var hs = prism.Signal(u8).init(9);
+    var ms = prism.Signal(u8).init(30);
+    var tp = prism.TimePicker.init(9, 30);
+    try tp.bindHour(&hs);
+    try tp.bindMinute(&ms);
+    var w = try Window.open("verify timepicker bind", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tp.control);
+    const h = vWidget(&w, .timepicker);
+    vPickerSet(h, 2000, 1, 1, 17, 45);
+    vPickerNotify(&w, h, w32.GDT_VALID, 2000, 1, 1, 17, 45);
+    try testing.expectEqual(@as(u8, 17), hs.get());
+    try testing.expectEqual(@as(u8, 45), ms.get());
+    // The control's own keyboard: Up on the focused (hour) field moves the hour, and the control sends the notification.
+    _ = SetFocus(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_UP, 1);
+    vPump(50);
+    try testing.expectEqual(@as(u8, 18), hs.get());
+    try testing.expectEqual(@as(u16, 18), vPickerVal(h)[4]);
+    // A model change moves the control.
+    ms.set(7);
+    hs.set(23);
+    w.sync();
+    const v = vPickerVal(h);
+    try testing.expectEqual([2]u16{ 23, 7 }, [2]u16{ v[4], v[5] });
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings(vLocaleTime(23, 7, &buf), vPickerText(h, buf[32..]));
+}
+
+/// Open `h`'s drop-down month calendar (F4 on the control, as a user would) and return its HWND.
+fn vDropDown(h: HWND) HWND {
+    _ = SetFocus(h);
+    _ = SendMessageW(h, w32.WM_KEYDOWN, w32.VK_RIGHT, 1); // off the none box
+    _ = SendMessageW(h, w32.WM_KEYDOWN, 0x73, 1); // F4
+    vPump(300);
+    return @ptrFromInt(@as(usize, @bitCast(SendMessageW(h, w32.DTM_GETMONTHCAL, 0, 0))));
+}
+
+fn vCloseDropDown(h: HWND) void {
+    _ = SendMessageW(h, w32.WM_KEYDOWN, 0x1B, 1); // Escape
+    vPump(100);
+}
+
+fn vShotHwnd(h: HWND, name: []const u8) !void {
+    var prefix_buf: [200]u8 = undefined;
+    const prefix = vShotPrefix(&prefix_buf) orelse return;
+    var path_buf: [300]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}{s}.bmp", .{ prefix, name }) catch return;
+    var cw: i32 = 0;
+    const px = try vComposeClient(testing.allocator, h, &cw);
+    defer testing.allocator.free(px);
+    vSaveBmp(path, px, cw);
+}
+
+test "N3 (real Windows): a date picker's field stays the system's own, and its drop-down calendar takes the look's colours unthemed on a dark theme and its visual style on a light one" {
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var kids = [_]*prism.Control{ &dp.control, &tp.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify picker theme", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setTheme(&prism.theme.default);
+    vSettle(&w);
+    const h = vWidget(&w, .datepicker);
+    const want = vInk(&prism.theme.default, &w.sys, .{});
+    // The field: no lever reaches it (no WM_CTLCOLOR, no custom draw, no dark class), so it is painted by the OS as it is on a light window.
+    try vShot(&w, "n3-dark");
+    const get = struct {
+        fn color(hh: HWND, role: u32) u32 {
+            return @truncate(@as(usize, @bitCast(SendMessageW(hh, w32.DTM_GETMCCOLOR, role, 0))));
+        }
+    }.color;
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), get(h, w32.MCSC_MONTHBK));
+    try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), get(h, w32.MCSC_TEXT));
+    const mc = vDropDown(h);
+    try testing.expect(mc != null);
+    try vClassIs(mc, "SysMonthCal32");
+    try testing.expect(GetWindowTheme(mc) == null); // unthemed: the visual style would ignore the colours
+    const cr = vClientRect(mc);
+    try testing.expectEqual(want.bg.?, vPixel(mc, cr.right - 6, cr.bottom - 30));
+    try testing.expect(vShows(mc, cr, want.fg.?, 40));
+    try vShotHwnd(mc, "n3-drop-dark");
+    vCloseDropDown(h);
+    // Light: the visual style and the system colours come back with it.
+    w.setTheme(&prism.theme.light);
+    vSettle(&w);
+    const mc2 = vDropDown(h);
+    try testing.expect(mc2 != null);
+    try testing.expect(GetWindowTheme(mc2) != null);
+    try testing.expectEqual(GetSysColor(@intCast(w32.COLOR_WINDOW)), get(h, w32.MCSC_MONTHBK));
+    try vShotHwnd(mc2, "n3-drop-light");
+    vCloseDropDown(h);
+    try vShot(&w, "n3-light");
+}
+
+test "N3 (real Windows): a UI Automation client reads the native date and time pickers from Windows itself, and no prism provider covers them" {
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var kids = [_]*prism.Control{ &dp.control, &tp.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify picker uia", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    // Measured on Windows 11 (26300): each is a Pane (not ControlType Edit or Calendar) holding the OS's own parts: the date picker its "none" check box and
+    // the drop-down Button, the time picker a Spinner with the MoreButton / LessButton. The OS gives none a Name of its own (`setAccessibleName` does, below). Prism's own provider would have
+    // answered an Edit.
+    var types: [2][8]i32 = @splat(@splat(0));
+    var counts: [2]usize = .{ 0, 0 };
+    for ([_]prism.WidgetKind{ .datepicker, .timepicker }, 0..) |k, ki| {
+        var el: ?*com.IUIAutomationElement = null;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, vWidget(&w, k), &el));
+        defer com.release(el.?);
+        var seen: [32]UiaNode = undefined;
+        var n: usize = 0;
+        ui.walk(el.?, 0, &seen, &n);
+        try testing.expectEqual(@as(i32, 50033), seen[0].ctype);
+        counts[ki] = @min(n, 8);
+        for (seen[0..counts[ki]], 0..) |nd, i| types[ki][i] = nd.ctype;
+    }
+    try testing.expectEqualSlices(i32, &.{ 50033, 50000 }, types[0][0..counts[0]]); // Pane, Button (a CheckBox first where it allows none)
+    try testing.expectEqualSlices(i32, &.{ 50033, 50016, 50000, 50000 }, types[1][0..counts[1]]); // Pane, Spinner, More, Less
+}
+
+test "N3 (real Windows): a native picker or calendar carries the control's name through Windows' own UI Automation provider, and loses it when the name is cleared" {
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var cal = try prism.Calendar.init(2025, 6);
+    dp.control.name = "Birthday";
+    tp.control.name = "Alarm &time";
+    tp.control.mnemonics = true;
+    cal.control.name = "Due date";
+    var kids = [_]*prism.Control{ &dp.control, &tp.control, &cal.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify picker names", 500, 600);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    const nameOf = struct {
+        fn get(u: UiaClient, h: HWND, buf: *[64]u8) ![]const u8 {
+            var el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, u.au.vtbl.ElementFromHandle(u.au, h, &el));
+            defer com.release(el.?);
+            const nd = UiaClient.describe(el.?, 0);
+            @memcpy(buf[0..nd.name_len], nd.nameStr());
+            return buf[0..nd.name_len];
+        }
+    }.get;
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Birthday", try nameOf(ui, vWidget(&w, .datepicker), &buf));
+    try testing.expectEqualStrings("Alarm time", try nameOf(ui, vWidget(&w, .timepicker), &buf)); // the access-key marker is not part of the name
+    try testing.expectEqualStrings("Due date", try nameOf(ui, vWidget(&w, .calendar), &buf)); // where Windows alone said "Calendar Control"
+    // A renamed control follows on its next push; a cleared name gives the OS's own back.
+    dp.control.name = "Anniversary";
+    dp.control.invalidate(.visual);
+    cal.control.name = "";
+    cal.control.invalidate(.visual);
+    w.sync();
+    try testing.expectEqualStrings("Anniversary", try nameOf(ui, vWidget(&w, .datepicker), &buf));
+    try testing.expectEqualStrings("Calendar Control", try nameOf(ui, vWidget(&w, .calendar), &buf));
+}
+
+/// The colour most pixels of an island's paint are, and how many pixels carry `want`.
+fn vDominant(px: []const u32) struct { color: u32, count: usize } {
+    var best: u32 = 0;
+    var best_n: usize = 0;
+    for (px, 0..) |p, i| {
+        if (i > 4096) break; // a sample of the first rows is enough to find the field
+        var n: usize = 0;
+        for (px[0..@min(px.len, 4096)]) |q| {
+            if (q & 0xFFFFFF == p & 0xFFFFFF) n += 1;
+        }
+        if (n > best_n) {
+            best_n = n;
+            best = p & 0xFFFFFF;
+        }
+    }
+    return .{ .color = best, .count = best_n };
+}
+
+fn vCountColor(px: []const u32, want: u32) usize {
+    var n: usize = 0;
+    for (px) |p| {
+        if (p & 0xFFFFFF == want) n += 1;
+    }
+    return n;
+}
+
+fn vBrushColor(brush: HBRUSH) u32 { // the RGB of a solid brush, `0x00RRGGBB`
+    var lb: extern struct { style: u32, color: u32, hatch: usize } = undefined;
+    _ = GetObjectW(brush, @sizeOf(@TypeOf(lb)), &lb);
+    return win32_theme.rgbFromColorref(lb.color);
+}
+
+fn vThemedIsland(w: *Window, text: *prism.TextBlock, card: *prism.Card) !WidgetEntry {
+    _ = text;
+    try w.present(&card.control);
+    return vOwnerDraw(w) orelse error.NoIsland;
+}
+
+test "W1: an island under a set theme paints that theme's bg and fg (both ways); the window background and brush follow" {
+    test_host_colors = null;
+    var text = prism.TextBlock.init("Island ink on the theme field");
+    var card = prism.Card.init("themed", &text.control);
+    var w = try Window.open("verify island theme", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default); // green on black
+    const isl = try vThemedIsland(&w, &text, &card);
     var pw: i32 = 0;
     var ph: i32 = 0;
-    const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
-    defer testing.allocator.free(px);
-    const face_c = GetSysColor(@intCast(w32.COLOR_BTNFACE)); // 0x00BBGGRR
-    const face: u32 = ((face_c & 0xFF) << 16) | (face_c & 0xFF00) | ((face_c >> 16) & 0xFF);
-    // The slot's own corners are the window colour: the island must not fill its whole slot with the cell theme's background.
-    try testing.expectEqual(face, px[0] & 0xFFFFFF);
-    try testing.expectEqual(face, px[@intCast(pw * ph - 1)] & 0xFFFFFF);
-    // And the rule itself is there: some pixel on the centre row is not the face colour.
-    var ink = false;
-    const mid: usize = @intCast(@divTrunc(ph, 2));
-    for (px[mid * @as(usize, @intCast(pw)) ..][0..@intCast(pw)]) |p| {
-        if (p & 0xFFFFFF != face) ink = true;
+    const dark = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(dark);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(dark).color); // the theme's bg: black
+    try testing.expect(vCountColor(dark, 0x00AA00) > 0); // its fg: green ink (text, border)
+    try testing.expectEqual(@as(u32, 0x000000), vBrushColor(w.backgroundBrush()));
+    // The other way: a light theme on the same island, the same window.
+    w.setTheme(&prism.theme.light); // black on white
+    const light = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(light);
+    try testing.expectEqual(@as(u32, 0xAAAAAA), vDominant(light).color); // palette white
+    try testing.expect(vCountColor(light, 0x000000) > 0); // black ink
+    try testing.expectEqual(@as(u32, 0xAAAAAA), vBrushColor(w.backgroundBrush()));
+}
+
+test "W1: with no theme an island's pixels are the system colours (a fake table: light, dark apps mode, high contrast) and change after systemColorsChanged" {
+    defer test_host_colors = null;
+    var host = prism.theme.classic_system_colors;
+    host.bg = 0x336699;
+    host.fg = 0xFFEEDD;
+    test_host_colors = host;
+    var text = prism.TextBlock.init("Island ink on the system field");
+    var card = prism.Card.init("system", &text.control);
+    var w = try Window.open("verify island system", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
     }
-    try testing.expect(ink);
-    // No pixel of the slot is the cell theme's black.
-    for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
+    const isl = try vThemedIsland(&w, &text, &card);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const light = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(light);
+    try testing.expectEqual(@as(u32, 0x336699), vDominant(light).color);
+    try testing.expect(vCountColor(light, 0xFFEEDD) > 0);
+    try testing.expectEqual(@as(u32, 0x336699), vBrushColor(w.backgroundBrush()));
+    const rect_before = isl.control.rect;
+    const font_before = w.measure_ctx.font;
+
+    // Dark apps mode: the fixed dark set, reported through the same call; nothing is measured again.
+    test_host_colors = win32_theme.dark_system_colors;
+    w.systemColorsChanged();
+    const dark = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(dark);
+    try testing.expectEqual(win32_theme.dark_system_colors.bg, vDominant(dark).color);
+    try testing.expect(vCountColor(dark, win32_theme.dark_system_colors.fg) > 0);
+    try testing.expectEqual(win32_theme.dark_system_colors.bg, vBrushColor(w.backgroundBrush()));
+    try testing.expectEqual(rect_before, isl.control.rect); // colours only: no measure / arrange pass
+    try testing.expect(font_before == w.measure_ctx.font);
+
+    // High contrast: the OS palette, flagged.
+    var hc = prism.theme.classic_system_colors;
+    hc.bg = 0x000000;
+    hc.fg = 0x00FF00;
+    hc.high_contrast = true;
+    hc.scheme = .dark;
+    test_host_colors = hc;
+    w.systemColorsChanged();
+    const high = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(high);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(high).color);
+    try testing.expect(vCountColor(high, 0x00FF00) > 0);
+}
+
+test "W1: a set theme does not react to a system colour change, except that high contrast wins over it" {
+    defer test_host_colors = null;
+    var host = prism.theme.classic_system_colors;
+    test_host_colors = host;
+    var text = prism.TextBlock.init("Island ink on a set theme");
+    var card = prism.Card.init("set", &text.control);
+    var w = try Window.open("verify set theme", 480, 320);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default);
+    const isl = try vThemedIsland(&w, &text, &card);
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const before = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(before);
+    host.bg = 0x445566; // the user changed the desktop
+    host.fg = 0xCCBBAA;
+    host.accent = 0x778899;
+    test_host_colors = host;
+    w.systemColorsChanged();
+    const after = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(after);
+    try testing.expectEqualSlices(u32, before, after); // byte-identical: the theme holds no host colour
+    // High contrast is the user's accessibility setting: it wins over the author's theme.
+    host.high_contrast = true;
+    host.bg = 0x000000;
+    host.fg = 0xFFFF00;
+    test_host_colors = host;
+    w.systemColorsChanged();
+    const hc = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(hc);
+    try testing.expectEqual(@as(u32, 0x000000), vDominant(hc).color);
+    try testing.expect(vCountColor(hc, 0xFFFF00) > 0);
+    try testing.expectEqual(@as(usize, 0), vCountColor(hc, 0x00AA00)); // none of the theme's green
+}
+
+test "W1 darkmode (real Windows): available() matches the build and the ordinals; every ordinal resolves; the app-mode calls return without fault" {
+    const build = dm.buildNumber();
+    var all_present = true;
+    for ([_]u16{ dm.ord.refresh_policy, dm.ord.should_apps_use_dark, dm.ord.allow_dark_for_window, dm.ord.set_preferred_app_mode, dm.ord.flush_menu_themes }) |o| {
+        const present = dm.ordinalPresent(o);
+        std.debug.print("  uxtheme ordinal {d}: {s}\n", .{ o, if (present) "resolved" else "MISSING" });
+        if (!present) all_present = false;
+    }
+    const gate = dm.gateOpen(build, dm.killSwitchSet());
+    std.debug.print("  build {d}, gate {}, ordinals {}, available() {}\n", .{ build, gate, all_present, dm.available() });
+    try testing.expectEqual(gate and all_present, dm.available());
+    if (!dm.available()) return;
+    // The two calls the app makes around a window: neither faults, in either order.
+    dm.setPreferredAppMode(.allow_dark);
+    dm.setPreferredAppMode(.default);
+    dm.flushMenuThemes();
+    dm.refreshPolicy();
+    // The OS's setting: ordinal 132 against the registry, in each mode, as measured.
+    const reg = dm.appsUseDarkRegistry() and !dm.highContrast();
+    for ([_]dm.AppMode{ .default, .allow_dark, .force_dark, .force_light }) |m| {
+        dm.setPreferredAppMode(m);
+        dm.refreshPolicy();
+        std.debug.print("  mode {s}: shouldAppsUseDark() {} (registry {})\n", .{ @tagName(m), dm.shouldAppsUseDark(), reg });
+    }
+    dm.setPreferredAppMode(.allow_dark);
+    dm.refreshPolicy();
+    try testing.expectEqual(reg, dm.shouldAppsUseDark());
+    dm.setPreferredAppMode(.default);
+}
+
+test "W1 darkmode (real Windows): a dark theme sets the title-bar flag, a light one clears it; the system theme follows the OS apps mode" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var w = try Window.open("verify dark title", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    if (!dm.available()) return error.SkipZigTest;
+    std.debug.print("  system theme: scheme {s}, registry dark {}, title bar reads {?}\n", .{ @tagName(w.sys.scheme), dm.appsUseDarkRegistry(), dm.readTitleBar(w.hwnd) });
+    // No theme: the OS's own scheme.
+    try testing.expectEqual(dm.appsUseDarkRegistry() and !dm.highContrast(), w.sys.scheme == .dark);
+    try testing.expectEqual(@as(?bool, w.sys.scheme == .dark and !w.sys.high_contrast), dm.readTitleBar(w.hwnd));
+    // A dark theme on a light OS or a dark one: dark. A light theme: light.
+    w.setTheme(&prism.theme.default);
+    try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    w.setTheme(&prism.theme.light);
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(w.hwnd));
+    var forced = prism.theme.light;
+    forced.native_hints.scheme = .dark; // the author's override wins over the colours
+    w.setTheme(&forced);
+    try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    // Back to the system theme: the OS's again.
+    w.setTheme(&prism.theme.system);
+    try testing.expectEqual(@as(?bool, w.sys.scheme == .dark), dm.readTitleBar(w.hwnd));
+}
+
+/// The colour at the centre of a native child's own paint, `0x00RRGGBB`, taken after the OS has repainted it.
+fn vFaceOf(h: HWND) !u32 {
+    vRepaint(h);
+    vPump(150);
+    var cw: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, h, &cw);
+    defer testing.allocator.free(px);
+    const ch: i32 = @intCast(px.len / @as(usize, @intCast(cw)));
+    return px[@intCast(@divTrunc(ch, 6) * cw + @divTrunc(cw, 2))] & 0xFFFFFF; // an upper-middle point: face, not the label
+}
+
+fn vLuma(rgb: u32) u32 {
+    return (299 * ((rgb >> 16) & 0xFF) + 587 * ((rgb >> 8) & 0xFF) + 114 * (rgb & 0xFF)) / 1000;
+}
+
+test "W1 darkmode (real Windows): a dark theme gives a native push button the dark visual style, a light theme the light one, both on a live window and on a control realized after" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    if (!dm.available()) return error.SkipZigTest;
+    var btn = prism.Button.init("Run", &.{});
+    var w = try Window.open("verify dark button", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    w.setTheme(&prism.theme.default); // dark BEFORE the control exists: `record` applies the class
+    try w.present(&btn.control);
+    const h = vWidget(&w, .button);
+    const dark_face = try vFaceOf(h);
+    std.debug.print("  button face, dark theme: 0x{x:0>6} (luma {d})\n", .{ dark_face, vLuma(dark_face) });
+    w.setTheme(&prism.theme.light); // the walk resets it on a live control
+    const light_face = try vFaceOf(h);
+    std.debug.print("  button face, light theme: 0x{x:0>6} (luma {d})\n", .{ light_face, vLuma(light_face) });
+    try testing.expect(vLuma(dark_face) < 90);
+    try testing.expect(vLuma(light_face) > 200);
+    w.setTheme(&prism.theme.default); // and back: a live control goes dark
+    try testing.expect(vLuma(try vFaceOf(h)) < 90);
+}
+
+test "W1: a window opened with a theme is dark from its first capture: the title-bar flag, the background brush and the first paint" {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var w = try Window.openThemed("verify first paint", 400, 300, &prism.theme.default); // black on green: dark
+    defer {
+        w.close();
+        w.deinit();
+    }
+    if (dm.titleBarAttr(dm.buildNumber()) != null) try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    try testing.expectEqual(@as(u32, 0x000000), vBrushColor(w.backgroundBrush()));
+    vPump(100);
+    var cw: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, w.hwnd, &cw);
+    defer testing.allocator.free(px);
+    try testing.expectEqual(@as(u32, 0x000000), px[0] & 0xFFFFFF); // the very first capture: the theme's black, not the class brush's face
+    try testing.expectEqual(@as(u32, 0x000000), px[px.len - 1] & 0xFFFFFF);
 }
 
 test "StatusBar: the bar draws with the font the layout measured with, and a .fit part holds its text without clipping it (01M8QEP4K item 10)" {
@@ -8380,13 +10057,10 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     var roots = [_]prism.TreeNode{ .{ .label = "A", .children = &leaves }, .{ .label = "B" }, .{ .label = "C" } };
     var tree = try prism.TreeView.init(arena.allocator(), &roots);
     defer tree.deinit();
-    tree.theme = &prism.theme.default;
     var table = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows); // 40 rows: taller than the viewport, so the host scrolls
-    table.theme = &prism.theme.default;
     var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
     var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
     var btn = prism.Button.init("Press", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
-    btn.theme = &prism.theme.default;
     var kids = [_]*prism.Control{ &tree.control, &table.control, &slider.control, &nud.control, &btn.control };
     var stack = prism.StackPanel.init(&kids);
     var sv = prism.ScrollViewer.init(arena.allocator(), &stack.control);
@@ -9053,7 +10727,6 @@ test "setMenu: a rebuild destroys the old bar, a failed one keeps the old bar an
     try testing.expectError(error.MenuFull, w.setMenu(&bar3));
     try testing.expect(w.hmenu == second and GetMenu(w.hwnd) == second and IsMenu(second) != 0);
     try testing.expectEqual(@as(usize, 1), w.n_menu_cmds);
-    try testing.expect(w.haccel != null);
 }
 
 test "light dismiss: a press on an island inside a non-activating flyout reaches its Button and does not release the shell under it (01M970B8HX fix)" {
@@ -9976,4 +11649,3466 @@ test "a REAL Ctrl+C / Ctrl+Insert (SendInput, the real pump) copies from a focus
     try vRealCopy(.tree, w32.VK_C, "B");
     try vRealCopy(.listbox, w32.VK_C, v_items_a[2]);
     try vRealCopy(.listbox, w32.VK_INSERT, v_items_a[2]);
+}
+
+// ── UI Automation through UI Automation itself (U2, 01M9V871T) ──────────────────────────────────────────────
+// A real `CUIAutomation` client in this process walks a prism island through `ElementFromHandle` and the control-view tree walker,
+// so the names, control types, rectangles and children asserted are what a screen reader is told, not what the provider says to
+// itself. The client and the provider share this thread (an STA `Window.open` entered), so a call only completes while the thread
+// can pump: each client call is a COM call into this same apartment.
+
+const UiaNode = struct {
+    name: [64]u8 = undefined,
+    name_len: usize = 0,
+    id: [32]u8 = undefined,
+    id_len: usize = 0,
+    ctype: i32 = 0,
+    rect: com.Rect = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
+    depth: u32 = 0,
+    focused: bool = false,
+    enabled: bool = true,
+    fn nameStr(self: *const UiaNode) []const u8 {
+        return self.name[0..self.name_len];
+    }
+    fn idStr(self: *const UiaNode) []const u8 {
+        return self.id[0..self.id_len];
+    }
+};
+
+const UiaClient = struct {
+    au: *com.IUIAutomation,
+    walker: *com.IUIAutomationTreeWalker,
+
+    fn open() !UiaClient {
+        const raw = com.createInstance(&com.CLSID_CUIAutomation, &com.IID_IUIAutomation) orelse return error.NoUiaClient;
+        const au: *com.IUIAutomation = @ptrCast(@alignCast(raw));
+        var walker: ?*com.IUIAutomationTreeWalker = null;
+        if (au.vtbl.get_ControlViewWalker(au, &walker) != com.S_OK or walker == null) return error.NoWalker;
+        return .{ .au = au, .walker = walker.? };
+    }
+
+    fn close(self: UiaClient) void {
+        com.release(self.walker);
+        com.release(self.au);
+    }
+
+    fn describe(el: *com.IUIAutomationElement, depth: u32) UiaNode {
+        var n = UiaNode{ .depth = depth };
+        var ct: i32 = 0;
+        _ = el.vtbl.get_CurrentControlType(el, &ct);
+        n.ctype = ct;
+        var b: ?[*:0]u16 = null;
+        if (el.vtbl.get_CurrentName(el, &b) == com.S_OK) {
+            const s = com.bstrToUtf8(b, &n.name);
+            n.name_len = s.len;
+            com.freeBstr(b);
+        }
+        b = null;
+        if (el.vtbl.get_CurrentAutomationId(el, &b) == com.S_OK) {
+            const s = com.bstrToUtf8(b, &n.id);
+            n.id_len = s.len;
+            com.freeBstr(b);
+        }
+        _ = el.vtbl.get_CurrentBoundingRectangle(el, &n.rect);
+        var f: i32 = 0;
+        _ = el.vtbl.get_CurrentHasKeyboardFocus(el, &f);
+        n.focused = f != 0;
+        _ = el.vtbl.get_CurrentIsEnabled(el, &f);
+        n.enabled = f != 0;
+        return n;
+    }
+
+    /// Every element at or under `el`, pre-order, into `out`; the count.
+    fn walk(self: UiaClient, el: *com.IUIAutomationElement, depth: u32, out: []UiaNode, n: *usize) void {
+        if (n.* < out.len) {
+            out[n.*] = describe(el, depth);
+            n.* += 1;
+        }
+        var child: ?*com.IUIAutomationElement = null;
+        if (self.walker.vtbl.GetFirstChildElement(self.walker, el, &child) != com.S_OK) return;
+        while (child) |c| {
+            self.walk(c, depth + 1, out, n);
+            var next: ?*com.IUIAutomationElement = null;
+            const hr = self.walker.vtbl.GetNextSiblingElement(self.walker, c, &next);
+            com.release(c);
+            child = if (hr == com.S_OK) next else null;
+        }
+    }
+};
+
+const UiaFixture = struct {
+    card: prism.Card,
+    text: prism.TextBlock,
+    save: prism.Button,
+    remember: prism.Checkbox,
+    kids: [3]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+
+    fn init(self: *UiaFixture) void {
+        self.text = prism.TextBlock.init("Signed in as ada");
+        self.save = prism.Button.init("Save", &.{.{ .verb = .invoke }});
+        self.save.control.id = "save";
+        self.remember = prism.Checkbox.init("Remember me", true);
+        self.kids = .{ &self.text.control, &self.save.control, &self.remember.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Account", &self.stack.control);
+    }
+};
+
+test "uia: ElementFromHandle on a prism island walks its children with their names, control types, ids and rectangles" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia island", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    try testing.expect(isl.control == &fx.card.control);
+
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [32]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    try testing.expectEqual(@as(usize, 5), n);
+    var wr: RECT = undefined;
+    _ = GetWindowRect(isl.hwnd, &wr);
+    const cell_h: i32 = odFontFor(w.dpi).cellH();
+    // The island itself: the card, named by its title, a Group, covering exactly the island's window.
+    try testing.expectEqualStrings("Account", seen[0].nameStr());
+    try testing.expectEqual(@as(i32, 50026), seen[0].ctype);
+    try testing.expectEqual(@as(i32, wr.left), seen[0].rect.left);
+    try testing.expectEqual(@as(i32, wr.top), seen[0].rect.top);
+    try testing.expectEqual(@as(i32, wr.right), seen[0].rect.right);
+    try testing.expectEqual(@as(i32, wr.bottom), seen[0].rect.bottom);
+    // Its panel, then the three controls, one cell row each, stacked, inside the island.
+    try testing.expectEqual(@as(i32, 50026), seen[1].ctype);
+    const want = [_]struct { name: []const u8, id: []const u8, ctype: i32 }{
+        .{ .name = "Signed in as ada", .id = "", .ctype = 50020 }, // Text
+        .{ .name = "Save", .id = "save", .ctype = 50000 }, // Button, with the author's id
+        .{ .name = "Remember me", .id = "", .ctype = 50002 }, // CheckBox
+    };
+    for (want, 0..) |wnt, i| {
+        const s = seen[2 + i];
+        try testing.expectEqualStrings(wnt.name, s.nameStr());
+        try testing.expectEqualStrings(wnt.id, s.idStr());
+        try testing.expectEqual(wnt.ctype, s.ctype);
+        try testing.expectEqual(@as(u32, 2), s.depth);
+        try testing.expect(s.enabled);
+        try testing.expectEqual(cell_h, s.rect.bottom - s.rect.top);
+        try testing.expect(s.rect.left >= seen[0].rect.left and s.rect.right <= seen[0].rect.right);
+        try testing.expect(s.rect.top >= seen[1].rect.top and s.rect.bottom <= seen[1].rect.bottom);
+        if (i > 0) try testing.expectEqual(seen[1 + i].rect.bottom, s.rect.top);
+    }
+}
+
+test {
+    _ = @import("win32_uia.zig"); // the provider unit tests over a fake island (they need the Windows externs, so only this binary builds them)
+    _ = uia.windows_only_tests;
+}
+
+/// What the MTA-thread test's wrapped `Host.build` saw: the thread each UI Automation read reached the island on.
+const UiaMtaProbe = struct {
+    var real_ctx: ?*anyopaque = null;
+    var calls: std.atomic.Value(u32) = .init(0);
+    var off_thread: std.atomic.Value(u32) = .init(0);
+    var window_tid: std.atomic.Value(u32) = .init(0);
+    var hwnd: std.atomic.Value(usize) = .init(0);
+
+    fn build(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
+        _ = calls.fetchAdd(1, .monotonic);
+        if (GetCurrentThreadId() != window_tid.load(.monotonic)) _ = off_thread.fetchAdd(1, .monotonic);
+        return uiaBuild(real_ctx orelse ctx, table);
+    }
+};
+
+test "uia threading: a window opened on an MTA thread gets no UseComThreading, and a client's calls still arrive on the window's thread" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    UiaMtaProbe.calls.store(0, .monotonic);
+    UiaMtaProbe.off_thread.store(0, .monotonic);
+    const Win = struct {
+        fn go(f: *UiaFixture, ready: *std.atomic.Value(bool), stop: *std.atomic.Value(bool), apt: *com.Apartment, opts_ok: *bool) void {
+            const mta = com.initializeMultithreaded(); // as a .NET Main without [STAThread]: the thread is an MTA before any window
+            defer if (mta) com.uninitialize();
+            var w = Window.open("verify uia mta", 520, 380) catch return;
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var outer = [_]*prism.Control{&f.card.control};
+            var root = prism.StackPanel.init(&outer);
+            const isl = uiaOpenIsland(&w, &root.control, null) catch return;
+            apt.* = com.threadApartment();
+            const island = isl.od_data.?.uiaIsland(isl.hwnd) orelse return;
+            opts_ok.* = !island.com_threading;
+            UiaMtaProbe.window_tid.store(GetCurrentThreadId(), .monotonic);
+            UiaMtaProbe.hwnd.store(@intFromPtr(isl.hwnd), .monotonic);
+            UiaMtaProbe.real_ctx = island.host.ctx;
+            island.host.build = UiaMtaProbe.build;
+            ready.store(true, .release);
+            _ = vPumpUntil(stop, 120_000);
+        }
+    };
+    var ready = std.atomic.Value(bool).init(false);
+    var stop = std.atomic.Value(bool).init(false);
+    var apt: com.Apartment = .unknown;
+    var opts_ok = false;
+    const th = try std.Thread.spawn(.{}, Win.go, .{ &fx, &ready, &stop, &apt, &opts_ok });
+    const end = GetTickCount64() + 20_000;
+    while (!ready.load(.acquire) and GetTickCount64() < end) Sleep(5);
+    var outcome: anyerror!void = {};
+    if (ready.load(.acquire)) {
+        const own = com.initializeMultithreaded();
+        defer if (own) com.uninitialize();
+        outcome = blk: {
+            const ui = UiaClient.open() catch |e| break :blk e;
+            defer ui.close();
+            const hwnd: HWND = @ptrFromInt(UiaMtaProbe.hwnd.load(.acquire));
+            var top: ?*com.IUIAutomationElement = null;
+            if (ui.au.vtbl.ElementFromHandle(ui.au, hwnd, &top) != com.S_OK) break :blk error.NoElement;
+            defer com.release(top.?);
+            const save = uiaFind(ui, top.?, "Save") orelse break :blk error.NoSave;
+            com.release(save);
+        };
+    }
+    stop.store(true, .release);
+    th.join();
+    try outcome;
+    try testing.expectEqual(com.Apartment.mta, apt);
+    try testing.expect(opts_ok);
+    try testing.expect(UiaMtaProbe.calls.load(.monotonic) > 0);
+    try testing.expectEqual(@as(u32, 0), UiaMtaProbe.off_thread.load(.monotonic));
+}
+
+test "uia threading: windows opened on a host STA thread take no COM reference of their own: the host's one CoUninitialize ends the apartment" {
+    const Host = struct {
+        fn go(apt: *com.Apartment, freed: *bool) void {
+            const host_ref = com.initializeApartment(); // the host's own STA, as a WinForms/WPF thread has
+            var i: u32 = 0;
+            while (i < 3) : (i += 1) {
+                var w = Window.open("verify com refs", 320, 200) catch return;
+                apt.* = com.threadApartment();
+                w.close();
+                w.deinit();
+            }
+            if (host_ref) com.uninitialize();
+            // with no reference of ours left, the thread is in no apartment: an MTA join succeeds (RPC_E_CHANGED_MODE otherwise)
+            freed.* = com.initializeMultithreaded();
+            if (freed.*) com.uninitialize();
+        }
+    };
+    var apt: com.Apartment = .unknown;
+    var freed = false;
+    const th = try std.Thread.spawn(.{}, Host.go, .{ &apt, &freed });
+    th.join();
+    try testing.expectEqual(com.Apartment.foreign_sta, apt);
+    try testing.expect(freed);
+}
+
+test "uia: ElementFromPoint finds the control under a point: through UI Automation where the island is on top, and through the provider always" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia point", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    // A point on the real screen is answered by whatever window is on top there: raise the test window above the owner's.
+    _ = SetWindowPos(w.hwnd, @ptrFromInt(@as(usize, @bitCast(@as(isize, -1)))), 0, 0, 0, 0, w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOACTIVATE); // HWND_TOPMOST
+    vPump(100);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    try testing.expectEqual(@as(usize, 5), n);
+    const save = seen[3];
+    try testing.expectEqualStrings("Save", save.nameStr());
+    const pt = com.Point{ .x = @divTrunc(save.rect.left + save.rect.right, 2), .y = @divTrunc(save.rect.top + save.rect.bottom, 2) };
+
+    // The provider's own hit test, called through its COM interface with the same screen point.
+    const root_fr = uia.rootFragmentRoot(isl.od_data.?.uia orelse return error.NoUia) orelse return error.NoProvider;
+    defer com.release(root_fr);
+    var frag: ?*com.IRawElementProviderFragment = null;
+    try testing.expectEqual(com.S_OK, root_fr.vtbl.ElementProviderFromPoint(root_fr, @floatFromInt(pt.x), @floatFromInt(pt.y), &frag));
+    defer com.release(frag.?);
+    var simple_raw: ?*anyopaque = null;
+    try testing.expectEqual(com.S_OK, frag.?.vtbl.base.QueryInterface(frag.?, &com.IID_IRawElementProviderSimple, &simple_raw));
+    const simple: *com.IRawElementProviderSimple = @ptrCast(@alignCast(simple_raw.?));
+    defer com.release(simple);
+    var v = com.VARIANT{};
+    try testing.expectEqual(com.S_OK, simple.vtbl.GetPropertyValue(simple, 30005, &v)); // UIA_NamePropertyId
+    try testing.expectEqual(com.VT_BSTR, v.vt);
+    var nb: [32]u8 = undefined;
+    try testing.expectEqualStrings("Save", com.bstrToUtf8(v.data.bstr, &nb));
+    com.freeBstr(v.data.bstr);
+    var outside: ?*com.IRawElementProviderFragment = null;
+    try testing.expectEqual(com.S_OK, root_fr.vtbl.ElementProviderFromPoint(root_fr, -50, -50, &outside));
+    try testing.expect(outside == null);
+
+    // And UI Automation itself, when the island is what is on screen there (a window of the owner's above it answers for itself).
+    if (WindowFromPoint(.{ .x = pt.x, .y = pt.y }) == isl.hwnd) {
+        var hit: ?*com.IUIAutomationElement = null;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromPoint(ui.au, pt, &hit));
+        defer com.release(hit.?);
+        const got = UiaClient.describe(hit.?, 0);
+        try testing.expectEqualStrings("Save", got.nameStr());
+        try testing.expectEqualStrings("save", got.idStr());
+        try testing.expectEqual(@as(i32, 50000), got.ctype);
+    } else std.debug.print("(the island is occluded at the point, e.g. a locked desktop; UI Automation's ElementFromPoint not asserted)\n", .{});
+}
+
+test "uia: an element the island no longer holds, and one whose island is gone, answer not-available" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    var w = try Window.open("verify uia stale", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    try w.present(&root.control);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    // Hold the Save and the Remember elements: walk to them by hand so they stay alive past the tree change.
+    var panel: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, el.?, &panel));
+    defer com.release(panel.?);
+    var text: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, panel.?, &text));
+    defer com.release(text.?);
+    var save: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetNextSiblingElement(ui.walker, text.?, &save));
+    defer com.release(save.?);
+    try testing.expectEqualStrings("Save", UiaClient.describe(save.?, 0).nameStr());
+
+    // The Save button leaves the panel: the same island, a tree without its key.
+    fx.kids = .{ &fx.text.control, &fx.remember.control, &fx.remember.control };
+    fx.stack.children = fx.kids[0..2];
+    w.relayout();
+    w.sync();
+    vPump(20);
+    var b: ?[*:0]u16 = null;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, save.?.vtbl.get_CurrentName(save.?, &b));
+    // The tree itself reads as it now is.
+    var after: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &after, &n);
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqualStrings("Remember me", after[3].nameStr());
+
+    // The island is destroyed (a new present): every element UI Automation still holds answers not-available.
+    var other = prism.TextBlock.init("another screen");
+    try w.present(&other.control);
+    w.sync();
+    vPump(20);
+    var ct: i32 = 0;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, text.?.vtbl.get_CurrentControlType(text.?, &ct));
+    b = null;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, el.?.vtbl.get_CurrentName(el.?, &b));
+}
+
+/// A UIA integer property of `el` (client side), or null when the element does not support it.
+fn uiaIntProperty(el: *com.IUIAutomationElement, id: i32) ?i32 {
+    var v = com.VARIANT{};
+    if (el.vtbl.GetCurrentPropertyValue(el, id, &v) != com.S_OK or v.vt != com.VT_I4) return null;
+    return v.data.l;
+}
+
+test "uia: a hosted radio group is a Group holding the radios, which carry position and size; an unhosted group has no Group" {
+    var sig = @import("prism").Signal(usize).init(1);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    stack.control.name = "Size"; // the host: a named plain container holding exactly the group's radios
+    var card = prism.Card.init("Options", &stack.control);
+    var w = try Window.open("verify uia radios", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    r0.control.parent = &stack.control;
+    r1.control.parent = &stack.control;
+    stack.control.parent = &card.control;
+    card.control.parent = &root.control;
+    try w.present(&root.control);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    w.setFocusRing(&ring);
+    w.sync();
+    vPump(50);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, isl.hwnd, &el));
+    defer com.release(el.?);
+    var seen: [8]UiaNode = undefined;
+    var n: usize = 0;
+    ui.walk(el.?, 0, &seen, &n);
+    // card, the host Group named "Size" (the container itself), then the two radios under it (RadioButton 50013).
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqual(@as(i32, 50026), seen[1].ctype);
+    try testing.expectEqualStrings("Size", seen[1].nameStr());
+    try testing.expectEqual(@as(u32, 1), seen[1].depth);
+    try testing.expectEqual(@as(i32, 50013), seen[2].ctype);
+    try testing.expectEqualStrings("Small", seen[2].nameStr());
+    try testing.expectEqual(@as(u32, 2), seen[2].depth);
+    try testing.expectEqualStrings("Large", seen[3].nameStr());
+    try testing.expectEqual(@as(u32, 2), seen[3].depth);
+
+    // position and size through UI Automation itself: walk to the radios by hand.
+    var host: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, el.?, &host));
+    defer com.release(host.?);
+    var first: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, host.?, &first));
+    defer com.release(first.?);
+    var second: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetNextSiblingElement(ui.walker, first.?, &second));
+    defer com.release(second.?);
+    try testing.expectEqual(@as(?i32, 1), uiaIntProperty(first.?, 30152)); // PositionInSet
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // SizeOfSet
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(second.?, 30152));
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(second.?, 30153));
+    try testing.expectEqual(@as(i32, 0), uiaIntProperty(host.?, 30153) orelse 0); // the host is in no set (UI Automation defaults to 0)
+
+    // Unhosted: the container loses its name; the radios stay under it with no Group element of their own.
+    stack.control.name = "";
+    w.relayout();
+    w.sync();
+    vPump(50);
+    var after: [8]UiaNode = undefined;
+    var m: usize = 0;
+    ui.walk(el.?, 0, &after, &m);
+    try testing.expectEqual(@as(usize, 4), m); // the same nodes: the unnamed container is a plain element, not a host
+    try testing.expectEqualStrings("", after[1].nameStr());
+    try testing.expectEqual(@as(i32, 50013), after[2].ctype);
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // positions stay group-wide without a host
+}
+
+// ── UI Automation patterns and focus (U3, 01M9V871V) ─────────────────────────────────────────────────────────
+// The same client, now driving: `GetCurrentPattern` hands back UI Automation's own client pattern objects, so each call below
+// crosses the real UI Automation core into the provider, which acts through prism's cap-checked verbs and setters.
+
+const uia_pat = struct {
+    const text: i32 = 10014;
+    const invoke: i32 = 10000;
+    const selection: i32 = 10001;
+    const value: i32 = 10002;
+    const range: i32 = 10003;
+    const expand: i32 = 10005;
+    const grid: i32 = 10006;
+    const grid_item: i32 = 10007;
+    const selection_item: i32 = 10010;
+    const table: i32 = 10012;
+    const table_item: i32 = 10013;
+    const toggle: i32 = 10015;
+};
+
+/// The Name of `el` into `buf`: one property read where `describe` reads eight.
+fn uiaName(el: *com.IUIAutomationElement, buf: []u8) []const u8 {
+    var b: ?[*:0]u16 = null;
+    if (el.vtbl.get_CurrentName(el, &b) != com.S_OK) return "";
+    defer com.freeBstr(b);
+    return com.bstrToUtf8(b, buf);
+}
+
+/// The first element at or under `el` (pre-order) with this name; a new reference, or null.
+fn uiaFind(ui: UiaClient, el: *com.IUIAutomationElement, name: []const u8) ?*com.IUIAutomationElement {
+    var name_buf: [64]u8 = undefined;
+    if (std.mem.eql(u8, uiaName(el, &name_buf), name)) {
+        _ = el.vtbl.base.AddRef(el);
+        return el;
+    }
+    var child: ?*com.IUIAutomationElement = null;
+    if (ui.walker.vtbl.GetFirstChildElement(ui.walker, el, &child) != com.S_OK) return null;
+    while (child) |c| {
+        if (uiaFind(ui, c, name)) |hit| {
+            com.release(c);
+            return hit;
+        }
+        var next: ?*com.IUIAutomationElement = null;
+        const hr = ui.walker.vtbl.GetNextSiblingElement(ui.walker, c, &next);
+        com.release(c);
+        child = if (hr == com.S_OK) next else null;
+    }
+    return null;
+}
+
+/// The client pattern `T` (its interface `iid`) of `el` for pattern id `pid`, or null when the element offers none.
+fn uiaPattern(comptime T: type, el: *com.IUIAutomationElement, pid: i32, iid: *const com.GUID) ?*T {
+    var unk: ?*anyopaque = null;
+    if (el.vtbl.GetCurrentPattern(el, pid, &unk) != com.S_OK or unk == null) return null;
+    const u: *com.IUnknownObj = @ptrCast(@alignCast(unk.?));
+    defer com.release(u);
+    var out: ?*anyopaque = null;
+    if (u.vtbl.base.QueryInterface(u, iid, &out) != com.S_OK) return null;
+    return @ptrCast(@alignCast(out.?));
+}
+
+/// Run `job.run()` on a worker thread in the multithreaded apartment while this thread pumps: the client then reaches the
+/// provider as a screen reader does (a call from another thread, marshalled to the window's own through the message queue). A
+/// client on the window's own thread blocks that thread in each call, and UI Automation then waits seconds per pattern for it.
+fn uiaOnWorker(job: anytype) !void {
+    const Job = @typeInfo(@TypeOf(job)).pointer.child;
+    const Run = struct {
+        fn go(j: *Job, done: *std.atomic.Value(bool), err: *?anyerror) void {
+            const own = com.initializeMultithreaded();
+            defer if (own) com.uninitialize();
+            j.run() catch |e| {
+                err.* = e;
+            };
+            done.store(true, .release);
+        }
+    };
+    var done = std.atomic.Value(bool).init(false);
+    var err: ?anyerror = null;
+    const th = try std.Thread.spawn(.{}, Run.go, .{ job, &done, &err });
+    // a job that must change the model from this thread (the window's own) while its client waits declares `tick`, called between pumps
+    const finished = if (@hasDecl(Job, "tick")) blk: {
+        const end = GetTickCount64() + 120_000;
+        while (!done.load(.acquire) and GetTickCount64() < end) {
+            vPump(5);
+            job.tick();
+        }
+        break :blk done.load(.acquire);
+    } else vPumpUntil(&done, 120_000);
+    if (!finished) std.debug.print("uia worker: still running after 120s\n", .{});
+    th.join();
+    if (err) |e| return e;
+}
+
+fn uiaMust(ui: UiaClient, root: *com.IUIAutomationElement, name: []const u8) !*com.IUIAutomationElement {
+    return uiaFind(ui, root, name) orelse {
+        std.debug.print("uia: no element named \"{s}\"\n", .{name});
+        return error.NoElement;
+    };
+}
+
+const UiaPatFixture = struct {
+    closes: u32 = 0,
+    tag: prism.Tag = undefined,
+    gated_tag: prism.Tag = undefined,
+    held_tag: prism.Tag = undefined,
+    check: prism.Checkbox = undefined,
+    inner: prism.TextBlock = undefined,
+    exp: prism.Expander = undefined,
+    pager: prism.Pagination = undefined,
+    step: prism.Stepper = undefined,
+    one: prism.Button = undefined,
+    two: prism.Button = undefined,
+    kids: [9]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+    card: prism.Card = undefined,
+    ring_items: [6]*prism.Control = undefined,
+    ring: prism.FocusRing = undefined,
+
+    const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
+    const admin_held = [_]prism.Cap{ADMIN};
+
+    fn close(_: *prism.Control, ctx: ?*anyopaque) void {
+        const n: *u32 = @ptrCast(@alignCast(ctx.?));
+        n.* += 1;
+    }
+
+    fn init(self: *UiaPatFixture) void {
+        self.tag = prism.Tag.initClosable("filter", .{ .verb = .invoke, .handler = close });
+        self.tag.control.ctx = &self.closes;
+        self.gated_tag = prism.Tag.initClosable("secret", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
+        self.gated_tag.control.ctx = &self.closes;
+        // gated behind a cap the user's own activation presents (as the keyboard would): offered and runs
+        self.held_tag = prism.Tag.initClosable("trusted", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
+        self.held_tag.control.ctx = &self.closes;
+        self.held_tag.invoke_caps = .{ .held = &admin_held };
+        self.check = prism.Checkbox.init("Wrap", false);
+        self.inner = prism.TextBlock.init("inner");
+        self.exp = prism.Expander.init("More", &self.inner.control);
+        self.pager = prism.Pagination.init(5, 0);
+        self.pager.control.name = "Pages";
+        self.step = prism.Stepper.init(4, 0);
+        self.step.control.name = "Steps";
+        self.one = prism.Button.init("One", &.{.{ .verb = .invoke }});
+        self.two = prism.Button.init("Two", &.{.{ .verb = .invoke }});
+        self.kids = .{ &self.tag.control, &self.gated_tag.control, &self.held_tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.step.control, &self.one.control, &self.two.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Patterns", &self.stack.control);
+        self.ring_items = .{ &self.tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.one.control, &self.two.control };
+        self.ring = prism.FocusRing.init(&self.ring_items);
+    }
+};
+
+fn uiaOpenIsland(w: *Window, fx_root: *prism.Control, ring: ?*prism.FocusRing) !WidgetEntry {
+    try w.present(fx_root);
+    if (ring) |r| w.setFocusRing(r);
+    w.sync();
+    vPump(50);
+    const e = vOwnerDraw(w) orelse return error.NoIsland;
+    return e;
+}
+
+test "uia patterns: the client invokes a Tag's close, toggles a Checkbox, expands an Expander, sets a page and a step; a refused action says so" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia patterns", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    const Job = struct {
+        fx: *UiaPatFixture,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const f = self.fx;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            // Invoke: the closable Tag's close runs its handler once.
+            const tag = try uiaMust(ui, top.?, "filter");
+            defer com.release(tag);
+            const inv = uiaPattern(com.IUIAutomationInvokePattern, tag, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) orelse return error.NoInvoke;
+            defer com.release(inv);
+            try testing.expectEqual(com.S_OK, inv.vtbl.Invoke(inv));
+            try testing.expectEqual(@as(u32, 1), f.closes);
+
+            // A close gated by a cap the viewer does not hold is not offered as a pattern at all.
+            const secret = try uiaMust(ui, top.?, "secret");
+            defer com.release(secret);
+            try testing.expect(uiaPattern(com.IUIAutomationInvokePattern, secret, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) == null);
+            // A close gated behind a cap the user's own activation holds (what the keyboard presents) is offered, and runs.
+            const trusted = try uiaMust(ui, top.?, "trusted");
+            defer com.release(trusted);
+            const tinv = uiaPattern(com.IUIAutomationInvokePattern, trusted, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) orelse return error.NoInvoke;
+            defer com.release(tinv);
+            try testing.expectEqual(com.S_OK, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+            f.held_tag.invoke_caps = .{}; // the user stops holding it: the call refuses
+            try testing.expectEqual(com.E_ACCESSDENIED, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+            // The close turns cap-gated after the client took its pattern: the action is refused, not run.
+            f.tag.kind = .{ .closable = .{ .verb = .invoke, .cap = UiaPatFixture.ADMIN, .handler = UiaPatFixture.close } };
+            try testing.expectEqual(com.E_ACCESSDENIED, inv.vtbl.Invoke(inv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+
+            // Toggle: the state flips through the checkbox's own toggle verb, and the next read shows it.
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+            var st: i32 = -1;
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expect(f.check.isChecked());
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 1), st);
+
+            // ExpandCollapse: the Expander opens and closes, the state follows.
+            const more = try uiaMust(ui, top.?, "More");
+            defer com.release(more);
+            const ec = uiaPattern(com.IUIAutomationExpandCollapsePattern, more, uia_pat.expand, &com.IID_IUIAutomationExpandCollapsePattern) orelse return error.NoExpand;
+            defer com.release(ec);
+            try testing.expectEqual(com.S_OK, ec.vtbl.get_CurrentExpandCollapseState(ec, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Expand(ec));
+            try testing.expect(f.exp.expanded);
+            try testing.expectEqual(com.S_OK, ec.vtbl.get_CurrentExpandCollapseState(ec, &st));
+            try testing.expectEqual(@as(i32, 1), st);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Collapse(ec));
+            try testing.expect(!f.exp.expanded);
+
+            // RangeValue on a Pagination (the page) and a Stepper (the step): SetValue moves the model; a value outside the range is refused.
+            const pages = try uiaMust(ui, top.?, "Pages");
+            defer com.release(pages);
+            const pr = uiaPattern(com.IUIAutomationRangeValuePattern, pages, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(pr);
+            var d: f64 = -1;
+            try testing.expectEqual(com.S_OK, pr.vtbl.get_CurrentMaximum(pr, &d));
+            try testing.expectEqual(@as(f64, 4), d);
+            try testing.expectEqual(com.S_OK, pr.vtbl.SetValue(pr, 3));
+            try testing.expectEqual(@as(usize, 3), f.pager.currentPage());
+            try testing.expectEqual(com.S_OK, pr.vtbl.get_CurrentValue(pr, &d));
+            try testing.expectEqual(@as(f64, 3), d);
+            try testing.expect(pr.vtbl.SetValue(pr, 9) != com.S_OK);
+            try testing.expectEqual(@as(usize, 3), f.pager.currentPage());
+            const steps = try uiaMust(ui, top.?, "Steps");
+            defer com.release(steps);
+            const sr = uiaPattern(com.IUIAutomationRangeValuePattern, steps, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(sr);
+            try testing.expectEqual(com.S_OK, sr.vtbl.SetValue(sr, 2));
+            try testing.expectEqual(@as(usize, 2), f.step.currentStep());
+        }
+    };
+    var job = Job{ .fx = &fx, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: Value.SetValue types into a field and picks a combo item, RangeValue sets a slider; a gated or read-only value refuses" {
+    var field = prism.TextInput.init();
+    field.control.name = "Path";
+    var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
+    slider.control.name = "Volume";
+    var combo = prism.ComboBox.initNamed("Colour", &.{ "red", "green", "blue" });
+    var label = prism.TextBlock.init("fixed");
+    label.control.role = .field;
+    var kids = [_]*prism.Control{ &field.control, &slider.control, &combo.control, &label.control };
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Values", &stack.control);
+    var ring_items = [_]*prism.Control{ &field.control, &slider.control, &combo.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia values", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        field: *prism.TextInput,
+        slider: *prism.Slider,
+        combo: *prism.ComboBox,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            const path = try uiaMust(ui, top.?, "Path");
+            defer com.release(path);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, path, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var ro: i32 = -1;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentIsReadOnly(vp, &ro));
+            try testing.expectEqual(@as(i32, 0), ro);
+            try testing.expectEqual(com.S_OK, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("hello é")));
+            try testing.expectEqualStrings("hello é", self.field.slice());
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var buf: [32]u8 = undefined;
+            try testing.expectEqualStrings("hello é", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+            // a field whose `text` verb turns gated refuses without the cap
+            self.field.control.actions = &.{.{ .verb = .text, .cap = UiaPatFixture.ADMIN }};
+            try testing.expectEqual(com.E_ACCESSDENIED, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("nope")));
+            try testing.expectEqualStrings("hello é", self.field.slice());
+
+            const vol = try uiaMust(ui, top.?, "Volume");
+            defer com.release(vol);
+            const rp = uiaPattern(com.IUIAutomationRangeValuePattern, vol, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(rp);
+            try testing.expectEqual(com.S_OK, rp.vtbl.SetValue(rp, 7));
+            try testing.expectEqual(@as(f32, 7), self.slider.currentValue());
+            var d: f64 = 0;
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentValue(rp, &d));
+            try testing.expectEqual(@as(f64, 7), d);
+
+            const col = try uiaMust(ui, top.?, "Colour");
+            defer com.release(col);
+            const cp = uiaPattern(com.IUIAutomationValuePattern, col, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(cp);
+            try testing.expectEqual(com.S_OK, cp.vtbl.SetValue(cp, std.unicode.utf8ToUtf16LeStringLiteral("blue")));
+            try testing.expectEqual(@as(usize, 2), self.combo.selectedIndex());
+            try testing.expectEqual(com.S_OK, cp.vtbl.get_CurrentValue(cp, &b));
+            try testing.expectEqualStrings("blue", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+
+            // a text block that merely carries the field role has no way to type: read-only, and SetValue says so
+            const fixed = try uiaMust(ui, top.?, "fixed");
+            defer com.release(fixed);
+            if (uiaPattern(com.IUIAutomationValuePattern, fixed, uia_pat.value, &com.IID_IUIAutomationValuePattern)) |fp| {
+                defer com.release(fp);
+                try testing.expectEqual(com.S_OK, fp.vtbl.get_CurrentIsReadOnly(fp, &ro));
+                try testing.expectEqual(@as(i32, 1), ro);
+                try testing.expect(fp.vtbl.SetValue(fp, std.unicode.utf8ToUtf16LeStringLiteral("x")) != com.S_OK);
+            }
+        }
+    };
+    var job = Job{ .field = &field, .slider = &slider, .combo = &combo, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: SelectionItem selects a list row and a radio (its container the group host); SetFocus moves the ring and the island's window" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try prism.List.init(arena.allocator(), &.{ "alpha", "beta", "gamma" });
+    list.control.name = "Letters";
+    var sig = prism.Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rkids = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rkids);
+    rstack.control.name = "Size";
+    var one = prism.Button.init("One", &.{.{ .verb = .invoke }});
+    var two = prism.Button.init("Two", &.{.{ .verb = .invoke }});
+    var plain = prism.TextBlock.init("Plain");
+    var kids = [_]*prism.Control{ &list.control, &rstack.control, &one.control, &two.control, &plain.control };
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Select", &stack.control);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control, &one.control, &two.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia selection", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    r0.control.parent = &rstack.control;
+    r1.control.parent = &rstack.control;
+    rstack.control.parent = &stack.control;
+    stack.control.parent = &card.control;
+    card.control.parent = &root.control;
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        list: *prism.List,
+        sig: *prism.Signal(usize),
+        ring: *prism.FocusRing,
+        one: *prism.Button,
+        two: *prism.Button,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+
+            // a list row: Select sets the List's selection; IsSelected follows; the container is the List
+            const beta = try uiaMust(ui, top.?, "beta");
+            defer com.release(beta);
+            const bp = uiaPattern(com.IUIAutomationSelectionItemPattern, beta, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(bp);
+            var sel: i32 = -1;
+            try testing.expectEqual(com.S_OK, bp.vtbl.Select(bp));
+            try testing.expectEqual(@as(?usize, 1), self.list.selectedIndex());
+            try testing.expectEqual(com.S_OK, bp.vtbl.get_CurrentIsSelected(bp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+            var cont: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, bp.vtbl.get_CurrentSelectionContainer(bp, &cont));
+            defer com.release(cont.?);
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("Letters", uiaName(cont.?, &nb));
+
+            // a radio: Select picks it; its SelectionContainer is the group host (the named container "Size")
+            const large = try uiaMust(ui, top.?, "Large");
+            defer com.release(large);
+            const rp = uiaPattern(com.IUIAutomationSelectionItemPattern, large, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(rp);
+            try testing.expectEqual(com.S_OK, rp.vtbl.Select(rp));
+            try testing.expectEqual(@as(usize, 1), self.sig.get());
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentIsSelected(rp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+            var rc: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, rp.vtbl.get_CurrentSelectionContainer(rp, &rc));
+            defer com.release(rc.?);
+            try testing.expectEqualStrings("Size", uiaName(rc.?, &nb));
+            var ct: i32 = 0;
+            _ = rc.?.vtbl.get_CurrentControlType(rc.?, &ct);
+            try testing.expectEqual(@as(i32, 50026), ct);
+
+            // SetFocus: the ring moves to the element and the island's window holds the keyboard; the element reports it
+            const two_el = try uiaMust(ui, top.?, "Two");
+            defer com.release(two_el);
+            try testing.expectEqual(com.S_OK, two_el.vtbl.SetFocus(two_el));
+            try testing.expect(self.ring.focused().? == &self.two.control);
+            try testing.expect(UiaClient.describe(two_el, 0).focused);
+            const one_el = try uiaMust(ui, top.?, "One");
+            defer com.release(one_el);
+            try testing.expectEqual(com.S_OK, one_el.vtbl.SetFocus(one_el));
+            try testing.expect(self.ring.focused().? == &self.one.control);
+            try testing.expect(!UiaClient.describe(two_el, 0).focused);
+            // an element that takes no focus says so, and the ring stays
+            const plain_el = try uiaMust(ui, top.?, "Plain");
+            defer com.release(plain_el);
+            try testing.expect(plain_el.vtbl.SetFocus(plain_el) != com.S_OK);
+            try testing.expect(self.ring.focused().? == &self.one.control);
+        }
+    };
+    var job = Job{ .list = &list, .sig = &sig, .ring = &ring, .one = &one, .two = &two, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+    try testing.expect(GetFocus() == isl.hwnd); // the island's window holds the keyboard
+}
+
+test "uia patterns: a TableView is a DataGrid: Grid.GetItem reaches a cell, GridItem gives its row and column, TableItem and Table name the column headers" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.name = "Files";
+    var kids = [_]*prism.Control{&tv.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Grid", &stack.control);
+    var w = try Window.open("verify uia grid", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        hwnd: HWND,
+        fn names(arr: *com.IUIAutomationElementArray, want: []const []const u8) !void {
+            var len: i32 = 0;
+            try testing.expectEqual(com.S_OK, arr.vtbl.get_Length(arr, &len));
+            try testing.expectEqual(@as(i32, @intCast(want.len)), len);
+            for (want, 0..) |nm, i| {
+                var el: ?*com.IUIAutomationElement = null;
+                try testing.expectEqual(com.S_OK, arr.vtbl.GetElement(arr, @intCast(i), &el));
+                defer com.release(el.?);
+                var nb: [32]u8 = undefined;
+                try testing.expectEqualStrings(nm, uiaName(el.?, &nb));
+                var ct: i32 = 0;
+                _ = el.?.vtbl.get_CurrentControlType(el.?, &ct);
+                try testing.expectEqual(@as(i32, 50035), ct); // HeaderItem
+            }
+        }
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const grid_el = try uiaMust(ui, top.?, "Files");
+            defer com.release(grid_el);
+            var ct: i32 = 0;
+            _ = grid_el.vtbl.get_CurrentControlType(grid_el, &ct);
+            try testing.expectEqual(@as(i32, 50028), ct); // DataGrid
+
+            const gp = uiaPattern(com.IUIAutomationGridPattern, grid_el, uia_pat.grid, &com.IID_IUIAutomationGridPattern) orelse return error.NoGrid;
+            defer com.release(gp);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, gp.vtbl.get_CurrentRowCount(gp, &n));
+            try testing.expectEqual(@as(i32, 3), n);
+            try testing.expectEqual(com.S_OK, gp.vtbl.get_CurrentColumnCount(gp, &n));
+            try testing.expectEqual(@as(i32, 2), n);
+            var cell: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gp.vtbl.GetItem(gp, 1, 1, &cell));
+            defer com.release(cell.?);
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("Size", uiaName(cell.?, &nb));
+            var none: ?*com.IUIAutomationElement = null;
+            try testing.expect(gp.vtbl.GetItem(gp, 3, 0, &none) != com.S_OK and none == null);
+
+            const vp = uiaPattern(com.IUIAutomationValuePattern, cell.?, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            try testing.expectEqualStrings("340", com.bstrToUtf8(b, &nb));
+            com.freeBstr(b);
+
+            const gi = uiaPattern(com.IUIAutomationGridItemPattern, cell.?, uia_pat.grid_item, &com.IID_IUIAutomationGridItemPattern) orelse return error.NoGridItem;
+            defer com.release(gi);
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentRow(gi, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentColumn(gi, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            var owner: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentContainingGrid(gi, &owner));
+            defer com.release(owner.?);
+            try testing.expectEqualStrings("Files", uiaName(owner.?, &nb));
+
+            // the column header of the cell's column, and every column's through the Table pattern
+            const ti = uiaPattern(com.IUIAutomationTableItemPattern, cell.?, uia_pat.table_item, &com.IID_IUIAutomationTableItemPattern) orelse return error.NoTableItem;
+            defer com.release(ti);
+            var arr: ?*com.IUIAutomationElementArray = null;
+            try testing.expectEqual(com.S_OK, ti.vtbl.GetCurrentColumnHeaderItems(ti, &arr));
+            defer com.release(arr.?);
+            try names(arr.?, &.{"Size"});
+            const tp = uiaPattern(com.IUIAutomationTablePattern, grid_el, uia_pat.table, &com.IID_IUIAutomationTablePattern) orelse return error.NoTable;
+            defer com.release(tp);
+            var all: ?*com.IUIAutomationElementArray = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.GetCurrentColumnHeaders(tp, &all));
+            defer com.release(all.?);
+            try names(all.?, &.{ "Name", "Size" });
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_CurrentRowOrColumnMajor(tp, &n));
+            try testing.expectEqual(@as(i32, 0), n);
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: a Console's scrollback is a read-only Value on a Document" {
+    var con = prism.Console.init();
+    con.control.name = "Log";
+    con.appendLine("build started");
+    con.appendLine("build ok");
+    var kids = [_]*prism.Control{&con.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Output", &stack.control);
+    var w = try Window.open("verify uia console", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const log = try uiaMust(ui, top.?, "Log");
+            defer com.release(log);
+            var ct: i32 = 0;
+            _ = log.vtbl.get_CurrentControlType(log, &ct);
+            try testing.expectEqual(@as(i32, 50030), ct); // Document
+            const vp = uiaPattern(com.IUIAutomationValuePattern, log, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var buf: [64]u8 = undefined;
+            try testing.expectEqualStrings("build started\nbuild ok\n", com.bstrToUtf8(b, &buf));
+            com.freeBstr(b);
+            var ro: i32 = 0;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentIsReadOnly(vp, &ro));
+            try testing.expectEqual(@as(i32, 1), ro);
+            try testing.expect(vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("x")) != com.S_OK);
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: a sorted TableView is addressed in display order: GetItem, GridItem.Row and Select name the row as shown" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.name = "Files";
+    tv.clickHeader(1);
+    tv.clickHeader(1); // Size, descending as text: "7", "340", "12" (data rows 2, 1, 0)
+    tv.setRowCursor(prism.DisplayRow.at(2));
+    var kids = [_]*prism.Control{&tv.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Sorted", &stack.control);
+    var w = try Window.open("verify uia sorted grid", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        tv: *prism.TableView,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const grid_el = try uiaMust(ui, top.?, "Files");
+            defer com.release(grid_el);
+            const gp = uiaPattern(com.IUIAutomationGridPattern, grid_el, uia_pat.grid, &com.IID_IUIAutomationGridPattern) orelse return error.NoGrid;
+            defer com.release(gp);
+            // display row 0 is the "7" row (data row 2)
+            var cell: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gp.vtbl.GetItem(gp, 0, 1, &cell));
+            defer com.release(cell.?);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, cell.?, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("7", com.bstrToUtf8(b, &nb));
+            com.freeBstr(b);
+            const gi = uiaPattern(com.IUIAutomationGridItemPattern, cell.?, uia_pat.grid_item, &com.IID_IUIAutomationGridItemPattern) orelse return error.NoGridItem;
+            defer com.release(gi);
+            var n: i32 = -1;
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentRow(gi, &n));
+            try testing.expectEqual(@as(i32, 0), n);
+            // Select the row the cell sits in: the displayed first row becomes the selected one (it was the third)
+            var row_el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetParentElement(ui.walker, cell.?, &row_el));
+            defer com.release(row_el.?);
+            const sp = uiaPattern(com.IUIAutomationSelectionItemPattern, row_el.?, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(sp);
+            try testing.expectEqual(com.S_OK, sp.vtbl.Select(sp));
+            try testing.expectEqual(@as(usize, 0), self.tv.row_cursor.index());
+            try testing.expectEqual(@as(usize, 2), self.tv.sortedRow(self.tv.row_cursor).index());
+            var sel: i32 = 0;
+            try testing.expectEqual(com.S_OK, sp.vtbl.get_CurrentIsSelected(sp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+        }
+    };
+    var job = Job{ .tv = &tv, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+// -- G4 (01M9VJ860): the group box stays ABOVE its members; WS_GROUP follows the group key --
+
+/// The client area of `h` as the OS paints it for the top-level window (`PrintWindow`, full content), `0x00RRGGBB` per pixel, top-down.
+fn vCaptureClient(alloc: std.mem.Allocator, h: HWND, w_out: *i32) ![]u32 {
+    var cr: RECT = undefined;
+    _ = GetClientRect(h, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return error.EmptyClient;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    if (PrintWindow(h, mem, w32.PW_CLIENTONLY | w32.PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    w_out.* = cw;
+    return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
+}
+
+/// Pixels in `r` (client px) that are dark ink (text, glyphs, frame lines), not the face or a white page.
+fn vDarkInk(px: []const u32, stride: i32, r: prism.Rect) usize {
+    var n: usize = 0;
+    var y: i32 = r.y;
+    while (y < r.y + @as(i32, r.h)) : (y += 1) {
+        var x: i32 = r.x;
+        while (x < r.x + @as(i32, r.w)) : (x += 1) {
+            const p = px[@intCast(y * stride + x)];
+            const sum = ((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF);
+            if (sum < 3 * 120) n += 1;
+        }
+    }
+    return n;
+}
+
+/// Repaint `h` now, as a hot-track hover or a theme change would.
+fn vRepaint(h: HWND) void {
+    _ = RedrawWindow(h, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_UPDATENOW);
+}
+
+/// NVDA's `findGroupboxObject`, restated: walk `GW_HWNDPREV` from `ctl` for a visible BUTTON with the group box style whose
+/// window rect contains `ctl`'s. Returns its window text length (the title) through `title_out`.
+fn vFindGroupbox(ctl: HWND, title_out: []u8) ?HWND {
+    var h = GetWindow(ctl, w32.GW_HWNDPREV);
+    var cr: RECT = undefined;
+    _ = GetWindowRect(ctl, &cr);
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDPREV)) {
+        var cls: [16]u16 = undefined;
+        const n = GetClassNameW(h, &cls, cls.len);
+        if (n != 6 or !std.mem.eql(u16, cls[0..6], std.unicode.utf8ToUtf16LeStringLiteral("Button"))) continue;
+        const style: u64 = @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE));
+        if (style & 0xF != w32.BS_GROUPBOX or style & w32.WS_VISIBLE == 0) continue;
+        var gr: RECT = undefined;
+        _ = GetWindowRect(h, &gr);
+        if (gr.left > cr.left or gr.top > cr.top or gr.right < cr.right or gr.bottom < cr.bottom) continue;
+        var tw: [64]u16 = undefined;
+        const tn: usize = @intCast(GetWindowTextW(h, &tw, tw.len));
+        var i: usize = 0;
+        while (i < tn and i < title_out.len) : (i += 1) title_out[i] = @intCast(tw[i]);
+        if (tn < title_out.len) title_out[tn] = 0;
+        return h;
+    }
+    return null;
+}
+
+test "group box z-order: from each radio inside a GroupBox the GW_HWNDPREV walk finds the group box, whose title is the caption (G4, NVDA's lookup)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("Size", &stack.control);
+    var w = try Window.openThemed("verify group order", 400, 300, &prism.theme.light); // the ink test reads dark marks on a light page, whatever the desktop's mode
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&gb.control);
+    const gh = verifyLabelHwnd(&w, &gb.control);
+    try testing.expect(gh != null);
+    for ([_]*prism.Control{ &r0.control, &r1.control }) |rc| {
+        const rh = verifyLabelHwnd(&w, rc);
+        try testing.expect(rh != null);
+        var title: [16]u8 = @splat(0);
+        const found = vFindGroupbox(rh, &title);
+        try testing.expect(found != null);
+        try testing.expect(found.? == gh);
+        try testing.expectEqualStrings("Size", std.mem.sliceTo(&title, 0));
+    }
+}
+
+test "group box paint: radios and a TabControl inside a GroupBox show their pixels; the tab stays below its pages (G4, the 01M8X8EN2 probe turned over)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rk = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rk);
+    var rbox = prism.GroupBox.init("Size", &rstack.control);
+    var page = prism.TextBlock.init("page label");
+    const pages = [_]prism.TabPage{.{ .title = "One", .content = &page.control }};
+    var tc = prism.TabControl.init(&pages);
+    var tbox = prism.GroupBox.init("Tabs", &tc.control);
+    var ck = [_]*prism.Control{ &rbox.control, &tbox.control };
+    var root = prism.StackPanel.init(&ck);
+    var w = try Window.open("verify group paint", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&root.control);
+    w.sync();
+    vPump(100);
+    const rb = verifyLabelHwnd(&w, &rbox.control);
+    const tb = verifyLabelHwnd(&w, &tbox.control);
+    const tab_h = verifyLabelHwnd(&w, &tc.control);
+    const page_h = verifyLabelHwnd(&w, &page.control);
+    try testing.expect(rb != null and tb != null and tab_h != null and page_h != null);
+    // The group is above its children; the tab is still below its pages.
+    try testing.expect(verifyAbove(w.hwnd, tb, tab_h));
+    try testing.expect(verifyAbove(w.hwnd, page_h, tab_h));
+    // Repaint the boxes (and the tab, as a hot-track hover does) THEN read what is on the window.
+    vRepaint(rb);
+    vRepaint(tb);
+    vRepaint(tab_h);
+    vPump(50);
+    var stride: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, w.hwnd, &stride);
+    defer testing.allocator.free(px);
+    try testing.expect(vDarkInk(px, stride, r0.control.rect) > 0);
+    try testing.expect(vDarkInk(px, stride, r1.control.rect) > 0);
+    var strip = tc.control.rect; // the strip alone: the page's label sits in the rest of the tab's rect
+    strip.h = @min(strip.h, tc.strip_h);
+    try testing.expect(vDarkInk(px, stride, strip) > 0); // the strip's "One"
+    try testing.expect(vDarkInk(px, stride, page.control.rect) > 0); // and its page
+}
+
+test "group box hit test: the group box answers HTTRANSPARENT and a point inside a radio reaches the radio (G4)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("Size", &stack.control);
+    var w = try Window.open("verify group hit", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&gb.control);
+    vPump(100);
+    const gh = verifyLabelHwnd(&w, &gb.control);
+    const rh = verifyLabelHwnd(&w, &r1.control);
+    try testing.expect(gh != null and rh != null);
+    var rr: RECT = undefined;
+    _ = GetWindowRect(rh, &rr);
+    const pt = POINT{ .x = rr.left + 4, .y = @divTrunc(rr.top + rr.bottom, 2) };
+    const lp: LPARAM = @bitCast((@as(isize, pt.y) << 16) | (@as(isize, pt.x) & 0xFFFF));
+    try testing.expectEqual(@as(LRESULT, w32.HTTRANSPARENT), SendMessageW(gh, w32.WM_NCHITTEST, 0, lp));
+    // The screen hit test is only meaningful while our window is what the desktop shows at the point: on a locked desktop the lock
+    // screen answers instead, and the HTTRANSPARENT answer above is the whole measurement.
+    const hit = WindowFromPoint(pt);
+    if (hit != null and GetAncestor(hit, w32.GA_ROOT) == w.hwnd) try testing.expect(hit == rh);
+}
+
+test "WS_GROUP follows the group key: two radio groups realized back to back each open a run, and a non-radio after a run closes it (G4)" {
+    var sa = @import("prism").Signal(usize).init(0);
+    var sb = @import("prism").Signal(usize).init(0);
+    var a0 = prism.RadioButton.init("A0", 0, &sa);
+    var a1 = prism.RadioButton.init("A1", 1, &sa);
+    var b0 = prism.RadioButton.init("B0", 0, &sb);
+    var b1 = prism.RadioButton.init("B1", 1, &sb);
+    var after = prism.TextBlock.init("after");
+    var kids = [_]*prism.Control{ &a0.control, &a1.control, &b0.control, &b1.control, &after.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify ws_group", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const want = [_]struct { c: *prism.Control, grp: bool }{
+        .{ .c = &a0.control, .grp = true },
+        .{ .c = &a1.control, .grp = false },
+        .{ .c = &b0.control, .grp = true },
+        .{ .c = &b1.control, .grp = false },
+        .{ .c = &after.control, .grp = true },
+    };
+    for (want) |wt| {
+        const h = verifyLabelHwnd(&w, wt.c);
+        try testing.expect(h != null);
+        const style: u64 = @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE));
+        try testing.expectEqual(wt.grp, style & w32.WS_GROUP != 0);
+    }
+}
+
+// -- M5 (01M9V871M): native mnemonics: canonical text to USER32 and Alt+letter from the pump --
+
+fn vText(h: HWND, buf: []u8) []const u8 {
+    var w: [64]u16 = undefined;
+    const n: usize = @intCast(GetWindowTextW(h, &w, w.len));
+    var i: usize = 0;
+    while (i < n and i < buf.len) : (i += 1) buf[i] = @intCast(w[i]);
+    return buf[0..i];
+}
+
+test "M5: a native BUTTON, checkbox, radio, group and STATIC hold the canonical text: marked '&x' as is, '&&' kept, and an unmarked label's '&' doubled so USER32 shows it literally" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var marked = prism.Button.init("&Save", &.{});
+    var literal = prism.Button.init("R&D", &.{});
+    literal.control.mnemonics = false;
+    var amp = prism.Button.init("Fish && Chips", &.{});
+    var cb = prism.Checkbox.init("E&xit now", false);
+    var radio = prism.RadioButton.init("&Large", 0, &sig);
+    var cap = prism.TextBlock.init("A&B"); // a TextBlock is literal by default: STATIC would strip, so the '&' is doubled
+    var opted = prism.TextBlock.init("&Name");
+    opted.control.mnemonics = true;
+    var inner = prism.TextBlock.init("x");
+    var gb = prism.GroupBox.init("&Size", &inner.control);
+    var kids = [_]*prism.Control{ &marked.control, &literal.control, &amp.control, &cb.control, &radio.control, &cap.control, &opted.control, &gb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify m5 text", 400, 600);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("&Save", vText(verifyLabelHwnd(&w, &marked.control), &buf));
+    try testing.expectEqualStrings("R&&D", vText(verifyLabelHwnd(&w, &literal.control), &buf));
+    try testing.expectEqualStrings("Fish && Chips", vText(verifyLabelHwnd(&w, &amp.control), &buf));
+    try testing.expectEqualStrings("E&xit now", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+    try testing.expectEqualStrings("&Large", vText(verifyLabelHwnd(&w, &radio.control), &buf));
+    try testing.expectEqualStrings("A&&B", vText(verifyLabelHwnd(&w, &cap.control), &buf));
+    try testing.expectEqualStrings("&Name", vText(verifyLabelHwnd(&w, &opted.control), &buf));
+    try testing.expectEqualStrings("&Size", vText(verifyLabelHwnd(&w, &gb.control), &buf));
+    // A sync push keeps the same form (a text change re-pushed through the same path).
+    opted.control.mnemonics = false;
+    opted.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&&Name", vText(verifyLabelHwnd(&w, &opted.control), &buf));
+}
+
+test "M5: a native tab strip holds the canonical text (it parses '&' like USER32), a status bar pane is sent as is (it does not)" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "&One", .content = &a.control }, .{ .title = "T&&wo", .content = &b.control } };
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify m5 tabs", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const th = vWidget(&w, .tab);
+    try testing.expect(th != null);
+    var text: [32]u16 = undefined;
+    var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = @ptrCast(&text), .cchTextMax = text.len };
+    const TCM_GETITEMW: UINT = 0x133C;
+    try testing.expect(SendMessageW(th, TCM_GETITEMW, 0, @bitCast(@intFromPtr(&item))) != 0);
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("&One"), std.mem.sliceTo(&text, 0));
+    try testing.expect(SendMessageW(th, TCM_GETITEMW, 1, @bitCast(@intFromPtr(&item))) != 0);
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("T&&wo"), std.mem.sliceTo(&text, 0));
+    // A status bar pane: literal, so not doubled.
+    var panes = [_][]const u8{"R&D done"};
+    var sbar = prism.StatusBar.init(&panes);
+    var w2 = try Window.open("verify m5 status", 400, 200);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&sbar.control);
+    const sh = vWidget(&w2, .statusbar);
+    try testing.expect(sh != null);
+    var got: [32]u16 = undefined;
+    const SB_GETTEXTW: UINT = 0x040D;
+    const n: usize = @as(usize, @intCast(SendMessageW(sh, SB_GETTEXTW, 0, @bitCast(@intFromPtr(&got))))) & 0xFFFF;
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("R&D done"), got[0..n]);
+}
+
+extern "user32" fn PostThreadMessageW(DWORD, UINT, WPARAM, LPARAM) callconv(.winapi) BOOL;
+
+const VAltSend = struct {
+    var skipped = std.atomic.Value(bool).init(false);
+    /// The pumping thread: the pump is ended with WM_QUIT (the window stays up, so one test can send several chords).
+    var tid: DWORD = 0;
+    var vk: usize = 0;
+    /// Press Escape after the chord (to leave a menu it opened) before closing.
+    var then_escape = false;
+
+    fn run(hwnd: HWND) void {
+        Sleep(400);
+        if (GetForegroundWindow() != hwnd) {
+            skipped.store(true, .release);
+            _ = PostThreadMessageW(tid, w32.WM_QUIT, 0, 0);
+            return;
+        }
+        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_MENU, false), vKey(vk, false), vKey(vk, true), vKey(w32.VK_MENU, true) };
+        _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
+        Sleep(500);
+        if (then_escape) {
+            const esc = [_]INPUT_KEYBD{ vKey(0x1B, false), vKey(0x1B, true) };
+            _ = SendInput(esc.len, &esc, @sizeOf(INPUT_KEYBD));
+            Sleep(300);
+        }
+        _ = PostThreadMessageW(tid, w32.WM_QUIT, 0, 0);
+    }
+};
+
+/// Put `focus` (null: the window itself) in the foreground and focus, send Alt+`vk` through the OS queue into the real pump. When the
+/// window cannot be made foreground (a locked desktop, an interop-launched exe the OS refuses) nothing can be typed: the chord is
+/// delivered to `Window.mnemonic` directly instead (the router, `SetFocus` and the model, not the pump's keyboard leg) and the
+/// fallback is printed, so a run says which leg it covered.
+fn vRealAlt(w: *Window, focus: HWND, vk: usize, then_escape: bool) !bool {
+    keybd_event(0x87, 0, 0, 0);
+    keybd_event(0x87, 0, 2, 0);
+    _ = SetForegroundWindow(w.hwnd);
+    _ = SetFocus(if (focus != null) focus else w.hwnd);
+    vPump(100);
+    if (GetForegroundWindow() != w.hwnd) {
+        std.debug.print("NOTE: the window could not be made foreground; Alt+letter delivered to Window.mnemonic directly, the pump's key leg unverified\n", .{});
+        _ = w.mnemonic(keys.mnemonicChar(vk).?);
+        return false;
+    }
+    VAltSend.vk = vk;
+    VAltSend.then_escape = then_escape;
+    VAltSend.skipped.store(false, .release);
+    VAltSend.tid = GetCurrentThreadId();
+    const th = try std.Thread.spawn(.{}, VAltSend.run, .{w.hwnd});
+    w.pumpUntilClosed();
+    th.join();
+    if (VAltSend.skipped.load(.acquire)) {
+        std.debug.print("SKIP: the window lost the foreground before the keys were due; nothing was sent\n", .{});
+        return error.SkipZigTest;
+    }
+    return true;
+}
+
+test "M5 real Alt+letter: clicks the marked button, moves focus from a caption to the next field, selects a tab, and a Window.mnemonic call the menu owns is declined" {
+    v_btn_clicks = 0;
+    var btn = prism.Button.init("&Save", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var caption = prism.TextBlock.init("&Name");
+    caption.control.mnemonics = true;
+    var field = prism.TextInput.init();
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "&One", .content = &a.control }, .{ .title = "T&wo", .content = &b.control } };
+    var tc = prism.TabControl.init(&pages);
+    var kids = [_]*prism.Control{ &btn.control, &caption.control, &field.control, &tc.control };
+    var stack = prism.StackPanel.init(&kids);
+    var ring_items = [_]*prism.Control{ &btn.control, &field.control, &tc.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 real alt", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setFocusRing(&ring);
+    const bh = vWidget(&w, .button);
+    const eh = vWidget(&w, .edit);
+    const th = vWidget(&w, .tab);
+    try testing.expect(bh != null and eh != null and th != null);
+
+    _ = try vRealAlt(&w, eh, 0x53, false); // Alt+S
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+    try testing.expect(GetFocus() == bh);
+
+    _ = SetFocus(bh);
+    _ = try vRealAlt(&w, bh, 0x4E, false); // Alt+N: the caption's chord focuses the next control that takes focus
+    try testing.expect(GetFocus() == eh);
+
+    try testing.expectEqual(@as(usize, 0), @as(usize, @intCast(SendMessageW(th, w32.TCM_GETCURSEL, 0, 0))));
+    _ = try vRealAlt(&w, eh, 0x57, false); // Alt+W: the second tab
+    try testing.expectEqual(@as(usize, 1), @as(usize, @intCast(SendMessageW(th, w32.TCM_GETCURSEL, 0, 0))));
+    try testing.expect(GetFocus() == th);
+}
+
+var v_menu_opened: u32 = 0;
+fn vMenuOpened(_: ?*anyopaque) void {
+    v_menu_opened += 1;
+}
+
+test "M5 real Alt+letter: a letter the menu bar owns opens the menu and is not taken by a control that also marks it" {
+    v_btn_clicks = 0;
+    v_menu_opened = 0;
+    var btn = prism.Button.init("&File", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var ring_items = [_]*prism.Control{&btn.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 menu", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&btn.control);
+    w.setFocusRing(&ring);
+    const kids = [_]prism.menu.MenuItem{.{ .label = "Open", .action = vMenuNoop }};
+    const bar = [_]prism.menu.MenuItem{.{ .label = "&File", .children = &kids, .on_open = vMenuOpened }};
+    try w.setMenu(&bar);
+    try testing.expect(w.menu_mnemonics.has('f'));
+    try testing.expect(!w.mnemonic('f')); // declined without touching the button
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks);
+    const real = try vRealAlt(&w, vWidget(&w, .button), 0x46, true); // Alt+F, then Escape out of the menu it opened
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks);
+    if (real) try testing.expect(v_menu_opened >= 1); // only a typed Alt+F reaches the system's menu loop
+}
+
+test "M5 real Alt+letter: a GroupBox caption's chord lands on the group's stop, as Tab would (G4's WS_GROUP run)" {
+    var sig = @import("prism").Signal(usize).init(1);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("&Size", &stack.control);
+    var other = prism.Button.init("Other", &.{});
+    var all = [_]*prism.Control{ &gb.control, &other.control };
+    var outer = prism.StackPanel.init(&all);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control, &other.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 group", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    w.setFocusRing(&ring);
+    const stop = ring.stopOf(&r0.control).?;
+    const want = verifyLabelHwnd(&w, stop);
+    try testing.expect(want != null);
+    _ = try vRealAlt(&w, verifyLabelHwnd(&w, &other.control), 0x53, false); // Alt+S
+    try testing.expect(GetFocus() == want);
+}
+
+// ── batch 3 final-review fixes, Win32 native area (fix3-native) ─────────────────────────────────────────────────────────────────────
+
+/// A caption chord and a model-side tab change, in a window whose controls are `hosted` under a ScrollViewer or not, with an app focus
+/// ring or `ring` false (none set). `Window.mnemonic` is the router the pump offers an Alt+letter to.
+fn vChordCase(hosted: bool, with_ring: bool) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var caption = prism.TextBlock.init("&Name");
+    caption.control.mnemonics = true;
+    var field = prism.TextInput.init();
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "One", .content = &a.control }, .{ .title = "Two", .content = &b.control } };
+    var tc = prism.TabControl.init(&pages);
+    var kids = [_]*prism.Control{ &caption.control, &field.control, &tc.control };
+    var stack = prism.StackPanel.init(&kids);
+    var sv = prism.ScrollViewer.init(arena.allocator(), &stack.control);
+    var ring_items = [_]*prism.Control{ &field.control, &tc.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify fix3 chord", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(if (hosted) &sv.control else &stack.control);
+    if (with_ring) w.setFocusRing(&ring);
+    const eh = vWidget(&w, .edit);
+    const th = vWidget(&w, .tab);
+    try testing.expect(eh != null and th != null);
+    try testing.expect((GetParent(eh) != w.hwnd) == hosted); // really under the scroll host, or really on the window
+    _ = SetFocus(th);
+    try testing.expect(w.mnemonic('n')); // the caption's chord: the field after it
+    try testing.expect(GetFocus() == eh);
+    tc.selectTab(1); // a model-side change: the strip follows
+    w.sync();
+    try testing.expectEqual(@as(isize, 1), SendMessageW(th, w32.TCM_GETCURSEL, 0, 0));
+}
+
+test "fix3 native 1 (real Windows): inside a ScrollViewer a caption chord focuses the hosted field and a model-side tab change moves the hosted strip" {
+    try vChordCase(true, true);
+}
+
+test "fix3 native 2 (real Windows): with no app focus ring the caption chord and the tab follow still work, hosted or not" {
+    try vChordCase(false, false);
+    try vChordCase(true, false);
+}
+
+test "fix3 native 2 (real Windows): with no focus ring an Alt+letter clicks the marked button" {
+    v_btn_clicks = 0;
+    var btn = prism.Button.init("&Save", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var w = try Window.open("verify fix3 no ring", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&btn.control);
+    try testing.expect(w.focus_ring == null);
+    try testing.expect(w.mnemonic('s'));
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+}
+
+test "fix3 native 3 (real Windows): a fresh Alt press, a focus loss or a deactivation clears a stale alt_taken; an auto-repeat does not; the release of a taken Alt is swallowed once" {
+    var btn = prism.Button.init("x", &.{});
+    var w = try Window.open("verify fix3 alt", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&btn.control);
+    w.alt_taken = true;
+    w.altDown(w32.WM_SYSKEYDOWN, w32.VK_MENU, 1 << 30); // auto-repeat of the Alt that carried the chord
+    try testing.expect(w.alt_taken);
+    w.altDown(w32.WM_SYSKEYDOWN, w32.VK_MENU, 0); // a fresh press: a new Alt
+    try testing.expect(!w.alt_taken);
+    try testing.expect(!w.altUp(w32.WM_SYSKEYUP, w32.VK_MENU)); // so its lone release is the system's (the menu bar activates)
+    w.alt_taken = true;
+    try testing.expect(w.altUp(w32.WM_SYSKEYUP, w32.VK_MENU)); // the release of the Alt that carried a chord is swallowed ...
+    try testing.expect(!w.alt_taken);
+    try testing.expect(!w.altUp(w32.WM_SYSKEYUP, w32.VK_MENU)); // ... once
+    w.alt_taken = true;
+    _ = SendMessageW(w.hwnd, w32.WM_ACTIVATE, 1, 0); // activated: the Alt is still down
+    try testing.expect(w.alt_taken);
+    _ = SendMessageW(w.hwnd, w32.WM_ACTIVATE, w32.WA_INACTIVE, 0);
+    try testing.expect(!w.alt_taken);
+    w.alt_taken = true;
+    _ = SendMessageW(w.hwnd, w32.WM_KILLFOCUS, 0, 0);
+    try testing.expect(!w.alt_taken);
+}
+
+test "fix3 native 4 (real Windows): only the menu bar's top-level letters claim Alt+letter; a leaf's letter does not, so a button's &Cancel is reachable beside Edit > &Copy" {
+    v_btn_clicks = 0;
+    var btn = prism.Button.init("&Cancel", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var w = try Window.open("verify fix3 menu letters", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&btn.control);
+    const kids = [_]prism.menu.MenuItem{.{ .label = "&Copy", .action = vMenuNoop }};
+    const bar = [_]prism.menu.MenuItem{.{ .label = "&Edit", .children = &kids }};
+    try w.setMenu(&bar);
+    try testing.expect(w.menu_mnemonics.has('e'));
+    try testing.expect(!w.menu_mnemonics.has('c'));
+    try testing.expect(!w.mnemonic('e')); // the bar's letter is the system's
+    try testing.expect(w.mnemonic('c')); // the leaf's is not: the button takes it
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+}
+
+test "fix3 native 5 record (real Windows): in a table with one styled column, the unstyled columns after it keep the control's colours (measured: comctl32 hands each cell the control's colours, no inheritance, so no code change)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "A", .width = 8 }, .{ .title = "B", .width = 8, .style = .{ .bg = .blue } }, .{ .title = "C", .width = 8 }, .{ .title = "D", .width = 8 } };
+    const rows = [_][]const []const u8{ &.{ "a0", "b0", "c0", "d0" }, &.{ "a1", "b1", "c1", "d1" }, &.{ "a2", "b2", "c2", "d2" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    var w = try Window.open("verify fix3 subitem", 600, 300); // the system theme: the control's own colours
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tv.control);
+    vSettle(&w);
+    const tbl = vEntry(&w, .table).?;
+    const blue = vInk(&prism.theme.default, &w.sys, .{ .bg = .blue }).bg.?;
+    const cell = struct {
+        fn at(h: HWND, row: usize, col: i32) RECT {
+            var r: RECT = .{ .left = w32.LVIR_BOUNDS, .top = col, .right = 0, .bottom = 0 };
+            _ = SendMessageW(h, w32.LVM_GETSUBITEMRECT, row, @bitCast(@intFromPtr(&r)));
+            return r;
+        }
+    }.at;
+    const r1 = cell(tbl.hwnd, 1, 1);
+    const r2 = cell(tbl.hwnd, 1, 2);
+    const r3 = cell(tbl.hwnd, 1, 3);
+    const unstyled = vPixel(tbl.hwnd, r1.left - 3, r1.top + 2); // column 0's right edge: the table's own colours
+    try testing.expect(unstyled != blue);
+    try testing.expectEqual(vInk(&prism.theme.default, &w.sys, .{ .bg = .blue }).bg.?, vPixel(tbl.hwnd, r1.right - 3, r1.top + 2)); // the styled column
+    try testing.expectEqual(unstyled, vPixel(tbl.hwnd, r2.right - 3, r2.top + 2)); // the column after it: the control's colours, not B's blue
+    try testing.expectEqual(unstyled, vPixel(tbl.hwnd, r3.right - 3, r3.top + 2));
+}
+
+test "fix3 native 6 (real Windows): one click (MCN_SELCHANGE then MCN_SELECT) writes the model once; a sync keeps the zoom the user opened" {
+    var sig = prism.Signal(u8).init(15);
+    var cal = try prism.Calendar.init(2025, 6);
+    try cal.bindDay(&sig);
+    var w = try Window.open("verify fix3 calendar", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&cal.control);
+    const h = vWidget(&w, .calendar);
+    // Record (measured): MCM_SETCURSEL with the day the control already selects does not reset the zoom the user opened, so `pushCalendar`
+    // needs no guard of its own; the one real fault was the second write below.
+    const MCM_SETCURRENTVIEW: UINT = 0x1020;
+    const MCM_GETCURRENTVIEW: UINT = 0x1016;
+    try testing.expect(SendMessageW(h, MCM_SETCURRENTVIEW, 0, 1) != 0); // MCMV_YEAR
+    cal.control.invalidate(.visual);
+    w.sync();
+    try testing.expectEqual(@as(isize, 1), SendMessageW(h, MCM_GETCURRENTVIEW, 0, 0));
+    // A click arrives as MCN_SELCHANGE then MCN_SELECT for the same day: the second writes nothing.
+    vCalSet(h, 2025, 6, 20);
+    vCalNotify(&w, h, w32.MCN_SELCHANGE, 2025, 6, 20);
+    try testing.expectEqual(@as(u8, 20), sig.get());
+    cal.control.needs_render = false;
+    cal.control.needs_measure = false;
+    vCalNotify(&w, h, w32.MCN_SELECT, 2025, 6, 20);
+    try testing.expect(!cal.control.needs_render and !cal.control.needs_measure);
+}
+
+var v_time_changes: u32 = 0;
+var v_time_last: [2]u8 = .{ 0, 0 };
+fn vTimeChanged(_: *prism.Control, h: u8, m: u8, _: ?*anyopaque) void {
+    v_time_changes += 1;
+    v_time_last = .{ h, m };
+}
+
+test "fix3 native low (real Windows): a time picker's change sets hour and minute as one model update, one on_change with the final time" {
+    v_time_changes = 0;
+    var tp = prism.TimePicker.init(9, 30);
+    tp.on_change = vTimeChanged;
+    var w = try Window.open("verify fix3 time", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tp.control);
+    const h = vWidget(&w, .timepicker);
+    vPickerSet(h, 2000, 1, 1, 17, 45);
+    vPickerNotify(&w, h, w32.GDT_VALID, 2000, 1, 1, 17, 45);
+    try testing.expectEqual(@as(u32, 1), v_time_changes); // never the mixed 17:30
+    try testing.expectEqual([2]u8{ 17, 45 }, v_time_last);
+}
+
+test "fix3 native 7 (real Windows): under a dark theme a popup shell's gaps are the window's colour, not the class's light one" {
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.openThemed("verify fix3 shell erase", 500, 400, &prism.theme.default);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    const f = try VFlyout.create("Go");
+    defer f.destroy();
+    _ = try layer.push(&f.pop.control, .{ .x = 10, .y = 10, .w = 200, .h = 120 }, null);
+    w.sync();
+    const shell = w.shellHwndFor(&f.pop.control);
+    try testing.expect(shell != null);
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = 4, .biHeight = -4 } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
+    try testing.expect(bmp != null and bits != null);
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    @as([*]u32, @ptrCast(@alignCast(bits.?)))[0] = 0x00FFFFFF; // white before the erase
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(shell, w32.WM_ERASEBKGND, @intFromPtr(mem), 0));
+    const want = win32_theme.backgroundRgb(w.paintLook(), &w.sys);
+    try testing.expect(want != 0x00FFFFFF);
+    try testing.expectEqual(want, @as(u32, @as(*const u32, @ptrCast(@alignCast(bits.?))).*) & 0xFFFFFF);
+}
+
+test "fix3 native low: a NumericUpDown's field is themed as an edit (DarkMode_CFD) and its spinner as the Explorer family" {
+    var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 10, .step = 1, .value = 1 });
+    var w = try Window.open("verify fix3 nud theme", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&nud.control);
+    const e = vEntry(&w, .numericupdown).?;
+    try testing.expectEqualSlices(u16, dm.class_cfd, dm.controlClass(Window.themeKind(e, false)).?);
+    try testing.expectEqualSlices(u16, dm.class_explorer, dm.controlClass(Window.themeKind(e, true)).?);
+}
+
+test "fix3 native long labels (real Windows): a marked label past the display cap reaches a button, a tab, a toolbar button and the accessible name whole" {
+    const xs: [600]u8 = @splat('x');
+    const long = "&Save " ++ xs ++ " && more"; // canonical 614 units; stripped "Save xxxx... & more" 612
+    var btn = prism.Button.init(long, &.{});
+    const pages = [_]prism.TabPage{.{ .title = long, .content = &btn.control }};
+    var tc = prism.TabControl.init(&pages);
+    tc.control.mnemonics = true;
+    var w = try Window.open("verify fix3 long", 600, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const th = vWidget(&w, .tab);
+    var text: [1024]u16 = undefined;
+    var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = @ptrCast(&text), .cchTextMax = text.len };
+    try testing.expect(SendMessageW(th, 0x133C, 0, @bitCast(@intFromPtr(&item))) != 0); // TCM_GETITEMW
+    try testing.expectEqual(@as(usize, 614), std.mem.sliceTo(&text, 0).len);
+    const bh = vWidget(&w, .button);
+    try testing.expect(bh != null);
+    try testing.expectEqual(@as(i32, 614), GetWindowTextLengthW(bh));
+    // The toolbar's text.
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT | w32.TBSTYLE_LIST, 1, 200, 30);
+    const buttons = [_]*prism.Control{&btn.control};
+    try testing.expectEqual(@as(usize, 1), populateToolbar(toolbar, &.{long}, &buttons, 100));
+    try testing.expectEqual(@as(LRESULT, 614), SendMessageW(toolbar, w32.TB_GETBUTTONTEXTW, 100, @bitCast(@intFromPtr(&text))));
+    // The accessible name a native picker or calendar is given (`setAccessibleName`): the projection's stripped name, whole.
+    var cal = try prism.Calendar.init(2025, 6);
+    cal.control.name = long;
+    cal.control.mnemonics = true;
+    var w2 = try Window.open("verify fix3 long name", 600, 400);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&cal.control);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    var el: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, vWidget(&w2, .calendar), &el));
+    defer com.release(el.?);
+    var name: [2048]u8 = undefined;
+    const got = uiaName(el.?, &name);
+    var sb: [4096]u8 = undefined;
+    try testing.expectEqualStrings(prism.mnemonic.stripInto(&sb, long), got);
+}
+
+/// Width of item `i` of a toolbar (`TB_GETITEMRECT`) or a tab strip (`TCM_GETITEMRECT`).
+fn vItemWidth(h: HWND, msg: UINT, i: usize) i32 {
+    var r: RECT = undefined;
+    _ = SendMessageW(h, msg, i, @bitCast(@intFromPtr(&r)));
+    return r.right - r.left;
+}
+
+test "M5 record: ToolbarWindow32 parses '&' (a marked button is as wide as the stripped text), so does the tab strip, the status bar does not, a fresh window's UI state shows accelerators" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const TB_GETITEMRECT: UINT = 0x041D;
+    const TCM_GETITEMRECT: UINT = 0x130A;
+    const WM_QUERYUISTATE: UINT = 0x0129;
+    // Toolbar: three buttons, raw text. "&Open" (parsed: 4 glyphs) against "Open" and against "&&&&&&Open" (a literal '&&&&&&' would be wide).
+    const names = [_][]const u8{ "WWWW", "&WWWW", "&&&&&&&&WWWW" };
+    var tw: [3]i32 = undefined;
+    for (names, 0..) |nm, i| { // one toolbar per name: a toolbar sizes every button to its widest text
+        const tb = verifyChild(parent, cls_toolbar, w32.TBSTYLE_LIST | w32.TBSTYLE_FLAT, 10 + i, 380, 40);
+        try testing.expect(tb != null);
+        _ = SendMessageW(tb, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+        var buf: [32]u16 = undefined;
+        _ = wide_mod.toWideOrEmpty(&buf, nm);
+        var btn = [1]TBBUTTON{.{ .idCommand = 100, .iString = @bitCast(@intFromPtr(&buf)) }};
+        _ = SendMessageW(tb, w32.TB_ADDBUTTONSW, 1, @bitCast(@intFromPtr(&btn)));
+        tw[i] = vItemWidth(tb, TB_GETITEMRECT, 0);
+    }
+    const t0 = tw[0];
+    const t1 = tw[1];
+    const t2 = tw[2];
+    std.debug.print("RECORD toolbar widths: WWWW={d} &WWWW={d} &&&&&&&&WWWW={d}\n", .{ t0, t1, t2 });
+    try testing.expectEqual(t0, t1); // '&' consumed as a prefix
+    try testing.expect(t2 > t0); // '&&&&&&' is three literal '&'
+    // Tab strip: the same three titles.
+    const tab = verifyChild(parent, cls_tab, 0, 2, 380, 120);
+    try testing.expect(tab != null);
+    for (names, 0..) |nm, i| { // raw text, straight to the strip
+        var tb16: [64]u16 = undefined;
+        var it = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&tb16, nm) };
+        _ = SendMessageW(tab, w32.TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&it)));
+    }
+    const s0 = vItemWidth(tab, TCM_GETITEMRECT, 0);
+    const s1 = vItemWidth(tab, TCM_GETITEMRECT, 1);
+    const s2 = vItemWidth(tab, TCM_GETITEMRECT, 2);
+    std.debug.print("RECORD tab widths: WWWW={d} &WWWW={d} &&&&&&&&WWWW={d}\n", .{ s0, s1, s2 });
+    try testing.expect(s1 == s0 and s2 > s0);
+    // The status bar: one part holding the raw text.
+    var ink_sb: [3]i32 = undefined;
+    for ([_][]const u8{ "WWWW", "&WWWW", "&&&&&&&&&&&&WWWW" }, 0..) |txt, i| {
+        const sb = verifyChild(parent, cls_status, 0, 30 + i, 380, 24);
+        defer _ = DestroyWindow(sb); // one bar at a time: stacked bars would paint over each other's capture
+        var parts = [1]i32{-1};
+        _ = SendMessageW(sb, w32.SB_SETPARTS, 1, @bitCast(@intFromPtr(&parts)));
+        var buf: [16]u16 = undefined;
+        _ = wide_mod.toWideOrEmpty(&buf, txt);
+        _ = SendMessageW(sb, w32.SB_SETTEXTW, 0, @bitCast(@intFromPtr(&buf)));
+        vPump(150);
+        verifyForcePaint(sb);
+        const sp = (try vInkSpan(sb, .{ .left = 3, .top = 4, .right = 200, .bottom = 20 })) orelse {
+            ink_sb[i] = -1;
+            continue;
+        };
+        ink_sb[i] = sp.max_x - sp.min_x;
+    }
+    std.debug.print("RECORD status bar ink span: WWWW={d} &WWWW={d} &&&&&&&&&&&&WWWW={d}\n", .{ ink_sb[0], ink_sb[1], ink_sb[2] });
+    // A capture that painted nothing (-1: a headless paint that did not land) proves nothing; one that did shows the bar parses '&' too.
+    if (ink_sb[0] > 0 and ink_sb[1] > 0 and ink_sb[2] > 0) try testing.expect(ink_sb[1] > ink_sb[0] and ink_sb[2] > ink_sb[1]); // each '&' is a drawn glyph
+    // UI state of a realized button.
+    const b = verifyChild(parent, cls_button, w32.BS_PUSHBUTTON, 3, 80, 24);
+    const ui: usize = @bitCast(SendMessageW(b, WM_QUERYUISTATE, 0, 0));
+    std.debug.print("RECORD WM_QUERYUISTATE(button)=0x{x} (UISF_HIDEACCEL=0x2)\n", .{ui});
+    try testing.expect(ui & 0x2 == 0);
+}
+
+test "M5: a native toolbar button holds the canonical text: marked '&x' as is, '&&' kept, a cleared flag doubles" {
+    var open = prism.Button.init("&Open", &.{});
+    var amp = prism.Button.init("Q&&A", &.{});
+    var lit = prism.Button.init("R&D", &.{});
+    lit.control.mnemonics = false;
+    var kids = [_]*prism.Control{ &open.control, &amp.control, &lit.control };
+    var bar = prism.ToolBar.init(&kids);
+    var w = try Window.open("verify m5 toolbar", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&bar.control);
+    const th = vWidget(&w, .toolbar);
+    try testing.expect(th != null);
+    const want = [_][]const u8{ "&Open", "Q&&A", "R&&D" };
+    for (want, 0..) |wt, i| {
+        var text: [32]u16 = undefined;
+        var id: usize = 0;
+        for (w.widgets[0..w.n_widgets], 0..) |e, k| if (e.hwnd == th and e.control == kids[i]) {
+            id = k + 1;
+        };
+        try testing.expect(id != 0);
+        const len: usize = @intCast(SendMessageW(th, w32.TB_GETBUTTONTEXTW, id, @bitCast(@intFromPtr(&text))));
+        var narrow: [32]u8 = undefined;
+        for (text[0..len], 0..) |c, j| narrow[j] = @intCast(c);
+        try testing.expectEqualStrings(wt, narrow[0..len]);
+    }
+}
+
+test "M5: a checkbox's and a radio's label changed at runtime is pushed by sync, canonical" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var cb = prism.Checkbox.init("Old", false);
+    var rb = prism.RadioButton.init("Old too", 0, &sig);
+    var kids = [_]*prism.Control{ &cb.control, &rb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify m5 relabel", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    var buf: [64]u8 = undefined;
+    cb.label = "&New check";
+    cb.control.needs_render = true;
+    rb.label = "R&&D radio";
+    rb.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&New check", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+    try testing.expectEqualStrings("R&&D radio", vText(verifyLabelHwnd(&w, &rb.control), &buf));
+    cb.control.mnemonics = false;
+    cb.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&&New check", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+}
+
+var v_alt_keys: u32 = 0;
+fn vAltKey(_: *prism.Control, ks: prism.Keystroke) bool {
+    if (prism.mnemonic_router.chordChar(ks) == 'x') {
+        v_alt_keys += 1;
+        return true;
+    }
+    return false;
+}
+
+test "M5: Alt+letter is offered to the ring's focused control first (step 2a); a decline falls to the router" {
+    v_btn_clicks = 0;
+    v_alt_keys = 0;
+    var btn = prism.Button.init("E&xit", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var island = prism.TextBlock.init("island");
+    island.control.on_keystroke = vAltKey;
+    var kids = [_]*prism.Control{ &btn.control, &island.control };
+    var stack = prism.StackPanel.init(&kids);
+    var ring_items = [_]*prism.Control{ &island.control, &btn.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 step2a", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setFocusRing(&ring);
+    _ = SetFocus(w.hwnd);
+    try testing.expect(GetFocus() == w.hwnd);
+    try testing.expect(w.mnemonic('x')); // the focused control took it
+    try testing.expectEqual(@as(u32, 1), v_alt_keys);
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks); // the button's own mnemonic did not run
+    try testing.expect(w.mnemonic('e') == false); // declined by the control, nothing marks 'e'
+    island.control.on_keystroke = null;
+    try testing.expect(w.mnemonic('x')); // no control use: the router clicks the button
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+}
+
+test "M5: a model-side tab change (a bound Signal) moves the native strip and swaps the page on sync" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "One", .content = &a.control }, .{ .title = "Two", .content = &b.control } };
+    var sel = @import("prism").Signal(usize).init(0);
+    var tc = prism.TabControl.init(&pages);
+    try tc.bindSelected(&sel);
+    var w = try Window.open("verify m5 tabsync", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const th = vWidget(&w, .tab);
+    try testing.expect(th != null);
+    try testing.expectEqual(@as(isize, 0), SendMessageW(th, w32.TCM_GETCURSEL, 0, 0));
+    sel.set(1);
+    w.sync();
+    try testing.expectEqual(@as(isize, 1), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+    sel.set(0);
+    w.sync();
+    try testing.expectEqual(@as(isize, 0), SendMessageW(vWidget(&w, .tab), w32.TCM_GETCURSEL, 0, 0));
+}
+
+// ── W2 (01M9V871R): the per-control matrix on the real desktop ───────────────────────────────────────
+
+extern "gdi32" fn GetPixel(HDC, i32, i32) callconv(.winapi) DWORD;
+extern "kernel32" fn CreateFileW([*:0]const u16, DWORD, DWORD, ?*anyopaque, DWORD, DWORD, ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn WriteFile(?*anyopaque, [*]const u8, DWORD, *DWORD, ?*anyopaque) callconv(.winapi) BOOL;
+extern "kernel32" fn CloseHandle(?*anyopaque) callconv(.winapi) BOOL;
+
+/// Where a probe saves its captures (`PRISM_W2_SHOT=<prefix>`), or null: no file is written unless the env var is set.
+fn vShotPrefix(buf: []u8) ?[]const u8 {
+    var wbuf: [260]u16 = undefined;
+    const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_W2_SHOT"), &wbuf, wbuf.len);
+    if (n == 0 or n >= wbuf.len) return null;
+    const len = std.unicode.utf16LeToUtf8(buf, wbuf[0..n]) catch return null;
+    return buf[0..len];
+}
+
+/// A 32-bit top-down BMP of `px` (`0x00RRGGBB`): a probe's picture of what the OS drew, for a person to look at.
+fn vSaveBmp(path: []const u8, px: []const u32, w_px: i32) void {
+    var wpath: [300]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, path) catch return;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x40000000, 0, null, 2, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return;
+    defer _ = CloseHandle(f);
+    const h_px: i32 = @intCast(px.len / @as(usize, @intCast(w_px)));
+    var hdr: [54]u8 = @splat(0);
+    hdr[0] = 'B';
+    hdr[1] = 'M';
+    std.mem.writeInt(u32, hdr[2..6], @intCast(54 + px.len * 4), .little);
+    std.mem.writeInt(u32, hdr[10..14], 54, .little);
+    std.mem.writeInt(u32, hdr[14..18], 40, .little);
+    std.mem.writeInt(i32, hdr[18..22], w_px, .little);
+    std.mem.writeInt(i32, hdr[22..26], -h_px, .little);
+    std.mem.writeInt(u16, hdr[26..28], 1, .little);
+    std.mem.writeInt(u16, hdr[28..30], 32, .little);
+    var wrote: DWORD = 0;
+    _ = WriteFile(f, &hdr, 54, &wrote, null);
+    _ = WriteFile(f, @ptrCast(px.ptr), @intCast(px.len * 4), &wrote, null);
+}
+
+extern "user32" fn GetWindowDC(HWND) callconv(.winapi) HDC;
+extern "gdi32" fn BitBlt(HDC, i32, i32, i32, i32, HDC, i32, i32, DWORD) callconv(.winapi) BOOL;
+
+/// Lay every visible descendant of `parent` over the bitmap `mem` at its place (client px of `top`), reading each from its OWN device context:
+/// what the control painted for itself. (A top-level `PrintWindow` takes a STATIC through `WM_PRINTCLIENT`, which does not draw what the screen
+/// shows, so the picture of a window is its own paint with every child's laid over it.)
+fn vLayerChildren(mem: HDC, top: HWND, parent: HWND, origin: POINT) void {
+    var h = GetWindow(parent, w32.GW_CHILD);
+    // GW_CHILD is the top of the z-order; paint bottom-up.
+    var last: HWND = null;
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDNEXT)) last = h;
+    h = last;
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDPREV)) {
+        if (IsWindowVisible(h) == 0) continue;
+        var r: RECT = undefined;
+        _ = GetWindowRect(h, &r);
+        const dc = GetWindowDC(h);
+        if (dc != null) {
+            _ = BitBlt(mem, r.left - origin.x, r.top - origin.y, r.right - r.left, r.bottom - r.top, dc, 0, 0, 0x00CC0020);
+            _ = ReleaseDC(h, dc);
+        }
+        vLayerChildren(mem, top, h, origin);
+    }
+}
+
+/// The window's client as its own controls painted it, saved as `<PRISM_W2_SHOT><name>.bmp` when that is set.
+fn vShot(w: *Window, name: []const u8) !void {
+    var prefix_buf: [200]u8 = undefined;
+    const prefix = vShotPrefix(&prefix_buf) orelse return;
+    var path_buf: [300]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}{s}.bmp", .{ prefix, name }) catch return;
+    vRepaint(w.hwnd);
+    vPump(250);
+    vRepaint(w.hwnd);
+    var cw: i32 = 0;
+    const px = try vComposeClient(testing.allocator, w.hwnd, &cw);
+    defer testing.allocator.free(px);
+    vSaveBmp(path, px, cw);
+}
+
+/// The client area of `top` as its controls paint themselves: its own paint, each visible descendant's device context over it, `0x00RRGGBB`.
+fn vComposeClient(alloc: std.mem.Allocator, top: HWND, w_out: *i32) ![]u32 {
+    var cr: RECT = undefined;
+    _ = GetClientRect(top, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return error.EmptyClient;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    if (PrintWindow(top, mem, w32.PW_CLIENTONLY | w32.PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    var origin = POINT{ .x = 0, .y = 0 };
+    _ = ClientToScreen(top, &origin);
+    vLayerChildren(mem, top, top, origin);
+    const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    w_out.* = cw;
+    return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
+}
+
+const Matrix2 = struct {
+    arena: std.heap.ArenaAllocator,
+    // text-ish
+    label: prism.TextBlock = undefined,
+    button: prism.Button = undefined,
+    check: prism.Checkbox = undefined,
+    sig: prism.Signal(usize) = undefined,
+    radio: prism.RadioButton = undefined,
+    edit: prism.TextInput = undefined,
+    combo: prism.ComboBox = undefined,
+    slider: prism.Slider = undefined,
+    progress: prism.ProgressBar = undefined,
+    nud: prism.NumericUpDown = undefined,
+    gb_inner: prism.TextBlock = undefined,
+    group: prism.GroupBox = undefined,
+    kids_a: [10]*prism.Control = undefined,
+    stack_a: prism.StackPanel = undefined,
+    // list-ish
+    list: prism.List = undefined,
+    area: prism.TextArea = undefined,
+    tree_kids: [2]prism.TreeNode = undefined,
+    tree_roots: [2]prism.TreeNode = undefined,
+    tree: prism.TreeView = undefined,
+    table: prism.TableView = undefined,
+    page_a: prism.TextBlock = undefined,
+    tab_pages: [1]prism.TabPage = undefined,
+    tab: prism.TabControl = undefined,
+    tb_btn: prism.Button = undefined,
+    tool_kids: [1]*prism.Control = undefined,
+    toolbar: prism.ToolBar = undefined,
+    status: prism.StatusBar = undefined,
+    kids_b: [8]*prism.Control = undefined,
+    stack_b: prism.StackPanel = undefined,
+
+    const combo_items = [_][]const u8{ "Apples", "Oranges" };
+    const list_items = [_][]const u8{ "alpha", "beta", "gamma" };
+    const pages_store: [1][]const u8 = .{"One"};
+    const panes = [_][]const u8{ "Ready", "Ln 1" };
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 8 } };
+    const rows = [_][]const []const u8{ &.{ "one", "1" }, &.{ "two", "2" }, &.{ "three", "3" } };
+
+    fn build(m: *Matrix2) !void {
+        const a = m.arena.allocator();
+        m.label = prism.TextBlock.init("A label (STATIC)");
+        m.button = prism.Button.init("Push button", &.{});
+        m.check = prism.Checkbox.init("A check box", true);
+        m.sig = prism.Signal(usize).init(0);
+        m.radio = prism.RadioButton.init("A radio button", 0, &m.sig);
+        m.edit = prism.TextInput.init();
+        m.combo = prism.ComboBox.initNamed("combo", &combo_items);
+        m.slider = try prism.Slider.initRange(0, 10, 1, 4);
+        m.progress = prism.ProgressBar.init("progress");
+        m.progress.setValue(0.6);
+        m.nud = try prism.NumericUpDown.initRange(0, 50, 1, 7);
+        m.gb_inner = prism.TextBlock.init("inside a group");
+        m.group = prism.GroupBox.init("A group box", &m.gb_inner.control);
+        m.kids_a = .{ &m.label.control, &m.button.control, &m.check.control, &m.radio.control, &m.edit.control, &m.combo.control, &m.slider.control, &m.progress.control, &m.nud.control, &m.group.control };
+        m.stack_a = prism.StackPanel.init(&m.kids_a);
+
+        m.list = try prism.List.init(a, &list_items);
+        m.area = prism.TextArea.init();
+        try m.area.setText("line one\nline two\nline three\nline four\nline five\nline six\nline seven");
+        m.tree_kids = .{ .{ .label = "child 1" }, .{ .label = "child 2" } };
+        m.tree_roots = .{ .{ .label = "Root A", .children = &m.tree_kids, .expanded = true }, .{ .label = "Root B" } };
+        m.tree = try prism.TreeView.init(a, &m.tree_roots);
+        m.table = try prism.TableView.init(a, &cols, &rows);
+        m.page_a = prism.TextBlock.init("page one");
+        m.tab_pages = .{.{ .title = "One", .content = &m.page_a.control }};
+        m.tab = prism.TabControl.init(&m.tab_pages);
+        m.tb_btn = prism.Button.init("Tool", &.{});
+        m.tool_kids = .{&m.tb_btn.control};
+        m.toolbar = prism.ToolBar.init(&m.tool_kids);
+        m.status = prism.StatusBar.init(&panes);
+        m.kids_b = .{ &m.list.control, &m.area.control, &m.tree.control, &m.table.control, &m.tab.control, &m.toolbar.control, &m.status.control, &m.status.control };
+        m.stack_b = prism.StackPanel.init(m.kids_b[0..7]);
+    }
+
+    fn styleAll(m: *Matrix2, st: prism.Style) void {
+        for (m.kids_a) |c| c.style = st;
+        for (m.kids_b[0..7]) |c| c.style = st;
+        m.gb_inner.control.style = st;
+        m.page_a.control.style = st;
+        m.tb_btn.control.style = st;
+    }
+};
+
+fn vMatrixRun(tag: []const u8, theme: ?*const prism.Theme, st: prism.Style) !void {
+    defer test_host_colors = null;
+    test_host_colors = null;
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    m.styleAll(st);
+    for ([_]struct { name: []const u8, root: *prism.Control }{ .{ .name = "A", .root = &m.stack_a.control }, .{ .name = "B", .root = &m.stack_b.control } }) |pass| {
+        var w = try Window.openThemed("W2 matrix", 480, 520, theme);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(pass.root);
+        var nb: [64]u8 = undefined;
+        try vShot(&w, try std.fmt.bufPrint(&nb, "{s}-{s}", .{ tag, pass.name }));
+    }
+}
+
+/// A pixel of what `h` painted for itself (its own device context), `0x00RRGGBB`.
+fn vPixel(h: HWND, x: i32, y: i32) u32 {
+    const dc = GetDC(h);
+    defer _ = ReleaseDC(h, dc);
+    return win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+}
+
+/// Does `h` show a pixel near `want` (`0x00RRGGBB`, each channel within `tol`) inside `r` (client px)? Text is antialiased: a glyph's core is the colour,
+/// its edge a blend, so the test is for a pixel that is the colour, not for all of them.
+fn vShows(h: HWND, r: RECT, want: u32, tol: i32) bool {
+    const dc = GetDC(h);
+    defer _ = ReleaseDC(h, dc);
+    var y = r.top;
+    while (y < r.bottom) : (y += 1) {
+        var x = r.left;
+        while (x < r.right) : (x += 1) {
+            const c = win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+            if (@abs(@as(i32, @intCast(c >> 16 & 0xFF)) - @as(i32, @intCast(want >> 16 & 0xFF))) <= tol and
+                @abs(@as(i32, @intCast(c >> 8 & 0xFF)) - @as(i32, @intCast(want >> 8 & 0xFF))) <= tol and
+                @abs(@as(i32, @intCast(c & 0xFF)) - @as(i32, @intCast(want & 0xFF))) <= tol) return true;
+        }
+    }
+    return false;
+}
+
+fn vClientRect(h: HWND) RECT {
+    var r: RECT = undefined;
+    _ = GetClientRect(h, &r);
+    return r;
+}
+
+fn vEntry(w: *Window, kind: prism.WidgetKind) ?WidgetEntry {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == kind) return e;
+    return null;
+}
+
+/// The colour a `Color` token paints as under `theme` on `sys`, `0x00RRGGBB`: what the hooks are expected to hand a control.
+fn vInk(theme: *const prism.Theme, sys: *const prism.SystemColors, st: prism.Style) win32_theme.Ink {
+    return win32_theme.inkFor(theme, sys, st);
+}
+
+fn vSettle(w: *Window) void {
+    vRepaint(w.hwnd);
+    vPump(120);
+    for (w.widgets[0..w.n_widgets]) |e| vRepaint(e.hwnd);
+    vPump(60);
+}
+
+extern "uxtheme" fn GetWindowTheme(HWND) callconv(.winapi) ?*anyopaque;
+extern "user32" fn SetEnvironmentVariableW([*:0]const u16, ?[*:0]const u16) callconv(.winapi) BOOL;
+
+const MatrixHalf = enum { a, b };
+
+/// Open a window on the matrix's text-ish half under `theme`, with `st` on every control, and settle it.
+fn vOpenMatrix(m: *Matrix2, theme: ?*const prism.Theme, st: prism.Style, which: MatrixHalf) !Window {
+    m.styleAll(st);
+    var w = try Window.openThemed("W2 verify", 480, 520, theme);
+    errdefer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(if (which == .a) &m.stack_a.control else &m.stack_b.control);
+    vSettle(&w);
+    return w;
+}
+
+test "W2 (real Windows): no realized child is owner-drawn, under a dark theme, a light one, the system theme and a style" {
+    for ([_]struct { t: ?*const prism.Theme, st: prism.Style }{
+        .{ .t = &prism.theme.default, .st = .{} },
+        .{ .t = &prism.theme.light, .st = .{} },
+        .{ .t = null, .st = .{} },
+        .{ .t = null, .st = .{ .fg = .red, .bg = .blue } },
+    }) |look| {
+        var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+        defer m.arena.deinit();
+        try m.build();
+        for ([_]MatrixHalf{ .a, .b }) |which| {
+            var w = try vOpenMatrix(&m, look.t, look.st, which);
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var seen: usize = 0;
+            for (w.widgets[0..w.n_widgets]) |e| {
+                if (e.owner_draw) continue; // a prism island is its own window class, not a native control
+                var cls_buf: [64]u16 = undefined;
+                const cls = vWinClass(e.hwnd, &cls_buf);
+                const style: u32 = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, w32.GWL_STYLE))));
+                const is = struct {
+                    fn named(got: []const u16, comptime want: []const u8) bool {
+                        return std.mem.eql(u16, got, std.unicode.utf8ToUtf16LeStringLiteral(want));
+                    }
+                };
+                if (is.named(cls, "Button")) try testing.expect(style & 0xF != w32.BS_OWNERDRAW);
+                if (is.named(cls, "ListBox")) try testing.expectEqual(@as(u32, 0), style & 0x30); // LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE
+                if (is.named(cls, "ComboBox")) try testing.expectEqual(@as(u32, 0), style & 0x30); // CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE
+                if (is.named(cls, "SysTabControl32")) try testing.expectEqual(@as(u32, 0), style & 0x2000); // TCS_OWNERDRAWFIXED
+                if (is.named(cls, "Static")) try testing.expect(style & 0x1F != 0xD); // SS_OWNERDRAW
+                seen += 1;
+            }
+            try testing.expect(seen >= 7);
+            // A push button is a plain BS_PUSHBUTTON (or BS_DEFPUSHBUTTON), whatever the window's theme.
+            const bw = vWidget(&w, .button);
+            if (bw != null) try testing.expect(@as(u32, @truncate(@as(usize, @bitCast(GetWindowLongPtrW(bw, w32.GWL_STYLE))))) & 0xF <= 1);
+        }
+    }
+}
+
+test "W2 (real Windows): the hooks reach the paint: a label, an edit and a list box take a set theme, a style over the system theme, and nothing under the OS's own" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    // A set theme: black field, green ink.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        for ([_]prism.WidgetKind{ .label, .edit, .numericupdown }) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expectEqual(want.bg.?, vPixel(e.hwnd, 2, 2));
+        }
+        const lbl = vEntry(&w, .label).?;
+        try testing.expect(vShows(lbl.hwnd, vClientRect(lbl.hwnd), want.fg.?, 10)); // the glyphs
+    }
+    // A style over the system theme: only its fields; here both.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&w.theme, &w.sys, .{ .fg = .red, .bg = .blue });
+        const lbl = vEntry(&w, .label).?;
+        try testing.expectEqual(want.bg.?, vPixel(lbl.hwnd, 2, 2));
+        try testing.expect(vShows(lbl.hwnd, vClientRect(lbl.hwnd), want.fg.?, 10));
+        const ed = vEntry(&w, .edit).?;
+        try testing.expectEqual(want.bg.?, vPixel(ed.hwnd, 4, 4));
+    }
+    // High contrast (emulated: the window reads the host colours from a stand-in): every hook is silent, the OS's own colours show.
+    {
+        defer test_host_colors = null;
+        var hc = prism.theme.classic_system_colors;
+        hc.high_contrast = true;
+        test_host_colors = hc;
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const lbl = vEntry(&w, .label).?;
+        try testing.expectEqual(win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_BTNFACE))), vPixel(lbl.hwnd, 2, 2));
+        const cb = vEntry(&w, .checkbox).?;
+        try testing.expect(!cb.classic); // high contrast keeps the visual style
+        try testing.expect(GetWindowTheme(cb.hwnd) != null);
+    }
+}
+
+test "W2 (real Windows): LVM_GETTEXTCOLOR / TVM_GETTEXTCOLOR read back what the look hands a table and a tree" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    // A set theme.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .b);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        const tbl = vEntry(&w, .table).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETBKCOLOR, 0, 0))))));
+        const tree = vEntry(&w, .tree).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETTEXTCOLOR, 0, 0))))));
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETBKCOLOR, 0, 0))))));
+    }
+    // A style (here, the system theme, so only its fields), then back: setting a new theme re-applies, and the system theme gives the OS's own.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red }, .b);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        const want = vInk(&w.theme, &w.sys, .{ .fg = .red });
+        const tbl = vEntry(&w, .table).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+        // The window changes its look: the colours follow without a re-realize.
+        w.setTheme(&prism.theme.light);
+        const lit = vInk(&prism.theme.light, &w.sys, .{ .fg = .red });
+        try testing.expectEqual(win32_theme.colorrefFromRgb(lit.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETBKCOLOR, 0, 0))))));
+        m.styleAll(.{});
+        w.systemColorsChanged();
+        w.setTheme(&prism.theme.system);
+        // The system theme on a light OS hands nothing (the OS's own text colour); on a dark one, the dark set.
+        const sys_ink = vInk(&prism.theme.system, &w.sys, .{});
+        const expect_fg = if (sys_ink.fg) |f| win32_theme.colorrefFromRgb(f) else GetSysColor(w32.COLOR_WINDOWTEXT);
+        try testing.expectEqual(expect_fg, @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0))))));
+    }
+}
+
+/// What the table-row test saw of one control: the pixel at (x, y) of its own paint.
+fn vLumaAt(h: HWND, x: i32, y: i32) u32 {
+    return vLuma(vPixel(h, x, y));
+}
+
+test "W2 (real Windows): the classic lever: a check box, radio, group box, trackbar and progress bar leave the visual style under a dark theme or a style colour, and keep it on a light unstyled window" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const kinds = [_]prism.WidgetKind{ .checkbox, .radio, .group, .slider, .progress };
+    // Dark theme: all five unthemed.
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for (kinds) |k| try testing.expect(vEntry(&w, k).?.classic);
+        for ([_]prism.WidgetKind{ .checkbox, .group, .slider }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) == null);
+        // The text of an unthemed radio button and check box is the look's ink: the green the visual style would have refused.
+        const ink = vInk(&prism.theme.default, &w.sys, .{}).fg.?;
+        for ([_]prism.WidgetKind{ .radio, .checkbox }) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expect(vShows(e.hwnd, vClientRect(e.hwnd), ink, 10));
+        }
+        // The progress bar took the look's colours: bar = fg, track = bg.
+        const want = vInk(&prism.theme.default, &w.sys, .{});
+        const pb = vEntry(&w, .progress).?;
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.fg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040F, 0, 0)))))); // PBM_GETBARCOLOR
+        try testing.expectEqual(win32_theme.colorrefFromRgb(want.bg.?), @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040E, 0, 0)))))); // PBM_GETBKCOLOR
+        // The trackbar's background is the look's (the hook answers its WM_CTLCOLORSTATIC once it has no visual style).
+        const sl = vEntry(&w, .slider).?;
+        try testing.expectEqual(want.bg.?, vPixel(sl.hwnd, 2, 2));
+        // Back to a light theme with a light scheme: the visual style returns, live.
+        w.setTheme(&prism.theme.light);
+        vSettle(&w);
+        for (kinds) |k| {
+            const e = vEntry(&w, k).?;
+            try testing.expect(!e.classic or k == .checkbox or k == .radio or k == .group);
+        }
+        try testing.expect(GetWindowTheme(vEntry(&w, .slider).?.hwnd) != null);
+        // (A progress bar keeps no theme handle `GetWindowTheme` can see in either state: its colours going back to the system's say it.)
+        const pb2 = vEntry(&w, .progress).?;
+        try testing.expectEqual(w32.CLR_DEFAULT, @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb2.hwnd, 0x040F, 0, 0))))));
+    }
+    // A light theme from the start: the same two keep the visual style, a check box too (black on the window's own colour is what it draws).
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for (kinds) |k| try testing.expect(!vEntry(&w, k).?.classic);
+        for ([_]prism.WidgetKind{ .checkbox, .group, .slider }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) != null); // (a radio button keeps none `GetWindowTheme` can see)
+    }
+    // A style colour over the system theme on a light OS would unstyle them; on this dark one the system set is dark already, so every one is.
+    {
+        var w = try vOpenMatrix(&m, null, .{ .fg = .red, .bg = .blue }, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        for ([_]prism.WidgetKind{ .checkbox, .radio, .group }) |k| try testing.expect(GetWindowTheme(vEntry(&w, k).?.hwnd) == null);
+        try testing.expect(vEntry(&w, .progress).?.classic);
+    }
+}
+
+test "W2 (real Windows): a styled table row and column take their colours through the custom draw, the OS draws the rest and the selected row stays the OS's" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const Pick = struct {
+        fn third(_: *const prism.TableView, row: prism.DataRow, _: ?*anyopaque) prism.Style {
+            return if (row.index() == 2) .{ .fg = .red } else .{};
+        }
+    };
+    m.table.row_style = Pick.third;
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 8, .style = .{ .bg = .blue } } };
+    m.table.columns = &cols;
+    var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .b);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // Light theme (white bg, black fg) except where styled. Row 0 is the cursor row: selected, so the OS's own colours.
+    const tbl = vEntry(&w, .table).?;
+    const red = vInk(&prism.theme.light, &w.sys, .{ .fg = .red }).fg.?;
+    const blue = vInk(&prism.theme.light, &w.sys, .{ .bg = .blue }).bg.?;
+    const base_bg = vInk(&prism.theme.light, &w.sys, .{}).bg.?;
+    var r: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 1, .right = 0, .bottom = 0 }; // row 1, column 1
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&r))) != 0);
+    // Column 1, row 1 (not selected, not the styled row): the column's blue behind its text, away from the glyphs.
+    try testing.expectEqual(blue, vPixel(tbl.hwnd, r.right - 3, r.top + 2));
+    // Column 0 of the same row, just left of column 1: the table's own (white) background.
+    try testing.expectEqual(base_bg, vPixel(tbl.hwnd, r.left - 3, r.top + 2));
+    // The third row's glyphs are red, in column 0 and column 1.
+    var r2: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 2, @bitCast(@intFromPtr(&r2))) != 0);
+    try testing.expect(vShows(tbl.hwnd, r2, red, 40));
+    // The first row's glyphs (selected) are not red.
+    var rs: RECT = .{ .left = w32.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(tbl.hwnd, w32.LVM_GETSUBITEMRECT, 0, @bitCast(@intFromPtr(&rs))) != 0);
+    try testing.expect(!vShows(tbl.hwnd, rs, red, 40));
+}
+
+test "W2 (real Windows): a styled tree row takes its colours through the custom draw" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const Pick = struct {
+        fn child2(_: *const prism.TreeView, node: *const prism.TreeNode, _: ?*anyopaque) prism.Style {
+            return if (std.mem.eql(u8, node.label, "child 2")) .{ .fg = .red, .bg = .blue } else .{};
+        }
+    };
+    m.tree.row_style = Pick.child2;
+    var w = try vOpenMatrix(&m, &prism.theme.light, .{}, .b);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    const tree = vEntry(&w, .tree).?;
+    // Root A (row 0) is the cursor, child 1 is row 1, child 2 is row 2: the third visible item. Find it by walking.
+    var item: HTREEITEM = nextTreeItem(tree.hwnd, w32.TVGN_ROOT, null);
+    item = nextPreorder(tree.hwnd, item); // child 1
+    item = nextPreorder(tree.hwnd, item); // child 2
+    try testing.expect(item != null);
+    var rc: RECT = undefined;
+    @as(*HTREEITEM, @ptrCast(@alignCast(&rc))).* = item; // TVM_GETITEMRECT takes the HTREEITEM in the RECT's first bytes
+    try testing.expect(SendMessageW(tree.hwnd, w32.TVM_GETITEMRECT, 1, @bitCast(@intFromPtr(&rc))) != 0);
+    const red = vInk(&prism.theme.light, &w.sys, .{ .fg = .red }).fg.?;
+    const blue = vInk(&prism.theme.light, &w.sys, .{ .bg = .blue }).bg.?;
+    try testing.expect(vShows(tree.hwnd, rc, red, 40));
+    try testing.expect(vShows(tree.hwnd, rc, blue, 0));
+}
+
+test "W2 (real Windows): the title-bar flag follows a dark theme and stays clear with PRISM_WIN32_NO_DARKMODE=1" {
+    if (dm.titleBarAttr(dm.buildNumber()) == null) return error.SkipZigTest;
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    {
+        var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try testing.expectEqual(@as(?bool, true), dm.readTitleBar(w.hwnd));
+    }
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_NO_DARKMODE");
+    _ = SetEnvironmentVariableW(name, std.unicode.utf8ToUtf16LeStringLiteral("1"));
+    dm.resetForTest();
+    defer {
+        _ = SetEnvironmentVariableW(name, null);
+        dm.resetForTest();
+    }
+    try testing.expect(!dm.available());
+    var w = try vOpenMatrix(&m, &prism.theme.default, .{}, .a);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(w.hwnd)); // the flag stays clear
+    // The controls stay light too: no dark class on the push button, though the colour hooks (documented) still answer.
+    const btn = vEntry(&w, .button).?;
+    try testing.expect(vLumaAt(btn.hwnd, 40, 4) > 200);
+}
+
+/// A pixel of `h` including its non-client area (a scroll bar, a frame), `0x00RRGGBB`.
+fn vWindowPixel(h: HWND, x: i32, y: i32) u32 {
+    const dc = GetWindowDC(h);
+    defer _ = ReleaseDC(h, dc);
+    return win32_theme.rgbFromColorref(GetPixel(dc, x, y));
+}
+
+test "W2 (real Windows): every row of the design's section 4 table, under a dark theme, recorded as seen or not seen" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    const dark = &prism.theme.default; // black field, green ink: a dark theme
+    const want = vInk(dark, &prism.theme.classic_system_colors, .{});
+    const bg = want.bg.?;
+    const out = std.debug.print;
+    var seen: u32 = 0;
+    var not_seen: u32 = 0;
+    const Rec = struct {
+        fn row(name: []const u8, ok: bool, note: []const u8, s: *u32, n: *u32) !void {
+            std.debug.print("  [{s}] {s}: {s}\n", .{ if (ok) "SEEN" else "FAIL", name, note });
+            if (ok) s.* += 1 else n.* += 1;
+            try testing.expect(ok);
+        }
+        fn not(name: []const u8, why: []const u8, n: *u32) void {
+            std.debug.print("  [NOT SEEN] {s}: {s}\n", .{ name, why });
+            n.* += 1;
+        }
+    };
+    out("\n  -- section 4 table, dark theme (default: green on black), Windows build {d} --\n", .{dm.buildNumber()});
+    // The two halves share the matrix's controls, so each gets its own window in turn.
+    var a = try vOpenMatrix(&m, dark, .{}, .a);
+    var a_open = true;
+    defer if (a_open) {
+        a.close();
+        a.deinit();
+    };
+    Rec.not("prism-drawn islands, popups, cell composites", "covered by the W1 island tests, not part of this matrix", &not_seen);
+    {
+        var cw: i32 = 0;
+        const px = try vCaptureClient(testing.allocator, a.hwnd, &cw);
+        defer testing.allocator.free(px);
+        try Rec.row("window background, layout panels", px[px.len - 1] & 0xFFFFFF == bg, "client corner is the theme's bg", &seen, &not_seen);
+    }
+    try Rec.row("title bar and frame", dm.readTitleBar(a.hwnd) == true, "DwmGetWindowAttribute reads the dark flag", &seen, &not_seen);
+    try Rec.row("STATIC", vPixel(vEntry(&a, .label).?.hwnd, 2, 2) == bg, "bg and fg answered", &seen, &not_seen);
+    try Rec.row("EDIT (single line, and NumericUpDown's buddy)", vPixel(vEntry(&a, .edit).?.hwnd, 4, 4) == bg and vPixel(vEntry(&a, .numericupdown).?.hwnd, 4, 4) == bg, "bg answered; DarkMode_CFD on the field", &seen, &not_seen);
+    try Rec.row("push button", vLumaAt(vEntry(&a, .button).?.hwnd, 40, 4) < 90, "dark by DarkMode_Explorer", &seen, &not_seen);
+    {
+        const cb = vEntry(&a, .combo).?;
+        try Rec.row("combo face", vLumaAt(cb.hwnd, 6, 6) < 90, "dark by DarkMode_CFD", &seen, &not_seen);
+    }
+    {
+        const nud = vEntry(&a, .numericupdown).?;
+        const ok = nud.buddy_hwnd != null and vLumaAt(nud.buddy_hwnd, 6, 6) < 150;
+        try Rec.row("updown spinner", ok, "arrows dark by DarkMode_Explorer", &seen, &not_seen);
+    }
+    {
+        const e = vEntry(&a, .checkbox).?;
+        const g = vEntry(&a, .group).?;
+        const r = vEntry(&a, .radio).?;
+        const ok = e.classic and g.classic and r.classic and vShows(e.hwnd, vClientRect(e.hwnd), want.fg.?, 10);
+        try Rec.row("checkbox, radio, group box", ok, "unthemed (classic rendering); the look's ink on the text", &seen, &not_seen);
+    }
+    try Rec.row("trackbar", vPixel(vEntry(&a, .slider).?.hwnd, 2, 2) == bg, "bg answered once it has no visual style", &seen, &not_seen);
+    {
+        const pb = vEntry(&a, .progress).?;
+        const bar = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(pb.hwnd, 0x040F, 0, 0)))));
+        try Rec.row("progress bar", bar == win32_theme.colorrefFromRgb(want.fg.?) and pb.classic, "unthemed; PBM_SETBARCOLOR / PBM_SETBKCOLOR", &seen, &not_seen);
+    }
+    // The second half.
+    a.close();
+    a.deinit();
+    a_open = false;
+    var bw_val = try vOpenMatrix(&m, dark, .{}, .b);
+    const bw = &bw_val;
+    defer {
+        bw.close();
+        bw.deinit();
+    }
+    {
+        const lb = vEntry(bw, .listbox).?;
+        const r = vClientRect(lb.hwnd);
+        try Rec.row("LISTBOX", vPixel(lb.hwnd, r.right - 12, 3) == bg, "bg answered", &seen, &not_seen);
+        const ta = vEntry(bw, .textarea).?;
+        const tr = vClientRect(ta.hwnd);
+        var wr: RECT = undefined;
+        _ = GetWindowRect(ta.hwnd, &wr);
+        const track_luma = vLuma(vWindowPixel(ta.hwnd, wr.right - wr.left - 8, @divTrunc(tr.bottom, 2)));
+        try Rec.row("scroll bars of a field / list (by theme class)", track_luma < 90, "dark by DarkMode_Explorer (the TextArea's bar)", &seen, &not_seen);
+    }
+    {
+        const tbl = vEntry(bw, .table).?;
+        const lv = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tbl.hwnd, w32.LVM_GETTEXTCOLOR, 0, 0)))));
+        try Rec.row("ListView colours", lv == win32_theme.colorrefFromRgb(want.fg.?), "LVM_GETTEXTCOLOR reads back the look's fg", &seen, &not_seen);
+        const tree = vEntry(bw, .tree).?;
+        const tv = @as(u32, @truncate(@as(usize, @bitCast(SendMessageW(tree.hwnd, w32.TVM_GETBKCOLOR, 0, 0)))));
+        try Rec.row("TreeView colours", tv == win32_theme.colorrefFromRgb(bg), "TVM_GETBKCOLOR reads back the look's bg", &seen, &not_seen);
+        try Rec.row("ListView header", tbl.header_hwnd != null and vLumaAt(tbl.header_hwnd, 4, 4) > 200, "stays light, as documented (no colour hook on the header)", &seen, &not_seen);
+    }
+    Rec.not("ListView / TreeView selection and lines by DarkMode_Explorer", "the class is applied (win32_darkmode.controlClass); the selected row's pixels were not captured", &not_seen);
+    {
+        const tab = vEntry(bw, .tab).?;
+        try Rec.row("tab control", vLumaAt(tab.hwnd, 40, 14) > 200, "stays in the system look: no class, hook or message darkens it", &seen, &not_seen);
+        const sb = vEntry(bw, .statusbar).?;
+        try Rec.row("status bar", vLumaAt(sb.hwnd, 6, 6) > 200, "stays in the system look (SB_SETBKCOLOR would leave black text on dark)", &seen, &not_seen);
+    }
+    Rec.not("standalone scroll bar, tooltip (DarkMode_Explorer)", "the class is applied; neither was on screen in this matrix", &not_seen);
+    Rec.not("toolbar, rebar", "no lever; stays in the system look (not captured: the toolbar was not visible in this matrix)", &not_seen);
+    Rec.not("date / time picker field", "no lever reaches it (no WM_CTLCOLOR, custom draw or dark class), so there is nothing to apply; its drop-down calendar and the month calendar are captured by the N3 and N2 tests", &not_seen);
+    Rec.not("popup menus (setPreferredAppMode + flushMenuThemes)", "applied by applyLook; an open menu is modal and was not captured", &not_seen);
+    Rec.not("menu bar, MessageBox", "system-drawn, stay light by construction; not captured", &not_seen);
+    Rec.not("accent, border, bevel pair, hover, danger on native controls", "no lever, so no capture", &not_seen);
+    out("  -- {d} rows seen, {d} not seen --\n", .{ seen, not_seen });
+}
+
+test "W2 (real Windows): a light theme on a dark OS returns every controlled kind to the light look" {
+    var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer m.arena.deinit();
+    try m.build();
+    var a = try vOpenMatrix(&m, &prism.theme.light, .{}, .a);
+    const light_bg = vInk(&prism.theme.light, &a.sys, .{}).bg.?;
+    try testing.expectEqual(light_bg, vPixel(vEntry(&a, .label).?.hwnd, 2, 2));
+    try testing.expectEqual(light_bg, vPixel(vEntry(&a, .edit).?.hwnd, 4, 4));
+    try testing.expect(vLumaAt(vEntry(&a, .button).?.hwnd, 40, 4) > 200); // the dark class is taken back
+    try testing.expect(vLumaAt(vEntry(&a, .combo).?.hwnd, 6, 6) > 200);
+    try testing.expectEqual(@as(?bool, false), dm.readTitleBar(a.hwnd));
+    a.close();
+    a.deinit();
+}
+
+// ── UI Automation events (U4, 01M9V871W) ────────────────────────────────────────────────────────────────────
+// A real client registers focus, property and structure handlers and the island raises from its snapshot diff: what a screen reader
+// is told when the ring moves or a control changes. The handler runs on UI Automation's own thread; the sender's name is read there
+// (a call back into the provider, answered by the pumping window thread) and logged for the worker to assert on.
+
+const UiaLogEntry = struct {
+    kind: enum { focus, property, structure, automation },
+    id: i32 = 0, // the property id, the structure change type, the event id
+    int: i32 = 0, // an integer new value (a toggle or expand state)
+    real: f64 = 0, // a real new value (a range)
+    name: [48]u8 = undefined,
+    name_len: usize = 0,
+    fn nameStr(self: *const UiaLogEntry) []const u8 {
+        return self.name[0..self.name_len];
+    }
+};
+
+const UiaSink = struct {
+    focus_if: com.IUIAutomationFocusChangedEventHandler = .{ .vtbl = &focus_vtbl },
+    prop_if: com.IUIAutomationPropertyChangedEventHandler = .{ .vtbl = &prop_vtbl },
+    struct_if: com.IUIAutomationStructureChangedEventHandler = .{ .vtbl = &struct_vtbl },
+    event_if: com.IUIAutomationEventHandler = .{ .vtbl = &event_vtbl },
+    log: [64]UiaLogEntry = undefined,
+    ready: [64]std.atomic.Value(bool) = @splat(.init(false)),
+    n: std.atomic.Value(usize) = .init(0),
+
+    fn from(this: *anyopaque, comptime field: []const u8) *UiaSink {
+        const f: *@FieldType(UiaSink, field) = @ptrCast(@alignCast(this));
+        return @fieldParentPtr(field, f);
+    }
+
+    fn put(self: *UiaSink, e: UiaLogEntry, sender: ?*com.IUIAutomationElement) void {
+        var entry = e;
+        if (sender) |s| entry.name_len = uiaName(s, &entry.name).len;
+        const i = self.n.fetchAdd(1, .acq_rel);
+        if (i >= self.log.len) return;
+        self.log[i] = entry;
+        self.ready[i].store(true, .release);
+    }
+
+    /// The number of events logged so far.
+    fn count(self: *const UiaSink) usize {
+        return @min(self.n.load(.acquire), 64);
+    }
+
+    /// Wait (the window thread pumps meanwhile) for an entry of this kind, id and sender name; its index, or null.
+    fn waitFor(self: *UiaSink, kind: @FieldType(UiaLogEntry, "kind"), id: i32, name: []const u8) ?usize {
+        const end = GetTickCount64() + 5000;
+        while (GetTickCount64() < end) {
+            if (self.find(kind, id, name)) |i| return i;
+            Sleep(10);
+        }
+        return self.find(kind, id, name);
+    }
+
+    fn find(self: *UiaSink, kind: @FieldType(UiaLogEntry, "kind"), id: i32, name: []const u8) ?usize {
+        for (0..self.count()) |i| {
+            if (!self.ready[i].load(.acquire)) continue;
+            const e = &self.log[i];
+            if (e.kind == kind and (id < 0 or e.id == id) and (name.len == 0 or std.mem.eql(u8, e.nameStr(), name))) return i;
+        }
+        return null;
+    }
+
+    fn qi(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque, comptime field: []const u8) com.HRESULT {
+        const self = from(this, field);
+        out.* = null;
+        if (iid.eql(&com.IID_IUnknown)) {
+            out.* = &@field(self, field);
+        } else if (iid.eql(&com.IID_IUIAutomationFocusChangedEventHandler)) {
+            out.* = &self.focus_if;
+        } else if (iid.eql(&com.IID_IUIAutomationPropertyChangedEventHandler)) {
+            out.* = &self.prop_if;
+        } else if (iid.eql(&com.IID_IUIAutomationStructureChangedEventHandler)) {
+            out.* = &self.struct_if;
+        } else if (iid.eql(&com.IID_IUIAutomationEventHandler)) {
+            out.* = &self.event_if;
+        } else return com.E_NOINTERFACE;
+        return com.S_OK;
+    }
+    fn addRef(_: *anyopaque) callconv(.winapi) u32 {
+        return 2; // the sink lives on the test's stack, past every handler call
+    }
+    fn release(_: *anyopaque) callconv(.winapi) u32 {
+        return 1;
+    }
+    fn qiFocus(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "focus_if");
+    }
+    fn qiProp(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "prop_if");
+    }
+    fn qiStruct(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "struct_if");
+    }
+    fn qiEvent(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "event_if");
+    }
+    fn onFocus(this: *anyopaque, sender: ?*com.IUIAutomationElement) callconv(.winapi) com.HRESULT {
+        from(this, "focus_if").put(.{ .kind = .focus }, sender);
+        return com.S_OK;
+    }
+    fn onProp(this: *anyopaque, sender: ?*com.IUIAutomationElement, id: i32, v: com.VARIANT) callconv(.winapi) com.HRESULT {
+        var e = UiaLogEntry{ .kind = .property, .id = id };
+        if (v.vt == com.VT_I4) e.int = v.data.l;
+        if (v.vt == com.VT_R8) e.real = v.data.r8;
+        if (v.vt == com.VT_BOOL) e.int = if (v.data.b != 0) 1 else 0;
+        from(this, "prop_if").put(e, sender);
+        return com.S_OK;
+    }
+    fn onStruct(this: *anyopaque, sender: ?*com.IUIAutomationElement, kind: i32, _: ?*com.SAFEARRAY) callconv(.winapi) com.HRESULT {
+        from(this, "struct_if").put(.{ .kind = .structure, .id = kind }, sender);
+        return com.S_OK;
+    }
+    fn onEvent(this: *anyopaque, sender: ?*com.IUIAutomationElement, id: i32) callconv(.winapi) com.HRESULT {
+        from(this, "event_if").put(.{ .kind = .automation, .id = id }, sender);
+        return com.S_OK;
+    }
+
+    const focus_vtbl = com.IUIAutomationFocusChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiFocus, .AddRef = addRef, .Release = release }, .HandleFocusChangedEvent = onFocus };
+    const prop_vtbl = com.IUIAutomationPropertyChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiProp, .AddRef = addRef, .Release = release }, .HandlePropertyChangedEvent = onProp };
+    const struct_vtbl = com.IUIAutomationStructureChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiStruct, .AddRef = addRef, .Release = release }, .HandleStructureChangedEvent = onStruct };
+    const event_vtbl = com.IUIAutomationEventHandler.Vtbl{ .base = .{ .QueryInterface = qiEvent, .AddRef = addRef, .Release = release }, .HandleAutomationEvent = onEvent };
+
+    /// The Text pattern's two events on `top`'s subtree.
+    fn attachText(self: *UiaSink, ui: UiaClient, top: *com.IUIAutomationElement) !void {
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.text_selection_changed, top, com.TreeScope_Subtree, null, &self.event_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.text_changed, top, com.TreeScope_Subtree, null, &self.event_if));
+    }
+
+    /// Register every handler on `top`'s subtree (and focus globally), for the property ids a screen reader follows.
+    fn attach(self: *UiaSink, ui: UiaClient, top: *com.IUIAutomationElement) !void {
+        const props = [_]i32{ uia_prop.name, uia_prop.enabled, uia_prop.value, uia_prop.range_value, uia_prop.toggle_state, uia_prop.expand_state, uia_prop.is_selected };
+        const arr = com.safeArrayOfI4(&props) orelse return error.NoArray;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddFocusChangedEventHandler(ui.au, null, &self.focus_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddPropertyChangedEventHandler(ui.au, top, com.TreeScope_Subtree, null, &self.prop_if, arr));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddStructureChangedEventHandler(ui.au, top, com.TreeScope_Subtree, null, &self.struct_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.element_selected, top, com.TreeScope_Subtree, null, &self.event_if));
+    }
+};
+
+const uia_prop = struct {
+    const name: i32 = 30005;
+    const enabled: i32 = 30010;
+    const value: i32 = 30045;
+    const range_value: i32 = 30047;
+    const toggle_state: i32 = 30086;
+    const expand_state: i32 = 30070;
+    const is_selected: i32 = 30079;
+};
+const uia_evt = struct {
+    const focus: i32 = 20005;
+    const element_selected: i32 = 20012;
+    const text_selection_changed: i32 = 20014;
+    const text_changed: i32 = 20015;
+};
+
+test "uia events: a ring move raises focus, a toggle, an expand and a page raise property changes, an expander's content raises structure" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia events", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        sink: *UiaSink,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            // the client reads the tree first, as a screen reader does, then listens
+            const one = try uiaMust(ui, top.?, "One");
+            defer com.release(one);
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const more = try uiaMust(ui, top.?, "More");
+            defer com.release(more);
+            const pages = try uiaMust(ui, top.?, "Pages");
+            defer com.release(pages);
+            try s.attach(ui, top.?);
+
+            // a ring move: focus changed names the element that took it
+            try testing.expectEqual(com.S_OK, one.vtbl.SetFocus(one));
+            try testing.expect(s.waitFor(.focus, -1, "One") != null);
+
+            // a toggle: ToggleState changed on the checkbox, now on
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            const t = s.waitFor(.property, uia_prop.toggle_state, "Wrap") orelse return error.NoToggleEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[t].int);
+
+            // an expand: ExpandCollapseState changed (expanded), and the content it reveals is a structure change
+            const ec = uiaPattern(com.IUIAutomationExpandCollapsePattern, more, uia_pat.expand, &com.IID_IUIAutomationExpandCollapsePattern) orelse return error.NoExpand;
+            defer com.release(ec);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Expand(ec));
+            const x = s.waitFor(.property, uia_prop.expand_state, "More") orelse return error.NoExpandEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[x].int);
+            try testing.expect(s.waitFor(.structure, com.StructureChange.child_added, "") != null);
+
+            // a page: RangeValue's value changed, the new page
+            const pr = uiaPattern(com.IUIAutomationRangeValuePattern, pages, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(pr);
+            try testing.expectEqual(com.S_OK, pr.vtbl.SetValue(pr, 3));
+            const p = s.waitFor(.property, uia_prop.range_value, "Pages") orelse return error.NoRangeEvent;
+            try testing.expectEqual(@as(f64, 3), s.log[p].real);
+        }
+    };
+    var job = Job{ .sink = &sink, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+// ── UI Automation Text pattern (01M9VPQDG) ──────────────────────────────────────────────────────────────────
+// A real client reads a Console, a TextArea and a TextInput through IUIAutomationTextPattern / IUIAutomationTextRange: by line and by
+// word, moving the caret with Select, and hearing TextChanged and TextSelectionChanged.
+
+fn uiaRangeText(r: *com.IUIAutomationTextRange, buf: []u8) ![]const u8 {
+    var b: ?[*:0]u16 = null;
+    try testing.expectEqual(com.S_OK, r.vtbl.GetText(r, -1, &b));
+    defer com.freeBstr(b);
+    return com.bstrToUtf8(b, buf);
+}
+
+/// A new range collapsed at the start of `doc`.
+fn uiaCollapsed(doc: *com.IUIAutomationTextRange) !*com.IUIAutomationTextRange {
+    var c: ?*com.IUIAutomationTextRange = null;
+    try testing.expectEqual(com.S_OK, doc.vtbl.Clone(doc, &c));
+    try testing.expectEqual(com.S_OK, c.?.vtbl.MoveEndpointByRange(c.?, 1, c.?, 0)); // End to Start
+    return c.?;
+}
+
+const uia_unit = struct {
+    const character: i32 = 0;
+    const word: i32 = 2;
+    const line: i32 = 3;
+    const document: i32 = 6;
+};
+
+const UiaTextFixture = struct {
+    log: prism.Console = undefined,
+    notes: prism.TextArea = undefined,
+    name: prism.TextInput = undefined,
+    secret: prism.TextInput = undefined,
+    kids: [4]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+    card: prism.Card = undefined,
+    ring_items: [3]*prism.Control = undefined,
+    ring: prism.FocusRing = undefined,
+
+    fn init(self: *UiaTextFixture) !void {
+        self.log = prism.Console.init();
+        self.log.control.name = "Log";
+        self.log.appendLine("build started");
+        self.log.appendLine("build ok");
+        self.log.appendLine("last line");
+        self.notes = prism.TextArea.init();
+        self.notes.control.name = "Notes";
+        try self.notes.setText("alpha beta\ngamma delta\nepsilon");
+        self.name = prism.TextInput.init();
+        self.name.control.name = "Name";
+        self.name.setText("ada");
+        self.secret = prism.TextInput.init();
+        self.secret.control.name = "Secret";
+        self.secret.mask = true;
+        self.secret.setText("hunter2");
+        self.kids = .{ &self.log.control, &self.notes.control, &self.name.control, &self.secret.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Text", &self.stack.control);
+        self.ring_items = .{ &self.notes.control, &self.name.control, &self.secret.control };
+        self.ring = prism.FocusRing.init(&self.ring_items);
+    }
+};
+
+test "uia text: a client reads a Console by line and word, moves a TextArea's caret and selection, and hears TextChanged and TextSelectionChanged; a password field has no text" {
+    var fx = UiaTextFixture{};
+    try fx.init();
+    var w = try Window.open("verify uia text", 640, 480);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        fx: *UiaTextFixture,
+        win: *Window,
+        sink: *UiaSink,
+        hwnd: HWND,
+        /// 0: nothing asked; 1: the worker asks the window's thread to print another line; 2: done.
+        req: std.atomic.Value(u32) = .init(0),
+
+        pub fn tick(self: *@This()) void {
+            if (self.req.load(.acquire) != 1) return;
+            self.fx.log.appendLine("later output");
+            self.win.sync();
+            self.req.store(2, .release);
+        }
+
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            var buf: [256]u8 = undefined;
+            var moved: i32 = 0;
+
+            // ── the Console: read-only, one Document of its scrollback, caret at the end ──
+            const log = try uiaMust(ui, top.?, "Log");
+            defer com.release(log);
+            const ltp = uiaPattern(com.IUIAutomationTextPattern, log, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ltp);
+            var supported: i32 = -1;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_SupportedTextSelection(ltp, &supported));
+            try testing.expectEqual(@as(i32, 0), supported); // none: a client cannot select in a scrollback
+            var ldoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_DocumentRange(ltp, &ldoc));
+            defer com.release(ldoc.?);
+            try testing.expectEqualStrings("build started\nbuild ok\nlast line\n", try uiaRangeText(ldoc.?, &buf));
+            var enc: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ldoc.?.vtbl.GetEnclosingElement(ldoc.?, &enc));
+            defer com.release(enc.?);
+            try testing.expectEqualStrings("Log", uiaName(enc.?, &buf));
+
+            // by line, forward and back; the empty line the caret sits on closes the document
+            const lr = try uiaCollapsed(ldoc.?);
+            defer com.release(lr);
+            try testing.expectEqual(com.S_OK, lr.vtbl.ExpandToEnclosingUnit(lr, uia_unit.line));
+            try testing.expectEqualStrings("build started\n", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, 1, &moved));
+            try testing.expectEqual(@as(i32, 1), moved);
+            try testing.expectEqualStrings("build ok\n", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, 9, &moved));
+            try testing.expectEqual(@as(i32, 2), moved);
+            try testing.expectEqualStrings("", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, -1, &moved));
+            try testing.expectEqualStrings("", try uiaRangeText(lr, &buf)); // an empty range is an insertion point: it moved back one line start, still empty
+            try testing.expectEqual(com.S_OK, lr.vtbl.ExpandToEnclosingUnit(lr, uia_unit.line));
+            try testing.expectEqualStrings("last line\n", try uiaRangeText(lr, &buf));
+
+            // by word, and by character
+            const wr = try uiaCollapsed(ldoc.?);
+            defer com.release(wr);
+            try testing.expectEqual(com.S_OK, wr.vtbl.ExpandToEnclosingUnit(wr, uia_unit.word));
+            try testing.expectEqualStrings("build ", try uiaRangeText(wr, &buf));
+            try testing.expectEqual(com.S_OK, wr.vtbl.Move(wr, uia_unit.word, 1, &moved));
+            try testing.expectEqualStrings("started\n", try uiaRangeText(wr, &buf));
+            try testing.expectEqual(com.S_OK, wr.vtbl.ExpandToEnclosingUnit(wr, uia_unit.character));
+            try testing.expectEqualStrings("s", try uiaRangeText(wr, &buf));
+
+            // endpoints compare and move; a clone compares equal
+            var cmp: i32 = -9;
+            var dup: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ldoc.?.vtbl.Clone(ldoc.?, &dup));
+            defer com.release(dup.?);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.Compare(dup.?, ldoc.?, &cmp));
+            try testing.expectEqual(@as(i32, 1), cmp);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.MoveEndpointByUnit(dup.?, 0, uia_unit.line, 1, &moved)); // Start by one line
+            try testing.expectEqualStrings("build ok\nlast line\n", try uiaRangeText(dup.?, &buf));
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.Compare(dup.?, ldoc.?, &cmp));
+            try testing.expectEqual(@as(i32, 0), cmp);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.CompareEndpoints(dup.?, 0, ldoc.?, 0, &cmp));
+            try testing.expectEqual(@as(i32, 1), cmp); // its start is after the document's
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.CompareEndpoints(dup.?, 1, ldoc.?, 1, &cmp));
+            try testing.expectEqual(@as(i32, 0), cmp); // the same end
+
+            // geometry: boxes inside the element, one per line the range touches
+            var er: com.Rect = undefined;
+            try testing.expectEqual(com.S_OK, log.vtbl.get_CurrentBoundingRectangle(log, &er));
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.GetBoundingRectangles(dup.?, &rects));
+            var rv: [32]f64 = undefined;
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 8), got.len); // two lines, four numbers each
+            try testing.expect(got[0] >= @as(f64, @floatFromInt(er.left)) and got[1] >= @as(f64, @floatFromInt(er.top)));
+            try testing.expect(got[5] > got[1]); // the second line is lower
+            try testing.expect(got[2] > 0 and got[3] > 0);
+            // a point on the first line finds the first line (screen coordinates, as a magnifier or a mouse review asks)
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.RangeFromPoint(ltp, .{ .x = er.left + 2, .y = er.top + 2 }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.line));
+            try testing.expectEqualStrings("build started\n", try uiaRangeText(at.?, &buf));
+            // selecting in a read-only scrollback is refused, the caret is its end, and a visible range is the lines shown
+            try testing.expect(lr.vtbl.Select(lr) != com.S_OK);
+            var sel: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.GetSelection(ltp, &sel));
+            defer com.release(sel.?);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, sel.?.vtbl.get_Length(sel.?, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            var vis: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.GetVisibleRanges(ltp, &vis));
+            defer com.release(vis.?);
+            try testing.expectEqual(com.S_OK, vis.?.vtbl.get_Length(vis.?, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+
+            // ── listen, then the TextArea: caret and selection set from the client ──
+            try s.attachText(ui, top.?);
+            const notes = try uiaMust(ui, top.?, "Notes");
+            defer com.release(notes);
+            const ntp = uiaPattern(com.IUIAutomationTextPattern, notes, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ntp);
+            try testing.expectEqual(com.S_OK, ntp.vtbl.get_SupportedTextSelection(ntp, &supported));
+            try testing.expectEqual(@as(i32, 1), supported);
+            var ndoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ntp.vtbl.get_DocumentRange(ntp, &ndoc));
+            defer com.release(ndoc.?);
+            try testing.expectEqualStrings("alpha beta\ngamma delta\nepsilon", try uiaRangeText(ndoc.?, &buf));
+
+            const nr = try uiaCollapsed(ndoc.?);
+            defer com.release(nr);
+            try testing.expectEqual(com.S_OK, nr.vtbl.ExpandToEnclosingUnit(nr, uia_unit.word)); // a collapsed range would Move as an insertion point
+            try testing.expectEqual(com.S_OK, nr.vtbl.Move(nr, uia_unit.word, 1, &moved)); // "alpha " -> "beta\n"
+            try testing.expectEqualStrings("beta\n", try uiaRangeText(nr, &buf));
+            const before = s.count();
+            try testing.expectEqual(com.S_OK, nr.vtbl.Select(nr));
+            try testing.expectEqual(@as(usize, 6), self.fx.notes.selRange().?.lo); // the model's own selection
+            try testing.expectEqual(@as(usize, 11), self.fx.notes.selRange().?.hi);
+            try testing.expect(s.waitFor(.automation, uia_evt.text_selection_changed, "Notes") != null);
+            try testing.expect(s.count() > before);
+            try testing.expect(s.find(.automation, uia_evt.text_changed, "Notes") == null); // a selection is not a change of the text
+            var cur: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ntp.vtbl.GetSelection(ntp, &cur));
+            defer com.release(cur.?);
+            var one: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, cur.?.vtbl.GetElement(cur.?, 0, &one));
+            defer com.release(one.?);
+            try testing.expectEqualStrings("beta\n", try uiaRangeText(one.?, &buf));
+
+            // the caret to the start of the next line: a collapsed selection
+            try testing.expectEqual(com.S_OK, nr.vtbl.Move(nr, uia_unit.line, 1, &moved)); // "gamma delta\n"
+            try testing.expectEqual(com.S_OK, nr.vtbl.MoveEndpointByRange(nr, 1, nr, 0));
+            try testing.expectEqual(com.S_OK, nr.vtbl.Select(nr));
+            try testing.expect(self.fx.notes.selRange() == null);
+            try testing.expectEqual(@as(usize, 11), self.fx.notes.ed.caret);
+
+            // ── a field: SetValue changes its text (TextChanged) and puts the caret at its end ──
+            const name = try uiaMust(ui, top.?, "Name");
+            defer com.release(name);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, name, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            try testing.expectEqual(com.S_OK, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("grace hopper")));
+            try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Name") != null);
+            const ttp = uiaPattern(com.IUIAutomationTextPattern, name, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ttp);
+            var tdoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ttp.vtbl.get_DocumentRange(ttp, &tdoc));
+            defer com.release(tdoc.?);
+            try testing.expectEqualStrings("grace hopper", try uiaRangeText(tdoc.?, &buf));
+            try testing.expectEqual(com.S_OK, tdoc.?.vtbl.Select(tdoc.?));
+            try testing.expectEqual(@as(usize, 12), self.fx.name.ed.caret);
+            try testing.expectEqual(@as(?usize, 0), self.fx.name.ed.anchor);
+
+            // ── a password field has no Text pattern, and says so ──
+            const secret = try uiaMust(ui, top.?, "Secret");
+            defer com.release(secret);
+            try testing.expect(uiaPattern(com.IUIAutomationTextPattern, secret, uia_pat.text, &com.IID_IUIAutomationTextPattern) == null);
+            var pw: i32 = 0;
+            try testing.expectEqual(com.S_OK, secret.vtbl.get_CurrentIsPassword(secret, &pw));
+            try testing.expectEqual(@as(i32, 1), pw);
+
+            // ── the Console grows: TextChanged on it, and its range sees the new line ──
+            self.req.store(1, .release);
+            const end = GetTickCount64() + 5000;
+            while (self.req.load(.acquire) != 2 and GetTickCount64() < end) Sleep(5);
+            try testing.expectEqual(@as(u32, 2), self.req.load(.acquire));
+            try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Log") != null);
+            try testing.expect(s.find(.automation, uia_evt.text_selection_changed, "Log") == null); // a scrollback has no selection to move
+            var again: ?*com.IUIAutomationTextRange = null; // a range keeps its bytes (the old one is the old document); a fresh one sees the new line
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_DocumentRange(ltp, &again));
+            defer com.release(again.?);
+            try testing.expectEqualStrings("build started\nbuild ok\nlast line\nlater output\n", try uiaRangeText(again.?, &buf));
+        }
+    };
+    var job = Job{ .fx = &fx, .win = &w, .sink = &sink, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+fn uiaNobodyListens() bool {
+    return false;
+}
+
+test "uia events: none is raised, built or logged while no client listens; the same changes raise once one does" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia quiet", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        sink: *UiaSink,
+        island: *uia.Island,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const one = try uiaMust(ui, top.?, "One");
+            defer com.release(one);
+            try s.attach(ui, top.?);
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+
+            // handlers are registered, but the island is told nobody listens: toggles and a ring move raise nothing at all
+            self.island.host.listening = uiaNobodyListens;
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expectEqual(com.S_OK, one.vtbl.SetFocus(one));
+            Sleep(400);
+            try testing.expectEqual(@as(u32, 0), self.island.raised);
+            try testing.expect(s.find(.property, uia_prop.toggle_state, "") == null);
+            // and the table a read sees is still the tree as the last sync left it (marked stale, rebuilt by the read)
+            var st: i32 = -1;
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+
+            // a client is listening again: the next change raises, and only what changed since (not the two toggles missed)
+            self.island.host.listening = uia.clientsListening;
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            const t = s.waitFor(.property, uia_prop.toggle_state, "Wrap") orelse return error.NoToggleEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[t].int);
+            try testing.expect(self.island.raised > 0);
+        }
+    };
+    var job = Job{ .sink = &sink, .island = isl.od_data.?.uiaIsland(isl.hwnd) orelse return error.NoUia, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia events: a popup shell's controls are reachable from the shell, and the top-level window's from its handle" {
+    var fx = UiaFixture{ .card = undefined, .text = undefined, .save = undefined, .remember = undefined };
+    fx.init();
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify uia popup", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var pop = prism.Popup.init(&fx.card.control);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 260, .h = 160 }, null);
+    w.sync();
+    vPump(80);
+    const shell = w.shellHwndFor(&pop.control);
+    try testing.expect(shell != null);
+    const Job = struct {
+        shell: HWND,
+        top: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.shell, &el));
+            defer com.release(el.?);
+            const save = try uiaMust(ui, el.?, "Save");
+            defer com.release(save);
+            const rem = try uiaMust(ui, el.?, "Remember me");
+            defer com.release(rem);
+            try testing.expect(uiaPattern(com.IUIAutomationTogglePattern, rem, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) != null);
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.top, &top));
+            defer com.release(top.?);
+            const lbl = uiaFind(ui, top.?, "main");
+            try testing.expect(lbl != null);
+            if (lbl) |l| com.release(l);
+        }
+    };
+    var job = Job{ .shell = shell, .top = w.hwnd };
+    try uiaOnWorker(&job);
+}
+
+fn vEnv(name: [*:0]const u16, buf: []u8) ?[]const u8 {
+    var wbuf: [300]u16 = undefined;
+    const n = GetEnvironmentVariableW(name, &wbuf, wbuf.len);
+    if (n == 0 or n >= wbuf.len) return null;
+    const len = std.unicode.utf16LeToUtf8(buf, wbuf[0..n]) catch return null;
+    return buf[0..len];
+}
+
+/// Does `<dir>\<name>` exist?
+fn vFileIn(dir: []const u8, name: []const u8) bool {
+    var path: [400]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "{s}\\{s}", .{ dir, name }) catch return false;
+    var wpath: [400]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, p) catch return false;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x80000000, 7, null, 3, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return false;
+    _ = CloseHandle(f);
+    return true;
+}
+
+/// Create `<dir>\<name>` holding `text`.
+fn vWriteIn(dir: []const u8, name: []const u8, text: []const u8) void {
+    var path: [400]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "{s}\\{s}", .{ dir, name }) catch return;
+    var wpath: [400]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, p) catch return;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x40000000, 0, null, 2, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return;
+    defer _ = CloseHandle(f);
+    var wrote: DWORD = 0;
+    _ = WriteFile(f, text.ptr, @intCast(text.len), &wrote, null);
+}
+
+// The window `tools/nvda/win32-nvda-check.sh` reads with a portable NVDA (U4, 01M9V871W): an island (a Card with a button and a checkbox) beside a native
+// radio group in a GroupBox, and a Console of three lines in a Card of its own (read line by line, 01M9VPQDG). Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
+test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_DIR holds no stop file" {
+    var dir_buf: [300]u8 = undefined;
+    const dir = vEnv(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_NVDA_DIR"), &dir_buf) orelse return error.SkipZigTest;
+    var fx = UiaFixture{ .card = undefined, .text = undefined, .save = undefined, .remember = undefined };
+    fx.init();
+    var sig = prism.Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rkids = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rkids);
+    var gb = prism.GroupBox.init("Size", &rstack.control);
+    var log = prism.Console.init(); // read line by line through the Text pattern (01M9VPQDG)
+    log.control.name = "Log";
+    log.appendLine("build started");
+    log.appendLine("build ok");
+    log.appendLine("tests passed");
+    var lkids = [_]*prism.Control{&log.control};
+    var lstack = prism.StackPanel.init(&lkids);
+    var lcard = prism.Card.init("Output", &lstack.control);
+    var kids = [_]*prism.Control{ &fx.card.control, &gb.control, &lcard.control };
+    var root = prism.StackPanel.init(&kids);
+    var items = [_]*prism.Control{ &fx.save.control, &fx.remember.control };
+    var ring = prism.FocusRing.init(&items);
+    var w = try Window.open("prism nvda target", 520, 420);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&root.control);
+    w.setFocusRing(&ring);
+    w.sync();
+    vPump(200);
+    var hb: [64]u8 = undefined;
+    vWriteIn(dir, "target.txt", std.fmt.bufPrint(&hb, "{x}\n", .{@intFromPtr(w.hwnd)}) catch "");
+    const end = GetTickCount64() + 240_000;
+    while (GetTickCount64() < end and !vFileIn(dir, "stop")) vPump(100);
+}
+
+// `PRISM_W2_SHOT=<prefix>` saves the matrix under four looks as `<prefix><look>-A.bmp` / `-B.bmp`: what each native control painted for itself
+// (`vComposeClient`), for a person to look at when the docs table is refreshed. Nothing runs without the variable.
+test "W2 pictures: the control matrix under a dark theme, a light theme, the system theme and a style, saved when PRISM_W2_SHOT is set" {
+    var prefix_buf: [200]u8 = undefined;
+    if (vShotPrefix(&prefix_buf) == null) return error.SkipZigTest;
+    const looks = [_]struct { name: []const u8, t: ?*const prism.Theme, st: prism.Style }{
+        .{ .name = "dark", .t = &prism.theme.default, .st = .{} },
+        .{ .name = "light", .t = &prism.theme.light, .st = .{} },
+        .{ .name = "system", .t = null, .st = .{} },
+        .{ .name = "style", .t = null, .st = .{ .fg = .red, .bg = .blue } },
+    };
+    for (looks) |look| {
+        var m = Matrix2{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+        defer m.arena.deinit();
+        try m.build();
+        for ([_]MatrixHalf{ .a, .b }) |which| {
+            var w = try vOpenMatrix(&m, look.t, look.st, which);
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var nb: [64]u8 = undefined;
+            try vShot(&w, try std.fmt.bufPrint(&nb, "{s}-{s}", .{ look.name, if (which == .a) "A" else "B" }));
+        }
+    }
 }

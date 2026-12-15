@@ -76,8 +76,6 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         buf: [cap]u8 = undefined,
         /// Length, caret and selection anchor over `buf` (`text/edit.zig`).
         ed: edit.State = .{},
-        /// Per-instance foreground override; null ⇒ use `s.theme.color(.fg)`.
-        fg: ?Color = null,
         /// LOG stance (the chat-log contract; both default off, the editor behavior): `follow_tail` tells the native
         /// backend to scroll-to-end after each text push and lets a reader who scrolls to the end pin the view there;
         /// `read_only` realizes the native EDIT read-only and refuses every text-changing key on the software faces.
@@ -117,7 +115,26 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             .text_preedit = preeditFn,
             .text_multiline = multilineFn,
             .native = .{ .widget = widgetFn }, // WidgetKind.textarea (see the file-header doc comment)
+            .semanticCaret = semanticCaretFn,
+            .semanticSelect = semanticSelectFn,
         };
+
+        /// `VTable.semanticCaret`: the caret, the selection anchor and the first visible row, as bytes of `slice()`.
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())) };
+        }
+
+        /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
+        fn semanticSelectFn(c: *Control, lo: usize, hi: usize) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
+            const t = self.slice();
+            const a = unicode.floorScalar(t, @min(lo, t.len));
+            const b = unicode.floorScalar(t, @min(hi, t.len));
+            self.moveCaret(a, false);
+            if (a != b) self.moveCaret(b, true);
+        }
 
         fn multilineFn(_: *const Control) bool {
             return true;
@@ -942,7 +959,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
-            const base: Color = s.theme.contentInk(self.fg, false);
+            const base: Color = s.theme.ink(.{});
             const focused = c.focusLit(s.host_focused);
             const col: Color = if (focused) s.theme.color(.accent) else base;
             const rows: usize = r.h;
@@ -977,11 +994,11 @@ pub fn TextAreaTyped(comptime cap: usize) type {
 
             // 1+2) The recessed field (flat bg fill + SUNKEN frame); `field` is the content rect inside the
             //      bevel + pad.
-            const field = painter.sunkenField(r, theme, m);
+            const field = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
             const bg_rgba = painter.fill(theme, .bg);
 
             // 3) The visible rows, inset by the bevel + pad. fg unfocused, accent focused.
-            const base: Color = theme.contentInk(self.fg, false);
+            const base: Color = theme.ink(.{});
             const focused = c.focusLit(painter.ps.host_focused);
             const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);

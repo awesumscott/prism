@@ -6,4 +6,8 @@ int32_t       prism_list_set_selected(PrismControl* c, uint8_t has_value, uint32
 int32_t       prism_list_bind_selected(PrismControl* c, PrismSignal* sig);   /* PrismSignal must be a u32 signal */
 int32_t       prism_list_unbind_selected(PrismControl* c);
 int32_t       prism_list_on_confirm(PrismControl* c, prism_index_fn fn);    /* Enter, or a click, on a row */
+/* The context request (a right-click or the Menu key / Shift+F10), new at PRISM_ABI_MINOR 3: prism_tableview_on_context's
+ * twin, the same prism_row_context_fn. `row` is the row asked about (a right-clicked row is selected first) or
+ * PRISM_ROW_NONE (the frame, below the rows, a keyboard request with nothing selected). NULL removes the hook. */
+int32_t       prism_list_on_context(PrismControl* c, prism_row_context_fn fn);
 

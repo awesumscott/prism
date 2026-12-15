@@ -30,12 +30,6 @@ public sealed class TextBlock : Control
         }
     }
 
-    /// <summary>prism_textblock_set_fg.</summary>
-    public Color Foreground
-    {
-        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textblock_set_fg(Handle, (byte)value)); }
-    }
-
     /// <summary>prism_textblock_set_wrap: word-wrap to the arranged width (off: one row, clipped).</summary>
     public bool Wrap
     {

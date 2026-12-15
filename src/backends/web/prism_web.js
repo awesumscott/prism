@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 8;
+export const ABI_VERSION = 10;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -261,6 +261,23 @@ class PrismApp {
     return this.x.prism_web_act(key >>> 0, verb, generation >>> 0);
   }
 
+  /** Access-key cues (the canvas underline and the mirror's `aria-keyshortcuts`) on or off; the module's default is on. */
+  mnemonicCues(on) {
+    this.x.prism_web_mnemonic_cues(on ? 1 : 0);
+  }
+
+  /**
+   * The host's colours for the system theme (what a program with no theme of its own paints in): `{ bg, fg, accent, danger, hover,
+   * border, bevelLight, bevelDark }` each 0xRRGGBB, `dark` and `highContrast` booleans (see `readSystemColors`). The surface repaints
+   * on the next frame; nothing is measured again, and a program whose author set a theme does not change.
+   */
+  systemColors(c) {
+    this.x.prism_web_system_colors(
+      c.bg >>> 0, c.fg >>> 0, c.accent >>> 0, c.danger >>> 0, c.hover >>> 0, c.border >>> 0, c.bevelLight >>> 0, c.bevelDark >>> 0,
+      (c.dark ? 1 : 0) | (c.highContrast ? 2 : 0),
+    );
+  }
+
   /** Switch the mirror in the module. Returns whether it is on afterwards. */
   a11y(on) {
     return this.x.prism_web_a11y(on ? 1 : 0) === 1;
@@ -289,23 +306,23 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 4;
+const MIRROR_VERSION = 8;
 /** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
  * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
 const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
 const MIRROR_STATE = Object.freeze({ FOCUSED: 1, DISABLED: 2, CHECKED: 4, SELECTED: 8, EXPANDABLE: 16, EXPANDED: 32 });
-const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4 });
+const MIRROR_FLAG = Object.freeze({ RING: 1, TEXT: 2, HORIZONTAL: 4, STOP: 8, GROUP_HOST: 16 });
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
   10: "tab", 11: "listbox", 12: "statusbar", 13: "tree", 14: "table", 15: "scrollbar", 16: "numericupdown",
-  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip", 21: "scrollviewer",
+  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip", 21: "scrollviewer", 22: "toolbar", 23: "calendar", 24: "datepicker", 25: "timepicker", 26: "separator",
 };
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, text, horizontal, verbs, num,
- * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, stop, group, groupPos, groupSize, mnemonic, groupHost, text, horizontal, verbs, num,
+ * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `stop` is a ring member the ring's Tab stops on and `group` the key of the radio group or ToolBar it belongs to (0 for none; on a `groupHost` node, the key of the radio group it is the `radiogroup` of); `groupPos` / `groupSize` a radio's 1-based place in its group and the group's size (0 for a non-radio); `mnemonic` the char code of the access key that activates the node, 0 for none; `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
  * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
@@ -337,12 +354,17 @@ export function decodeMirror(bytes) {
         if (tag === MIRROR_TAG.TOMB) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, stop: false, group: 0, groupPos: 0, groupSize: 0, mnemonic: 0, groupHost: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
           const st = u8();
           const fl = u8();
+          const glo = u32();
+          node.group = u32() * 4294967296 + glo;
+          node.groupPos = u16();
+          node.groupSize = u16();
+          node.mnemonic = u8();
           node.verbs = u8();
           const numKind = u8();
           if (numKind > 2) return null;
@@ -355,6 +377,8 @@ export function decodeMirror(bytes) {
           node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
           node.state = { focused: !!(st & MIRROR_STATE.FOCUSED), disabled: !!(st & MIRROR_STATE.DISABLED), checked: !!(st & MIRROR_STATE.CHECKED), selected: !!(st & MIRROR_STATE.SELECTED), expanded: st & MIRROR_STATE.EXPANDABLE ? !!(st & MIRROR_STATE.EXPANDED) : null };
           node.ring = !!(fl & MIRROR_FLAG.RING);
+          node.stop = !!(fl & MIRROR_FLAG.STOP);
+          node.groupHost = !!(fl & MIRROR_FLAG.GROUP_HOST);
           node.text = !!(fl & MIRROR_FLAG.TEXT);
           node.horizontal = !!(fl & MIRROR_FLAG.HORIZONTAL);
           node.num = numKind ? num : null;
@@ -421,7 +445,7 @@ export function isContextKey(ev) {
  * The keystroke wire form for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
  * press has none (a lone modifier, F-keys, a chord the page leaves to the browser). `keyMap` is `app.keyMap()`.
  */
-export function translateKey(ev, keyMap) {
+export function translateKey(ev, keyMap, apple = isApplePlatform(globalThis.navigator)) {
   const key = ev.key;
   if (typeof key !== "string" || key === "") return 0;
   const mods = (ev.shiftKey ? MODS.SHIFT : 0) | (ev.ctrlKey ? MODS.CTRL : 0) | (ev.altKey ? MODS.ALT : 0) | (ev.metaKey ? MODS.META : 0);
@@ -432,9 +456,14 @@ export function translateKey(ev, keyMap) {
   if (isContextKey(ev)) return chord("ContextMenu", 0);
   if (NAMED.includes(key)) return chord(key, mods);
   if (Array.from(key).length !== 1) return 0;
-  // Alt+letter is a chord the host declines (design rule 2), not the letter as text; macOS Option's composed
-  // character is not an ASCII letter, so it stays text.
-  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z]$/.test(key)) return 0;
+  // Alt (+Shift) with an ASCII letter or digit is the access-key chord, keyed by the character the layout produced (AZERTY's A
+  // is `KeyA` whatever the physical key); macOS Option's composed character is not ASCII, so it stays text.
+  // An ASCII digit is a chord only from the digit row (`Digit*`): Alt+numpad digits are Windows' Alt-codes (Alt+0233), no access key.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[0-9]$/.test(key) && !/^Digit[0-9]$/.test(ev.code || "")) return 0;
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z0-9]$/.test(key)) return chord((/[0-9]/.test(key) ? "Digit" : "Key") + key.toUpperCase(), mods & ~MODS.META);
+  // Alt with a non-ASCII character off Apple platforms is a non-Latin layout (Cyrillic, Greek): the physical letter or digit key names
+  // the Latin mnemonic, as the host does. Option on Apple composes the character: text.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !apple && key.codePointAt(0) > 0x7f && /^(Key[A-Z]|Digit[0-9])$/.test(ev.code || "")) return chord(ev.code, mods);
   // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
   if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
   // Ctrl alone on a layout whose key types a non-ASCII character (a Cyrillic or Greek layout): the physical letter key, as the
@@ -450,6 +479,20 @@ export function translateKey(ev, keyMap) {
     return 0;
   }
   return key.codePointAt(0);
+}
+
+/** Whether the platform is Apple's (macOS, iOS), where Option+letter is composed text. `nav`: a `navigator`-shaped object. */
+export function isApplePlatform(nav) {
+  const p = (nav && ((nav.userAgentData && nav.userAgentData.platform) || nav.platform)) || "";
+  return /^(Mac|iPhone|iPad|iPod)/i.test(p);
+}
+
+/** An Alt (+Shift) chord with an ASCII letter or digit: a mnemonic, which the page leaves to the browser unless a control takes it. */
+export function isAccessChord(ev, wire) {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey || typeof ev.key !== "string") return false;
+  // a non-Latin layout's character reaches here as the physical key's chord (`translateKey`); on Apple it is text
+  if (/^[0-9]$/.test(ev.key)) return /^Digit[0-9]$/.test(ev.code || "");
+  return /^[A-Za-z]$/.test(ev.key) || (Array.from(ev.key).length === 1 && ev.key.codePointAt(0) > 0x7f && !isText(wire));
 }
 
 /** A wire value that is text (the input element produces it), not a chord. */
@@ -507,7 +550,10 @@ function domSpec(n, parentRole) {
   const k = n.kind;
   const div = (role) => ({ tag: "div", role: role ?? null, range: false });
   switch (n.role) {
-    case "group": return div(n.name ? "group" : null);
+    case "group":
+      if (n.groupHost) return div("radiogroup"); // the named container that holds one radio group (FocusRing.groupHost); it has a name by rule
+      if (k === "toolbar") return div("toolbar"); // a ToolBar: one Tab stop, arrows inside (the roving tabindex is in `write`)
+      return div(n.name ? "group" : null);
     case "region":
       if (k === "progress") return div("progressbar");
       if (k === "tooltip") return div("tooltip");
@@ -565,6 +611,7 @@ export function createMirror(env) {
   Object.assign(root.style, STYLE_BASE, { position: "fixed", left: "0px", top: "0px", width: "0px", height: "0px", overflow: "hidden" });
   (canvas.parentNode || document.body).appendChild(root);
 
+  let parked = false; // see `me.park`
   const entries = new Map(); // key -> { el, sig, node, attrs, text, css }
   const byEl = new Map();
   let model = null;
@@ -626,6 +673,7 @@ export function createMirror(env) {
   const write = (en, n, spec, origin) => {
     const want = {};
     if (spec.role) want.role = spec.role;
+    if (spec.role === "toolbar") want["aria-orientation"] = "horizontal";
     if (spec.range) {
       const ra = rangeAttrs(n);
       want.type = "range"; want.min = ra.min; want.max = ra.max; want.step = ra.step;
@@ -641,6 +689,8 @@ export function createMirror(env) {
       else if (n.kind === "scrollviewer") want["aria-label"] = scrollArea;
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
+      if (spec.role === "radio" && n.groupSize) { want["aria-posinset"] = String(n.groupPos); want["aria-setsize"] = String(n.groupSize); }
+      if (n.mnemonic) want["aria-keyshortcuts"] = "Alt+" + String.fromCharCode(n.mnemonic).toUpperCase(); // not `accesskey`: the browser would bind its own modifier and click the element
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
       if (n.state.expanded != null) want["aria-expanded"] = String(n.state.expanded);
       if (n.kind === "textarea") want["aria-multiline"] = "true";
@@ -656,7 +706,8 @@ export function createMirror(env) {
       else if (leaf && (spec.role === "textbox" || spec.role === "gridcell" || (n.role === "field" && spec.role === "group"))) text = n.value;
     }
     // a ring member, or the node the projection says holds focus (a menu row: the menu owns the keys, not the ring)
-    if ((n.ring || n.state.focused || spec.role === "menu") && !n.tomb) { if (!standing) want.tabindex = "-1"; } // a menu: it takes DOM focus while none of its rows is highlighted
+    // Roving tabindex: 0 only on the member the ring's Tab stops on (the group's one stop for a radio or a toolbar button), -1 on the rest.
+    if ((n.ring || n.state.focused || spec.role === "menu") && !n.tomb) { if (!standing) want.tabindex = n.ring && n.stop && !parked ? "0" : "-1"; } // a menu: it takes DOM focus while none of its rows is highlighted
     if (standing) want["aria-hidden"] = "true";
     setAttrs(en, want);
     if (en.text !== text) { en.el.textContent = text; en.text = text; }
@@ -690,7 +741,7 @@ export function createMirror(env) {
     return keep;
   };
   const place = (parentEl, nodes, parentRole, origin) => {
-    const items = [];
+    const slots = []; // what the parent holds
     for (const n of nodes) {
       const spec = domSpec(n, parentRole);
       // A row owns cells only (ARIA): any other child of a row (a control column's button) sits in a gridcell
@@ -718,20 +769,20 @@ export function createMirror(env) {
         if (cell) byEl.set(box, en);
       }
       seen.add(n.key);
-      items.push({ en, n, spec, old });
+      slots.push({ en, n, spec, old });
     }
     // What is no longer a child goes; what stays out of order moves; the longest run already in order stays.
-    const want = new Set(items.map((it) => it.en.box));
+    const want = new Set(slots.map((it) => it.en.box));
     for (const c of [...parentEl.children]) if (!want.has(c)) c.remove();
     const at = new Map([...parentEl.children].map((c, i) => [c, i]));
-    const keep = stable(items.map((it) => (at.has(it.en.box) ? at.get(it.en.box) : -1)));
+    const keep = stable(slots.map((it) => (at.has(it.en.box) ? at.get(it.en.box) : -1)));
     let ref = null;
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      const el = items[i].en.box;
+    for (let i = slots.length - 1; i >= 0; i -= 1) {
+      const el = slots[i].en.box;
       if (!keep.has(i)) parentEl.insertBefore(el, ref);
       ref = el;
     }
-    for (const { en, n, spec, old } of items) {
+    for (const { en, n, spec, old } of slots) {
       if (old) { old.box.remove(); byEl.delete(old.el); byEl.delete(old.box); }
       en.node = n;
       const org = write(en, n, spec, origin);
@@ -786,6 +837,10 @@ export function createMirror(env) {
   };
 
   me.generation = () => generation;
+  /** Escape left the mirror (focus is out, Tab is the page's again): no member stays in the page's Tab sequence, else the next
+   * Tab would land on the first stop after the blurred element and the demo could never be left. The next focus inside re-arms them. */
+  me.park = () => { if (!parked) { parked = true; if (model) me.apply(model); } };
+  me.unpark = () => { if (parked) { parked = false; if (model) me.apply(model); } };
   /** The element DOM focus belongs on: the module's focused ring member, else the container. */
   me.focusTarget = () => (focused ? focused.el : root);
   /** The focused node that takes text (the page's input element stands for it), or null. */
@@ -879,6 +934,85 @@ export function createMirror(env) {
   return me;
 }
 
+// The CSS system colour each role is read from. The probe element declares `color-scheme: light dark`, so the keywords follow the
+// user's `prefers-color-scheme`, and under forced colours they are the user's palette. Roles with no system colour (`danger`) and the
+// bevel pair are derived in `readSystemColors`.
+const SYSTEM_COLOR_KEYWORDS = { bg: "Canvas", fg: "CanvasText", accent: "Highlight", hover: "LinkText", border: "ButtonBorder", face: "ButtonFace", gray: "GrayText", text: "ButtonText" };
+
+/** `rgb(r, g, b)`, `rgba(...)` or `color(srgb r g b)` as 0xRRGGBB; null for anything else (a keyword the browser does not know computes to nothing). */
+export function parseCssColor(s) {
+  if (typeof s !== "string") return null;
+  let m = /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)/.exec(s);
+  if (m) return ((Math.round(+m[1]) & 255) << 16) | ((Math.round(+m[2]) & 255) << 8) | (Math.round(+m[3]) & 255);
+  m = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(s);
+  if (m) return ((Math.round(+m[1] * 255) & 255) << 16) | ((Math.round(+m[2] * 255) & 255) << 8) | (Math.round(+m[3] * 255) & 255);
+  return null;
+}
+
+const luma = (c) => 0.2126 * ((c >> 16) & 255) + 0.7152 * ((c >> 8) & 255) + 0.0722 * (c & 255);
+
+/**
+ * Read the host's colours off the page: the CSS system colours of a probe element (`Canvas` for the surface, `CanvasText`, `Highlight`
+ * for the accent, `LinkText` for hover, `ButtonBorder`; the bevel pair is the lighter and the darker of `Canvas` and `ButtonFace`, or
+ * `ButtonText` flat under forced colours), `danger` a fixed red (`ButtonText` under forced colours), and the scheme: `prefers-color-scheme`,
+ * or the surface's luminance under forced colours. Returns the object `PrismApp.systemColors` takes. `win` and `doc` default to the page's.
+ */
+export function readSystemColors(win = globalThis.window, doc = globalThis.document) {
+  const probe = doc.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;width:0;height:0;color-scheme:light dark";
+  doc.body.appendChild(probe);
+  const read = (kw) => {
+    probe.style.color = kw;
+    return parseCssColor(win.getComputedStyle(probe).color);
+  };
+  const v = {};
+  try {
+    for (const [k, kw] of Object.entries(SYSTEM_COLOR_KEYWORDS)) v[k] = read(kw);
+  } finally {
+    probe.remove();
+  }
+  const media = (q) => !!(win.matchMedia && win.matchMedia(q).matches);
+  const forced = media("(forced-colors: active)");
+  // A keyword the browser lacks leaves the classic light value of that role.
+  const bg = v.bg ?? 0xF0F0F0, fg = v.fg ?? 0x000000, face = v.face ?? bg;
+  const dark = forced ? luma(bg) < luma(fg) : media("(prefers-color-scheme: dark)");
+  const lighter = luma(bg) >= luma(face) ? bg : face;
+  const darker = lighter === bg ? face : bg;
+  const text = v.text ?? fg;
+  return {
+    bg, fg,
+    accent: v.accent ?? 0x0078D7,
+    danger: forced ? text : dark ? 0xFF6B6B : 0xC00000,
+    hover: v.hover ?? 0x0066CC,
+    border: v.border ?? 0x646464,
+    bevelLight: forced ? text : lighter,
+    bevelDark: forced ? text : (v.gray ?? darker),
+    dark, highContrast: forced,
+  };
+}
+
+/**
+ * Push the page's system colours to `app` now and again whenever `prefers-color-scheme` or `forced-colors` changes. Returns a function
+ * that stops listening.
+ */
+export function watchSystemColors(app, win = globalThis.window, doc = globalThis.document) {
+  const push = () => app.systemColors(readSystemColors(win, doc));
+  push();
+  const stops = [];
+  for (const q of ["(prefers-color-scheme: dark)", "(forced-colors: active)"]) {
+    const mql = win.matchMedia && win.matchMedia(q);
+    if (!mql) continue;
+    if (mql.addEventListener) {
+      mql.addEventListener("change", push);
+      stops.push(() => mql.removeEventListener("change", push));
+    } else if (mql.addListener) {
+      mql.addListener(push);
+      stops.push(() => mql.removeListener(push));
+    }
+  }
+  return () => { for (const f of stops) f(); };
+}
+
 /**
  * Drive `app` from `canvas`. Returns { exited, stop }: `exited` resolves when the program quits or
  * `stop()` is called.
@@ -890,13 +1024,18 @@ export function createMirror(env) {
  * module through `text`. Between `compositionstart` and `compositionend` the composition is forwarded as
  * preedit and drawn by the module; keys are not forwarded: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
+ * System colours (`systemColors`, on): `watchSystemColors` pushes the page's CSS system colours and keeps them current (a program with no
+ * theme paints in them; a program whose author set a theme does not change). Pass `false` to leave the module's built-in set.
+ *
+ * Access-key cues (`mnemonicCues`, on unless the platform is Apple's: Option+letter composes text there): the underline and the mirror's `aria-keyshortcuts`.
+ *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
  * container beside the canvas of keyed elements that mirror the semantic tree (accessibility-web.md).
  * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
  * control is this textarea.
  */
-export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
+export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !isApplePlatform(globalThis.navigator), systemColors = true } = {}) {
   const ctx = canvas.getContext("2d");
   const wantMirror = !(a11y === "off" || a11y === false);
   const mirrorLabel = (a11y && typeof a11y === "object" && a11y.label) || (canvas.getAttribute && canvas.getAttribute("aria-label")) || "Application";
@@ -929,6 +1068,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     resolveExited();
   };
   app.host.onquit = finish;
+  if (systemColors) cleanups.push(watchSystemColors(app));
 
   // Size: the canvas backing store tracks its device-pixel box.
   const applySize = (w, h, dpr) => {
@@ -1123,7 +1263,11 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const release = () => {
     const a = document.activeElement;
     if (ours(a)) a.blur();
+    if (mirror) mirror.park();
   };
+
+  // Option+letter composes text on macOS and no Alt chord arrives, so no access key is advertised there.
+  if (!mnemonicCues) app.mnemonicCues(false);
 
   if (wantMirror) {
     mirror = createMirror({ canvas, app, label: mirrorLabel, labels: a11y && a11y.labels, listen, keyMap, isMoving: () => moving, handOff });
@@ -1166,6 +1310,11 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
         return;
       }
       const verdict = app.translated(wire);
+      if (isAccessChord(e, wire)) { // an Alt chord is the browser's (its menus, Firefox's menu bar) unless a visible control took it
+        if (verdict === TRANSLATED.HANDLED) e.preventDefault();
+        else if (verdict === TRANSLATED.UNCLAIMED) release();
+        return;
+      }
       // A declined arrow keeps its default (the page scrolls) only on the canvas or the mirror container; on a mirror
       // form element it is still prevented, else the browser steps a range and its `input` presses an arrow.
       if (verdict !== TRANSLATED.DECLINED || (e.target !== canvas && e.target !== mirror?.root)) e.preventDefault();
@@ -1249,6 +1398,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     // DOM focus on any mirror element is the host holding the keyboard; one the page did not move there is
     // an assistive technology's, and the ring follows it. Focus moved by a sync or a hand-off is neither.
     listen(mirror.root, "focusin", (e) => {
+      mirror.unpark();
       if (moving || mirror.syncing) return;
       app.focus(true);
       mirror.foreign(e.target);

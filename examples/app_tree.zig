@@ -59,16 +59,16 @@ pub const App = struct {
         self.status = prism.Signal([]const u8).init("status: idle");
 
         self.title = prism.TextBlock.init("the enix annex · prism — one tree, many projections");
-        self.title.fg = .green;
+        self.title.control.style.fg = .green;
 
         App.mkLabel(&self.l_status, "status");
         self.v_status = prism.TextBlock.init("");
         try self.v_status.bindText(&self.status);
-        self.v_status.fg = .cyan;
+        self.v_status.control.style.fg = .cyan;
 
         App.mkLabel(&self.l_uni, "unicode");
         self.v_uni = prism.TextBlock.init("日本 café ☕ 😀 🇺🇸");
-        self.v_uni.fg = .cyan;
+        self.v_uni.control.style.fg = .cyan;
 
         App.mkLabel(&self.l_save, "save");
         self.btn_save = prism.Button.init("Save", &.{.{ .verb = .invoke, .handler = onSave }});
@@ -103,7 +103,7 @@ pub const App = struct {
         self.stack_kids = .{ &self.title.control, &self.grid.control };
         self.stack = prism.StackPanel.init(&self.stack_kids);
         self.border = prism.Border.init(&self.stack.control);
-        self.border.fg = .blue;
+        self.border.control.style.fg = .blue;
 
         self.focus_items = .{ &self.btn_save.control, &self.btn_del.control, &self.cb_wrap.control };
     }

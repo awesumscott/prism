@@ -88,8 +88,6 @@ pub const Stepper = struct {
     /// The step index (0-based, clamped to `[0, idx.count - 1]`) and the step count (always >= 1; written
     /// only by `init` and `setStepCount`), local or read through a bound signal (`bindStep`).
     idx: ClampedIndex,
-    /// Per-instance foreground override. null ⇒ theme `fg`.
-    fg: ?Color = null,
     /// Optional callback on step change.
     on_change: ?*const fn (*Control, step: usize, ctx: ?*anyopaque) void = null,
 
@@ -101,7 +99,7 @@ pub const Stepper = struct {
         self.idx.next(&self.control, .visual, self.on_change);
     }
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -122,6 +120,11 @@ pub const Stepper = struct {
             },
             .idx = ClampedIndex.init(step_count, current),
         };
+    }
+
+    /// `c` as the `Stepper` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Stepper {
+        return core.downcast(Stepper, c);
     }
 
     pub fn currentStep(self: *const Stepper) usize {
@@ -225,7 +228,7 @@ pub const Stepper = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0 or self.idx.count == 0) return;
 
-        const base_fg: Color = s.theme.contentInk(self.fg, false);
+        const base_fg: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const end = r.x +| r.w;
         const cur = self.currentStep();
@@ -269,7 +272,9 @@ pub const Stepper = struct {
         painter.fillRect(r, bg_rgba);
 
         const accent_rgba = painter.fill(theme, .accent);
-        const border_rgba = painter.ink(theme, .border);
+        // Pending markers and incomplete connectors ink `style.fg` (else the border token); done and current keep the
+        // accent cue above the style, as a selected row does.
+        const border_rgba = if (c.style.fg) |f| painter.resolveColor(f, false) else painter.ink(theme, .border);
         const cur = self.currentStep();
 
         const total: u32 = @intCast(@min(self.idx.count, std.math.maxInt(u32)));

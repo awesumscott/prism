@@ -11,6 +11,11 @@
 //            only: CDP); document.activeElement is the page's text element only while the TextInput has focus.
 //   keys     a held arrow key counts 1; blurring the page element holding focus, or moving focus elsewhere in
 //            the page, brings the count back to 0.
+//   mnemonic Alt+P (the Pause button's access key) with the Click me button focused toggles the pause and its keydown is default-prevented,
+//            so the browser raises no menu; Alt+Z, which no control claims, is left to the browser (not prevented). What each browser
+//            did is printed (Firefox's Alt+letter menu bar, Chromium's none on Linux).
+//   syscolors  the page's CSS system colours reach the canvas (the demo runs the system theme): the surface's colour is the page's
+//            Canvas under emulated light and dark schemes, and follows a live prefers-color-scheme change and a forced-colors one (01M9V871S).
 //   escape   Escape on a control that does not claim it moves focus off the canvas, and Tab then reaches the page's
 //            next tab stop (an injected button after the demo) instead of cycling inside the demo.
 //   ime      (Chromium only: CDP Input.imeSetComposition / insertText) a composition in the TextInput inserts
@@ -182,6 +187,30 @@ check('keys', 'a held arrow key counts 1; blurring the focused element, or movin
 		await sleep(150);
 		t.expect((await statusOf(page)).held === 0, `${how}: the late key-up changed the count`);
 	}
+});
+
+check('mnemonic', 'Alt+letter on a visible control\'s access key activates it with the default prevented; an unclaimed one is the browser\'s', async (t) => {
+	const { page } = await t.open({ viewport: { width: 800, height: 600 } });
+	await page.evaluate(() => {
+		window.__alt = [];
+		document.addEventListener('keydown', (e) => { if (e.altKey) setTimeout(() => window.__alt.push([e.key, e.defaultPrevented]), 0); }, false);
+	});
+	// the Click me button holds focus: the picture takes every physical key edge (its held-key count), so it would consume the chord
+	const btn = await rectOf(page, 'Click me');
+	await page.mouse.click(btn.x + btn.w / 2, btn.y + btn.h / 2);
+	const before = await statusOf(page);
+	await page.keyboard.press('Alt+p');
+	const after = await statusWhere(page, (s) => s.paused !== before.paused);
+	t.expect(after.paused !== before.paused, `Alt+P: paused ${before.paused} -> ${after.paused}, wanted a toggle`);
+	await page.keyboard.press('Alt+z');
+	await sleep(150);
+	const seen = await page.evaluate(() => window.__alt);
+	const p = seen.find((e) => e[0] === 'p'), z = seen.find((e) => e[0] === 'z');
+	t.expect(p && p[1] === true, `the claimed Alt+P keydown default-prevented: ${JSON.stringify(seen)}`);
+	t.expect(z && z[1] === false, `the unclaimed Alt+Z keydown left to the browser: ${JSON.stringify(seen)}`);
+	const ks = await page.evaluate(() => [...document.querySelectorAll('[aria-keyshortcuts]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-keyshortcuts')));
+	t.expect(ks.length === 1 && ks[0] === 'Pause=Alt+P', `aria-keyshortcuts: ${JSON.stringify(ks)}`);
+	t.note(`${t.browser}: Alt+P claimed (prevented ${p && p[1]}), Alt+Z unclaimed (prevented ${z && z[1]}); keydowns seen ${JSON.stringify(seen)}`);
 });
 
 check('escape', 'Escape that nothing claims leaves the canvas, and Tab continues through the page', async (t) => {
@@ -587,6 +616,19 @@ check('ax-roles', 'the computed tree carries each control with the role and acce
 	one('region', 'demo rows'); // the Viewer: a focusable stop with a role and the app's own name, not a bare node
 	t.expect(axFind(tree, 'region', 'Scrollable area').length === 0, 'the Viewer shows the page fallback though the app named it');
 	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
+	// the named row of radios is the radiogroup (the host); the toolbar is a toolbar of two buttons
+	one('radiogroup', 'Size');
+	for (const r of ['Small', 'Medium', 'Large']) one('radio', r);
+	one('toolbar');
+	one('button', 'Bold');
+	one('button', 'Italic');
+	const kin = await page.evaluate(() => ({
+		radios: [...document.querySelectorAll('[role=radiogroup][aria-label=Size] > [role=radio]')].map((e) => e.getAttribute('aria-label')).join(),
+		buttons: [...document.querySelectorAll('[role=toolbar] > [role=button]')].map((e) => e.getAttribute('aria-label')).join(),
+		orient: document.querySelector('[role=toolbar]')?.getAttribute('aria-orientation'),
+	}));
+	t.expect(kin.radios === 'Small,Medium,Large', `the radiogroup holds: ${kin.radios}`);
+	t.expect(kin.buttons === 'Bold,Italic' && kin.orient === 'horizontal', `the toolbar holds: ${kin.buttons} (${kin.orient})`);
 	t.expect(axFind(tree, 'gridcell', 'ID').length === 3 && axFind(tree, 'gridcell', 'Name').length === 3, 'the table cells are not three ID and three Name gridcells');
 	t.expect(tree.some((n) => n.role === 'text' && /^keys held: /.test(n.name)), 'the status line is not in the tree as text');
 	// the canvas is aria-hidden: nothing of the tree is its (a second "prism web demo" would be the canvas read through)
@@ -643,9 +685,17 @@ check('ax-states', 'focus follows Tab in the tree; the selected row is selected;
 	t.expect(sel.length === 1 && sel[0].role === 'row' && sel[0].name === 'A-101', `selected: ${sel.map(axDesc).join('; ') || 'nothing'}, wanted row A-101`);
 	const domSel = await page.evaluate(() => [...document.querySelectorAll('[aria-selected]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-selected')).join());
 	t.expect(domSel === 'A-101=true,B-202=false,C-303=false', `the mirror's aria-selected: ${domSel}`);
-	// the demo has no checkbox, disabled node or disclosure: none may claim those states
-	const other = tree.filter((n) => n.st.has('checked') || n.st.has('disabled') || n.st.has('expanded'));
+	// roving tabindex: the radiogroup's one tabbable radio is the checked one, the toolbar's one tabbable button its first
+	const tabs = await page.evaluate(() => ({
+		radios: [...document.querySelectorAll('[role=radio]')].map((e) => e.getAttribute('tabindex')).join(),
+		buttons: [...document.querySelectorAll('[role=toolbar] > [role=button]')].map((e) => e.getAttribute('tabindex')).join(),
+	}));
+	t.expect(tabs.radios === '-1,0,-1', `the radios' tabindex: ${tabs.radios}, wanted -1,0,-1 (the checked radio is the stop)`);
+	t.expect(tabs.buttons === '0,-1', `the toolbar buttons' tabindex: ${tabs.buttons}, wanted 0,-1`);
+	// the demo has no checkbox, disabled node or disclosure; its one checked node is the Medium radio
+	const other = tree.filter((n) => n.st.has('disabled') || n.st.has('expanded') || (n.st.has('checked') && !(n.role === 'radio' && n.name === 'Medium')));
 	t.expect(other.length === 0, `nodes claiming checked, disabled or expanded: ${other.map(axDesc).join('; ')}`);
+	t.expect(axFind(tree, 'radio', 'Medium').every((n) => n.st.has('checked')), 'the Medium radio is not checked in the tree');
 });
 
 check('ax-menu', 'the context menu is a menu of menuitems: a keyboard-opened one has focus on its first item, a pointer-opened one on the menu itself; it leaves the tree on Escape', async (t) => {
@@ -676,6 +726,57 @@ check('ax-menu', 'the context menu is a menu of menuitems: a keyboard-opened one
 	await page.keyboard.press('Escape');
 	const gone = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menu').length === 0);
 	t.expect(axFind(gone, 'menu').length === 0 && axFind(gone, 'menuitem').length === 0, 'the menu is still in the tree after Escape');
+});
+
+// ---- system colours --------------------------------------------------------------------------------------------------
+// The surface's colour: the most frequent pixel of the canvas (the demo's picture and controls are a small part of it), as [r, g, b].
+const surfaceColour = (page) => page.evaluate(() => {
+	const cv = document.getElementById('screen');
+	const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+	const n = new Map();
+	for (let i = 0; i < d.length; i += 4) { const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]; n.set(k, (n.get(k) || 0) + 1); }
+	const top = [...n.entries()].sort((a, b) => b[1] - a[1])[0][0];
+	return [top >> 16, (top >> 8) & 255, top & 255];
+});
+// The page's own `Canvas`, from an element that follows the user's scheme as the page's probe does.
+const canvasKeyword = (page) => page.evaluate(() => {
+	const p = document.createElement('div');
+	p.style.cssText = 'color-scheme: light dark; color: Canvas';
+	document.body.appendChild(p);
+	const m = /(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(getComputedStyle(p).color);
+	p.remove();
+	return [+m[1], +m[2], +m[3]];
+});
+const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+for (const scheme of ['light', 'dark']) {
+	check('syscolors', 'emulated ' + scheme + ': the canvas surface is the page\'s Canvas', async (t) => {
+		const { page } = await t.open({ viewport: { width: 800, height: 600 }, colorScheme: scheme });
+		const want = await canvasKeyword(page);
+		const got = await until(async () => { const c = await surfaceColour(page); return same(c, want) ? c : null; }, 3000) || await surfaceColour(page);
+		t.expect(same(got, want), `surface ${got} for a ${scheme} page whose Canvas is ${want}`);
+		t.expect((lum(got) < 128) === (scheme === 'dark'), `the ${scheme} set is ${lum(got) < 128 ? 'dark' : 'light'}: ${got}`);
+	});
+}
+check('syscolors', 'a live prefers-color-scheme change repaints the surface in the other set', async (t) => {
+	const { page } = await t.open({ viewport: { width: 800, height: 600 }, colorScheme: 'light' });
+	const light = await surfaceColour(page);
+	await page.emulateMedia({ colorScheme: 'dark' });
+	const dark = await until(async () => { const c = await surfaceColour(page); return same(c, light) ? null : c; }, 3000);
+	t.expect(dark && lum(dark) < 128, `after switching to dark the surface is ${dark}, was ${light}`);
+	await page.emulateMedia({ colorScheme: 'light' });
+	const back = await until(async () => { const c = await surfaceColour(page); return same(c, light) ? c : null; }, 3000);
+	t.expect(back, `after switching back the surface is not the light set again (${await surfaceColour(page)})`);
+});
+check('syscolors', 'forced colors: the surface follows the forced Canvas, live', async (t) => {
+	const { page } = await t.open({ viewport: { width: 800, height: 600 }, colorScheme: 'light' });
+	const normal = await surfaceColour(page);
+	try { await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' }); } catch (e) { throw new Skip('forcedColors emulation: ' + String(e.message).split('\n')[0]); }
+	const active = await page.evaluate(() => matchMedia('(forced-colors: active)').matches);
+	if (!active) throw new Skip('this browser does not emulate forced colors');
+	const want = await canvasKeyword(page);
+	const got = await until(async () => { const c = await surfaceColour(page); return same(c, want) ? c : null; }, 3000);
+	t.expect(got, `forced: the surface is ${await surfaceColour(page)}, wanted the forced Canvas ${want} (was ${normal})`);
 });
 
 // ---- runner --------------------------------------------------------------------------------------------------------

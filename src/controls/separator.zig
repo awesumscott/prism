@@ -5,7 +5,7 @@
 //! **Cell render**: horizontal draws `─` (U+2500, or `-` on ascii7) across its full width;
 //! vertical draws `│` (U+2502, or `|`) down its full height, one column wide.
 //!
-//! **Native mapping**: no native widget — a separator is purely visual chrome; `widget` is null.
+//! **Native mapping**: `WidgetKind.separator`; a target that does not realize it draws this control's own render / paint.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -32,9 +32,14 @@ pub const Separator = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — no native widget (purely visual)
-        .native = .owner_draw,
+        // `.separator`: realized by a target that maps it, else an island drawn by this control's own `render` / `paint`.
+        .native = .{ .widget = widgetFn },
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Separator = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .separator = .{ .horizontal = self.orientation == .horizontal } } };
+    }
 
     /// A rule along `o` (`.horizontal` is a row's rule, `.vertical` a column's).
     pub fn init(o: Orientation) Separator {
@@ -49,14 +54,16 @@ pub const Separator = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Separator = @fieldParentPtr("control", c);
+        // A native rule is as thick as the OS's etched edge (`PixelMetrics.separator_thick_*`, win32's `SM_CYEDGE` / `SM_CXEDGE` at the window's DPI).
+        const native = if (ctx.pixel) |m| (if (self.orientation == .horizontal) m.separator_thick_h else m.separator_thick_v) else null;
         return switch (self.orientation) {
             .horizontal => .{
                 .w = avail.w,
-                .h = if (avail.h == 0) 0 else ctx.line_height,
+                .h = if (avail.h == 0) 0 else if (native) |t| @min(t, avail.h) else ctx.line_height,
             },
             .vertical => .{
                 // The etched groove is two pixel columns (dark, lit); one cell in the cell look.
-                .w = if (ctx.pixel != null) @min(2, avail.w) else 1,
+                .w = if (native) |t| @min(t, avail.w) else if (ctx.pixel != null) @min(2, avail.w) else 1,
                 .h = avail.h,
             },
         };
@@ -66,7 +73,7 @@ pub const Separator = struct {
         const self: *const Separator = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const col = s.theme.color(.border);
+        const col = c.style.fg orelse s.theme.color(.border); // `style.fg` is the rule
         const tier = glyphs.current();
         switch (self.orientation) {
             .horizontal => {
@@ -109,7 +116,7 @@ pub const Separator = struct {
         // The etched groove walls: a shadow (dark) line traced by a lit (light) line — the engraved look.
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
-        const dark = bevel.dark; // calculated shadow groove wall
+        const dark = if (c.style.fg) |f| painter.resolveColor(f, true) else bevel.dark; // calculated shadow groove wall; `style.fg` is the rule
         switch (self.orientation) {
             .horizontal => {
                 // Center the 2px groove in the band; dark line on top, lit line just below it.
@@ -150,10 +157,13 @@ test "Separator: avail h=0 → zero height (horizontal)" {
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Separator: not focusable (on_keystroke is null), no native widget" {
+test "Separator: not focusable (on_keystroke is null), maps to WidgetKind.separator with its axis" {
     const sep = Separator.init(.horizontal);
     try testing.expect(!sep.control.takesKeys());
-    try testing.expect(sep.control.nativeWidget() == null);
+    try testing.expectEqual(core.WidgetKind.separator, sep.control.nativeWidget().?.kind());
+    try testing.expect(sep.control.nativeWidget().?.payload.separator.horizontal);
+    const v = Separator.init(.vertical);
+    try testing.expect(!v.control.nativeWidget().?.payload.separator.horizontal);
 }
 
 test "Separator(horizontal): renders a line glyph in border color across its width" {
@@ -281,4 +291,20 @@ test "Separator native (vertical): measures the 2 px groove wide, and both groov
     }
     // The cell look keeps one column.
     try testing.expectEqual(@as(u16, 1), sep.control.measure(.{ .w = 50, .h = 20 }, core.layout.cell).w);
+}
+
+test "Separator native: a host that measured the OS's etched edge (PixelMetrics.separator_thick_*) gets a rule exactly that thick, on its own axis" {
+    const pm = core.PixelMetrics{ .separator_thick_h = 4, .separator_thick_v = 6 };
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    var h = Separator.init(.horizontal);
+    const dh = h.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 50), dh.w);
+    try testing.expectEqual(@as(u16, 4), dh.h);
+    var v = Separator.init(.vertical);
+    const dv = v.control.measure(.{ .w = 50, .h = 20 }, ctx);
+    try testing.expectEqual(@as(u16, 6), dv.w);
+    try testing.expectEqual(@as(u16, 20), dv.h);
+    // Room smaller than the edge: the rule takes what there is; no room at all stays no height.
+    try testing.expectEqual(@as(u16, 3), h.control.measure(.{ .w = 50, .h = 3 }, ctx).h);
+    try testing.expectEqual(@as(u16, 0), h.control.measure(.{ .w = 50, .h = 0 }, ctx).h);
 }

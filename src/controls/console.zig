@@ -102,7 +102,6 @@ pub fn ConsoleTyped(
         /// The IME composition in progress (`VTable.text_preedit`): drawn on the input row at the caret, never in the input.
         preedit: edit.Preedit = .{},
 
-        fg: ?Color = null, // output text; null → theme `.fg`
         prompt_fg: ?Color = null, // prompt string; null → theme `.accent`
 
         const vtable = Control.VTable{
@@ -115,7 +114,47 @@ pub fn ConsoleTyped(
             .text_preedit = preeditFn,
             // widget = null — cell-composite only
             .native = .owner_draw,
+            .semanticText = semanticTextFn,
+            .semanticCaret = semanticCaretFn,
         };
+
+        /// The scrollback's end is the caret (the input row follows the last line), and the view starts at the first scrollback row shown
+        /// (the cell path's window: `r.h - 1` rows ending `scroll_up` lines above the newest).
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.scrollbackCaret(c.rect.h);
+        }
+
+        pub fn scrollbackCaret(self: *const Self, rows_high: u16) core.SemanticCaret {
+            const count = self.lineCount();
+            const view_end: usize = if (self.scroll_up >= count) 0 else count - self.scroll_up;
+            const view_start: usize = view_end -| (@as(usize, rows_high) -| 1);
+            var bytes: usize = 0;
+            var end: usize = 0;
+            for (0..count) |i| {
+                const l = self.ring.get(i).?;
+                if (i == view_start) bytes = end;
+                end += l.len + 1;
+            }
+            if (view_start >= count) bytes = end;
+            if (self.partial) end += self.ring.head().len;
+            return .{ .caret = end, .anchor = end, .view = bytes };
+        }
+
+        /// The scrollback, oldest line first, one per line, then the partial line in progress: what a screen reader (UI Automation's
+        /// Value) reads. The input row is the user's own typing and is not in it.
+        fn semanticTextFn(c: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.writeScrollback(w);
+        }
+
+        pub fn writeScrollback(self: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            for (0..self.ring.count()) |i| {
+                try w.writeAll(self.ring.get(i).?);
+                try w.writeByte('\n');
+            }
+            if (self.partial) try w.writeAll(self.ring.head());
+        }
 
         // ── init ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -441,7 +480,7 @@ pub fn ConsoleTyped(
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
 
-            const base_col: Color = s.theme.contentInk(self.fg, false);
+            const base_col: Color = s.theme.ink(.{});
             const prm_col: Color = self.prompt_fg orelse s.theme.color(.accent);
             const end_x = r.x +| r.w;
 
@@ -501,12 +540,12 @@ pub fn ConsoleTyped(
             const r = pc.r;
 
             // 1) Recessed field fill + the sunken frame (the terminal-pane border); `inner` is content.
-            const inner = painter.sunkenField(r, theme, m);
+            const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
             const lh = @as(u32, painter.ps.metrics.line_height);
             if (lh == 0 or inner.h < lh) return; // no room for even the input row
 
             const bg_rgba = painter.fill(theme, .bg);
-            const base_col: Color = theme.contentInk(self.fg, false);
+            const base_col: Color = theme.ink(.{});
             const base_rgba = painter.resolveColor(base_col, false);
             const prm_col: Color = self.prompt_fg orelse theme.color(.accent);
             const prm_rgba = painter.resolveColor(prm_col, false);
@@ -570,6 +609,23 @@ pub const Console = ConsoleTyped(default_config.max_lines, default_config.line_c
 
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "Console: semanticCaret is the end of the scrollback and the view starts at the first scrollback row shown" {
+    var c = Console.init();
+    c.appendLine("a");
+    c.appendLine("bb");
+    c.appendLine("c");
+    c.appendLine("d");
+    c.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 3 }; // two scrollback rows and the input row
+    const sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 9), sc.caret); // "a\nbb\nc\nd\n"
+    try testing.expectEqual(sc.caret, sc.anchor);
+    try testing.expectEqual(@as(usize, 5), sc.view); // the rows "c" and "d" are shown
+    c.scrollUp(1); // one line back: "bb" and "c"
+    try testing.expectEqual(@as(usize, 2), c.control.vtable.semanticCaret.?(&c.control).view);
+    c.append("par"); // the partial line is part of the text the caret ends
+    try testing.expectEqual(@as(usize, 12), c.control.vtable.semanticCaret.?(&c.control).caret);
+}
 
 test "Console: acceptsText comes with text_caret, on the bottom input row after the prompt and text" {
     var c = Console.init();

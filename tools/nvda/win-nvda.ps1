@@ -4,6 +4,9 @@
 #   win-nvda.ps1 edge <profile dir> <url>        start headed Edge on a throwaway profile; prints the browser process's PID
 #   win-nvda.ps1 kill <profile dir>              end what this check started: our NVDA by image path, our Edge by profile in its command line
 #   win-nvda.ps1 dialogs                         closes any dialog (#32770) owned by our NVDA and prints `dialog <hwnd> of nvda pid <pid>` per dialog (the check fails on any)
+#   win-nvda.ps1 target <exe> <work dir>         start the win32 drive's window (a win32-verify build holding the "nvda target" test) with PRISM_NVDA_DIR set; prints its PID
+#   win-nvda.ps1 stopid <pid>                    end a process this check started (the target)
+#   win-nvda.ps1 locked                          prints 1 while the desktop is locked (LogonUI runs): NVDA then hides every object below the lock screen
 #   win-nvda.ps1 running                         prints the PIDs of any NVDA already running (the check refuses to share the machine with one)
 param([string]$Action, [string]$A, [string]$B)
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -36,6 +39,17 @@ switch ($Action) {
       [void][P.W]::GetWindowThreadProcessId($h, [ref]$owner)
       if ($ids -contains [int]$owner) { "dialog $h of nvda pid $owner"; [void][P.W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
     }
+  }
+  "target" {
+    $env:PRISM_NVDA_DIR = $B
+    $p = Start-Process $A -PassThru -WindowStyle Normal
+    $p.Id
+  }
+  "stopid" {
+    Stop-Process -Id ([int]$A) -Force -ErrorAction SilentlyContinue
+  }
+  "locked" {
+    if (Get-Process logonui -ErrorAction SilentlyContinue) { "1" }
   }
   "running" {
     Get-Process nvda -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }

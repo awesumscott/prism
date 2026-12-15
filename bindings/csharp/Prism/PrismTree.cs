@@ -72,6 +72,23 @@ public sealed class PrismTree : IDisposable
 
     internal bool IsDisposed => _disposed;
 
+    // Depth of the row-style callbacks running FROM a native paint (prism_tree_layout / _frame ...): the paint is walking the tree's
+    // surface and pixel session, so anything that would free or replace either is refused (PRISM_ERR_STATE natively; here, before
+    // the call, so no managed state is touched either).
+    private int _drawDepth;
+    internal void EnterDraw() => _drawDepth++;
+    internal void ExitDraw() => _drawDepth--;
+
+    /// <summary><see cref="CheckThread"/>, plus: not from inside a RowStyle callback, where the native tree is mid-paint and
+    /// Layout / Frame / LayoutPixels / FramePixels / SetFocus / SetSystemColors / Dispose would free or rewrite what it is
+    /// drawing. Throws a <see cref="PrismException"/> with <see cref="PrismStatus.State"/>, the code the native export answers.</summary>
+    internal void CheckThreadNotDrawing()
+    {
+        CheckThread();
+        if (_drawDepth > 0)
+            throw new PrismException(PrismStatus.State, "called from inside a RowStyle callback: the tree is being drawn (c-abi.md §9)");
+    }
+
     /// <summary>Bumped by every LayoutPixels (which may reallocate the surface) and by Dispose; a <see
     /// cref="PixelBuffer"/> is valid only while this equals the value it was taken at.</summary>
     internal int PixelGeneration { get; private set; }
@@ -120,9 +137,11 @@ public sealed class PrismTree : IDisposable
 
     public void Layout(ushort w, ushort h)
     {
-        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
+        CheckThreadNotDrawing(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before Layout.");
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout(Handle, Root.Handle, w, h));
+        int status = NativeMethods.prism_tree_layout(Handle, Root.Handle, w, h);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1): rethrow a parked exception before the status
+        PrismException.ThrowIfError(status);
         _lastHeight = h;
     }
 
@@ -130,7 +149,7 @@ public sealed class PrismTree : IDisposable
     /// (nothing does if the tree was clean).</summary>
     public unsafe bool Frame()
     {
-        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
+        CheckThreadNotDrawing(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         byte painted;
         int status = NativeMethods.prism_tree_frame(Handle, &painted);
         // R3 (cabi review 01M1SQ5S3P): rethrow a PARKED exception before checking the native STATUS —
@@ -181,7 +200,7 @@ public sealed class PrismTree : IDisposable
 
     public unsafe void SetFocus(params Control[] controls)
     {
-        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
+        CheckThreadNotDrawing(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         var handles = new nint[controls.Length];
         for (int i = 0; i < controls.Length; i++) handles[i] = controls[i].Handle;
         fixed (nint* p = handles)
@@ -217,10 +236,12 @@ public sealed class PrismTree : IDisposable
     /// instead — it is the incremental one.</summary>
     public void LayoutPixels(ushort width, ushort height, PrismTheme theme = PrismTheme.Native)
     {
-        CheckThread();
+        CheckThreadNotDrawing();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
         PixelGeneration++;
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
+        int status = NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1)
+        PrismException.ThrowIfError(status);
     }
 
     /// <summary><see cref="LayoutPixels(ushort, ushort, PrismTheme)"/> with the host's OWN palette, box
@@ -231,7 +252,7 @@ public sealed class PrismTree : IDisposable
     public unsafe void LayoutPixels(ushort width, ushort height, PixelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        CheckThread();
+        CheckThreadNotDrawing();
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
         if (options.Colors is { } c && c.Length != NativeMethods.PixelColorCount)
             throw new ArgumentException($"PixelOptions.Colors must have exactly {NativeMethods.PixelColorCount} entries (one per role).", nameof(options));
@@ -266,7 +287,9 @@ public sealed class PrismTree : IDisposable
             o.ScrollbarThick = m.ScrollbarThick;
         }
 
-        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px_opts(Handle, Root.Handle, width, height, &o));
+        int status = NativeMethods.prism_tree_layout_px_opts(Handle, Root.Handle, width, height, &o);
+        RethrowIfParked(); // a row-style hook fires while the tree draws (A1)
+        PrismException.ThrowIfError(status);
     }
 
     /// <summary>One incremental frame over the last <see cref="LayoutPixels"/>'d root — the pixel twin
@@ -276,7 +299,7 @@ public sealed class PrismTree : IDisposable
     /// LayoutPixels.</summary>
     public unsafe bool FramePixels()
     {
-        CheckThread();
+        CheckThreadNotDrawing();
         byte painted;
         int status = NativeMethods.prism_tree_frame_px(Handle, &painted);
         RethrowIfParked(); // before ThrowIfError — see Frame's comment
@@ -404,6 +427,19 @@ public sealed class PrismTree : IDisposable
             status = NativeMethods.prism_tree_preedit(Handle, bytes.Length == 0 ? null : p, (nuint)bytes.Length, start, end, &taken);
         PrismException.ThrowIfError(status);
         return taken != 0;
+    }
+
+    /// <summary>Report the host's own colours (c-abi.md §9l, ABI 5.3): what <see cref="PrismTheme.System"/> and every
+    /// <see cref="Color.SysAccent"/>-family cell colour paint in on the pixel seam (the built-in classic light set until
+    /// this is called). Valid before the first LayoutPixels and at any time after; the surface repaints on the next frame
+    /// with no layout pass, so call it again whenever the OS theme, high contrast or light/dark changes. A tree on a fixed
+    /// theme with no such colour repaints the same pixels.</summary>
+    public unsafe void SetSystemColors(SystemColors colors)
+    {
+        CheckThreadNotDrawing();
+        uint* c = stackalloc uint[8] { colors.Bg, colors.Fg, colors.Accent, colors.Danger, colors.Hover, colors.Border, colors.BevelLight, colors.BevelDark };
+        byte flags = (byte)((colors.Dark ? 1 : 0) | (colors.HighContrast ? 2 : 0));
+        PrismException.ThrowIfError(NativeMethods.prism_tree_set_system_colors(Handle, c, flags));
     }
 
     /// <summary>The focused text control's caret rect in surface pixels (c-abi.md §9j), where the host places its IME
@@ -733,7 +769,7 @@ public sealed class PrismTree : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        CheckThread(); // R4 (cabi review 01M1SQ5S3P): every other public method here checks this
+        CheckThreadNotDrawing(); // R4 (cabi review 01M1SQ5S3P): every other public method here checks this
 
         if (Handle != 0)
         {

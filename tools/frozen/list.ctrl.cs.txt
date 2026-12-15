@@ -6,11 +6,12 @@ namespace Prism.Controls;
 
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN list entry — `init(alloc, items)`
 // needs an allocator (like TreeView/TableView), which no ArgKind expresses.
-public sealed class List : Control, IIndexInvoked
+public sealed class List : RowControl, IIndexInvoked, IRowContext
 {
     private UIntSignal? _bound;
     private Action<List, uint>? _confirmed;
     private bool _registered;
+    private Action<List, int?, ushort, ushort>? _context;
 
     public UIntSignal? BoundSignal => _bound;
 
@@ -95,6 +96,22 @@ public sealed class List : Control, IIndexInvoked
         PrismException.ThrowIfError(NativeMethods.prism_list_on_confirm(Handle, Trampolines.IndexFn));
         _registered = true;
     }
+
+    /// <summary>Raised when the user asks for the list's context menu: a right-click or the Menu key / Shift+F10
+    /// (ABI minor 3). <c>row</c> is the row asked about (a right-clicked row is selected first), or null for the frame,
+    /// the blank area below the rows, or a keyboard request with nothing selected. <c>x</c>, <c>y</c> are a point in
+    /// the root's layout space that <see cref="ContextMenu.Open"/> takes as it is. With no handler the request is not
+    /// taken and the platform keeps its default.</summary>
+    public event Action<List, int?, ushort, ushort>? Context
+    {
+        add => AddContextHandler(ref _context, value, SetContextHook);
+        remove => RemoveContextHandler(ref _context, value, SetContextHook);
+    }
+
+    private unsafe void SetContextHook(bool on) =>
+        PrismException.ThrowIfError(NativeMethods.prism_list_on_context(Handle, on ? Trampolines.RowContextFn : null));
+
+    void IRowContext.RaiseContext(int? row, ushort x, ushort y) => _context?.Invoke(this, row, x, y);
 
     void IIndexInvoked.RaiseIndexInvoked(uint index) => _confirmed?.Invoke(this, index);
 }

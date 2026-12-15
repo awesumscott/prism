@@ -13,7 +13,7 @@ import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, chordWire, isText, MODS, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
-  VERB, ACT, createMirror, decodeMirror, rangeAttrs,
+  VERB, ACT, isApplePlatform, createMirror, decodeMirror, rangeAttrs, readSystemColors, parseCssColor,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -164,6 +164,16 @@ class FakeEl {
   }
 }
 
+/** The CSS system colours a light page computes, as `getComputedStyle(...).color` strings. */
+const LIGHT_KEYWORDS = {
+  Canvas: "rgb(255, 255, 255)", CanvasText: "rgb(0, 0, 0)", Highlight: "rgb(0, 117, 255)", LinkText: "rgb(0, 0, 238)",
+  ButtonBorder: "rgb(118, 118, 118)", ButtonFace: "rgb(239, 239, 239)", GrayText: "rgb(109, 109, 109)", ButtonText: "rgb(0, 0, 0)",
+};
+const DARK_KEYWORDS = {
+  Canvas: "rgb(18, 18, 18)", CanvasText: "rgb(255, 255, 255)", Highlight: "rgb(153, 200, 255)", LinkText: "rgb(158, 158, 255)",
+  ButtonBorder: "rgb(133, 133, 133)", ButtonFace: "rgb(107, 107, 107)", GrayText: "rgb(169, 169, 169)", ButtonText: "rgb(255, 255, 255)",
+};
+
 /**
  * The page globals `mount` reaches for, over a fake document, with a manual frame pump: `step(now)` runs
  * the one pending animation frame callback. `restore()` removes the globals.
@@ -183,7 +193,26 @@ function fakeDom(app, ctx) {
   const saved = {};
   const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(g, k); Object.defineProperty(g, k, { value: v, configurable: true, writable: true }); };
   set("document", doc);
-  set("window", { devicePixelRatio: 1 });
+  // The page's CSS system colours and media queries: `sys.colors` maps a keyword to its computed `rgb()`, `sys.media` a query to whether
+  // it matches; `sys.set(query, on)` flips one and fires its `change` listeners as a browser does.
+  const sys = { colors: { ...LIGHT_KEYWORDS }, media: {}, mqls: new Map() };
+  sys.set = (q, on) => { sys.media[q] = on; for (const m of sys.mqls.get(q) ?? []) m.fire(); };
+  set("window", {
+    devicePixelRatio: 1,
+    getComputedStyle: (el) => ({ color: sys.colors[el.style.color] ?? "" }),
+    matchMedia: (q) => {
+      const ls = new Set();
+      const mql = {
+        get matches() { return !!sys.media[q]; },
+        addEventListener: (_t, fn) => ls.add(fn),
+        removeEventListener: (_t, fn) => ls.delete(fn),
+        fire() { for (const fn of [...ls]) fn({ matches: !!sys.media[q] }); },
+      };
+      if (!sys.mqls.has(q)) sys.mqls.set(q, new Set());
+      sys.mqls.get(q).add(mql);
+      return mql;
+    },
+  });
   set("ImageData", RecordedImage);
   set("requestAnimationFrame", (fn) => { pending = fn; return 1; });
   set("cancelAnimationFrame", () => { pending = null; });
@@ -194,7 +223,7 @@ function fakeDom(app, ctx) {
     disconnect() {}
   });
   return {
-    doc, canvas, observers,
+    doc, canvas, observers, sys,
     step(now) { const fn = pending; pending = null; assert.ok(fn, "a frame callback is pending"); fn(now); },
     restore() {
       for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(g, k, d); else delete g[k]; }
@@ -511,7 +540,7 @@ for (const tag of TAGS) {
     assert.ok(table.cases.length > 20);
     const modsOf = (letters) => [...letters].reduce((m, ch) => m | { s: MODS.SHIFT, c: MODS.CTRL, a: MODS.ALT, m: MODS.META }[ch], 0);
     for (const c of table.cases) {
-      const wire = translateKey(c.page, h.keys);
+      const wire = translateKey(c.page, h.keys, !!c.page.apple);
       const e = c.expect;
       if (e === null) assert.equal(wire, 0, c.name);
       else if ("text" in e) assert.equal(wire, e.text, c.name);
@@ -1034,11 +1063,162 @@ for (const tag of TAGS) {
     m.next();
   };
 
+  await mirrorTest("mirror: Alt+letter on a control's access key is handled and default-prevented; on none the browser keeps it (M6, 01M9V871N)", async (m) => {
+    const alt = (code, key, extra = {}) => m.canvas.fire("keydown", { code, key, altKey: true, ...extra });
+    const before = counters(m.app).paused;
+    const miss = alt("KeyZ", "z");
+    assert.equal(miss.defaultPrevented, false, "no control has the Z access key: the press is the browser's (a menu, Firefox's menu bar)");
+    const missDigit = alt("Digit9", "9");
+    assert.equal(missDigit.defaultPrevented, false);
+    const hit = alt("KeyP", "p");
+    assert.equal(hit.defaultPrevented, true, "the Pause button's access key is taken from the browser");
+    m.canvas.fire("keyup", { code: "KeyP", key: "p", altKey: true });
+    m.next();
+    assert.notEqual(counters(m.app).paused, before, "and it activated the button");
+    const shifted = alt("KeyP", "P", { shiftKey: true });
+    assert.equal(shifted.defaultPrevented, true, "Alt+Shift+P is the chord too");
+  });
+
+  await mirrorTest("mirror: a control that an access key activates carries aria-keyshortcuts; cues off removes it (M6, 01M9V871N)", async (m) => {
+    const pause = byLabel(m, "Pause");
+    assert.ok(pause, "the name is the stripped label");
+    assert.equal(pause.attrs["aria-keyshortcuts"], "Alt+P");
+    assert.equal(byLabel(m, "Click me").attrs["aria-keyshortcuts"], undefined, "a label with no access key advertises none");
+    m.app.mnemonicCues(false);
+    m.next(); m.next();
+    assert.equal(byLabel(m, "Pause").attrs["aria-keyshortcuts"], undefined, "cues off: nothing is advertised that is not on the canvas");
+    m.app.mnemonicCues(true);
+    m.next(); m.next();
+    assert.equal(byLabel(m, "Pause").attrs["aria-keyshortcuts"], "Alt+P");
+  });
+
+  await mirrorTest("mirror: Alt+ф on a Cyrillic layout (physical KeyA) is the Latin chord of that key: handled and prevented when a control claims it", async (m) => {
+    const hit = m.canvas.fire("keydown", { code: "KeyP", key: "з", altKey: true }); // Cyrillic з sits on the P key
+    assert.equal(hit.defaultPrevented, true);
+    m.canvas.fire("keyup", { code: "KeyP", key: "з", altKey: true });
+    const miss = m.canvas.fire("keydown", { code: "KeyZ", key: "я", altKey: true });
+    assert.equal(miss.defaultPrevented, false, "no control has the Z access key: the browser's");
+  });
+
+
+  /** The most frequent pixel of the last present: the surface clear, whatever the demo draws on it. */
+  const surfaceOf = (h) => {
+    const img = h.ctx.calls[h.ctx.calls.length - 1].img;
+    const n = new Map();
+    for (let i = 0; i < img.data.length; i += 4) {
+      const k = (img.data[i] << 16) | (img.data[i + 1] << 8) | img.data[i + 2];
+      n.set(k, (n.get(k) ?? 0) + 1);
+    }
+    return [...n.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  };
+
+  await T("system colours: the page's CSS colours are pushed at mount and appear in the canvas pixels", async () => {
+    const m = await bootMounted(tag);
+    assert.equal(surfaceOf(m), 0xFFFFFF, "the demo runs the system theme: its surface is the page's Canvas");
+    m.running.stop();
+    m.dom.restore();
+  });
+
+  await T("system colours: a prefers-color-scheme change pushes again; the repaint changes no layout", async () => {
+    const m = await bootMounted(tag);
+    const semantic = Buffer.from(m.app.semantic());
+    const before = m.ctx.calls.length;
+    m.dom.sys.colors = { ...DARK_KEYWORDS };
+    m.dom.sys.set("(prefers-color-scheme: dark)", true);
+    m.dom.step(2000);
+    assert.equal(m.ctx.calls.length, before + 1, "one repaint");
+    assert.equal(surfaceOf(m), 0x121212, "the dark Canvas");
+    assert.deepEqual(Buffer.from(m.app.semantic()), semantic, "the semantic tree (rects included) is the same: nothing was measured or arranged again");
+    m.dom.sys.colors = { ...LIGHT_KEYWORDS };
+    m.dom.sys.set("(prefers-color-scheme: dark)", false);
+    m.dom.step(2016);
+    assert.equal(surfaceOf(m), 0xFFFFFF, "and back");
+    m.running.stop();
+    m.dom.restore();
+  });
+
+  await T("system colours: a forced-colors change pushes the forced palette; stop() removes the listeners", async () => {
+    const m = await bootMounted(tag);
+    m.dom.sys.colors = { ...DARK_KEYWORDS, Canvas: "rgb(0, 0, 0)", CanvasText: "rgb(255, 255, 0)" };
+    m.dom.sys.set("(forced-colors: active)", true);
+    m.dom.step(2000);
+    assert.equal(surfaceOf(m), 0x000000, "the user's forced Canvas");
+    m.running.stop();
+    const n = m.ctx.calls.length;
+    m.dom.sys.set("(forced-colors: active)", false);
+    assert.equal(m.ctx.calls.length, n, "a stopped page paints nothing");
+    m.dom.restore();
+  });
+
+  await T("system colours: mount with systemColors: false leaves the module's built-in set", async () => {
+    const m = await bootMounted(tag, { systemColors: false });
+    m.dom.sys.colors = { ...DARK_KEYWORDS };
+    m.dom.sys.set("(prefers-color-scheme: dark)", true);
+    assert.equal(surfaceOf(m), 0xF0F0F0, "the classic BTNFACE grey");
+    m.running.stop();
+    m.dom.restore();
+  });
+
+  await T("system colours: a module's prism_web_system_colors export takes 0x00RRGGBB", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    h.pump(1000);
+    const set = { bg: 0x102030, fg: 0xF0E0D0, accent: 1, danger: 2, hover: 3, border: 4, bevelLight: 5, bevelDark: 6, dark: true, highContrast: false };
+    h.app.systemColors(set);
+    assert.ok(h.pump(1016) & FRAME.PAINTED, "painted");
+    assert.equal(surfaceOf(h), 0x102030);
+  });
+
+  await T("readSystemColors: maps the CSS keywords to the roles, derives the bevels and danger, and reads the scheme", async () => {
+    const m = await bootMounted(tag);
+    const win = globalThis.window;
+    const light = readSystemColors(win, m.doc);
+    assert.deepEqual(light, {
+      bg: 0xFFFFFF, fg: 0x000000, accent: 0x0075FF, danger: 0xC00000, hover: 0x0000EE, border: 0x767676,
+      bevelLight: 0xFFFFFF, bevelDark: 0x6D6D6D, dark: false, highContrast: false,
+    });
+    m.dom.sys.colors = { ...DARK_KEYWORDS };
+    m.dom.sys.media["(prefers-color-scheme: dark)"] = true;
+    const dark = readSystemColors(win, m.doc);
+    assert.equal(dark.dark, true);
+    assert.equal(dark.bg, 0x121212);
+    assert.equal(dark.bevelLight, 0x6B6B6B, "the lighter of Canvas and ButtonFace");
+    assert.equal(dark.danger, 0xFF6B6B);
+    m.dom.sys.media["(forced-colors: active)"] = true;
+    const forced = readSystemColors(win, m.doc);
+    assert.equal(forced.highContrast, true);
+    assert.equal(forced.dark, true, "the scheme is the surface's luminance under forced colours");
+    assert.deepEqual([forced.bevelLight, forced.bevelDark, forced.danger], [0xFFFFFF, 0xFFFFFF, 0xFFFFFF], "flat, in the button text colour");
+    m.dom.sys.colors = {};
+    const none = readSystemColors(win, m.doc);
+    assert.equal(none.accent, 0x0078D7, "a keyword the browser lacks leaves the classic role colour");
+    m.running.stop();
+    m.dom.restore();
+  });
+
+  await T("parseCssColor: rgb, rgba, color(srgb) and nothing else", async () => {
+    assert.equal(parseCssColor("rgb(1, 2, 3)"), 0x010203);
+    assert.equal(parseCssColor("rgba(255, 0, 128, 0.5)"), 0xFF0080);
+    assert.equal(parseCssColor("rgb(255 255 0 / 1)"), 0xFFFF00);
+    assert.equal(parseCssColor("color(srgb 1 0.5 0)"), 0xFF8000);
+    assert.equal(parseCssColor(""), null);
+    assert.equal(parseCssColor("Canvas"), null);
+  });
+
+  T("isApplePlatform: Option composes text on Apple platforms, so the page turns the cues off there", () => {
+    assert.equal(isApplePlatform({ platform: "MacIntel" }), true);
+    assert.equal(isApplePlatform({ userAgentData: { platform: "macOS" }, platform: "" }), true);
+    assert.equal(isApplePlatform({ platform: "iPhone" }), true);
+    assert.equal(isApplePlatform({ platform: "Win32" }), false);
+    assert.equal(isApplePlatform({ platform: "Linux x86_64" }), false);
+    assert.equal(isApplePlatform(undefined), false);
+  });
+
   await mirrorTest("mirror: Pause is a role=button element with its name; focused, its box is focusRect; a click on it toggles the pause", async (m) => {
     const pause = byLabel(m, "Pause");
     assert.ok(pause, "the Pause button has an element");
     assert.equal(pause.attrs.role, "button");
-    assert.equal(pause.attrs.tabindex, "-1", "a ring member is focusable, never by Tab");
+    assert.equal(pause.attrs.tabindex, "0", "a ring member the ring's Tab stops on is tabbable");
     assert.equal(m.canvas.attrs["aria-hidden"], "true", "the canvas is out of the tree");
     assert.equal(m.running.a11y.root.attrs["aria-label"], "Application");
     assert.equal(m.running.a11y.root.attrs.role, "group", "never role=application");
@@ -1070,6 +1250,22 @@ for (const tag of TAGS) {
     assert.equal(m.doc.activeElement, byLabel(m, "Pause"));
     press(m, "Tab");
     assert.equal(m.doc.activeElement, byLabel(m, "a frame-rate picture"));
+  });
+
+  await mirrorTest("mirror: the demo's radios sit in the named radiogroup Size with one tabbable radio (the checked one), and its toolbar is role=toolbar with one tabbable button", async (m) => {
+    const radios = ["Small", "Medium", "Large"].map((l) => byLabel(m, l));
+    assert.ok(radios.every((r) => r && r.attrs.role === "radio"), "three role=radio elements");
+    const grp = radios[0].parentNode;
+    assert.equal(grp.attrs.role, "radiogroup", "the radios' parent is a radiogroup");
+    assert.equal(grp.attrs["aria-label"], "Size", "the radiogroup is named by its host");
+    assert.deepEqual(radios.map((r) => [r.attrs["aria-posinset"], r.attrs["aria-setsize"]]), [["1", "3"], ["2", "3"], ["3", "3"]]);
+    assert.ok(radios.every((r) => r.parentNode === grp), "all three in the one group");
+    assert.deepEqual(radios.map((r) => r.attrs.tabindex), ["-1", "0", "-1"], "one tabbable radio: the checked one");
+    assert.deepEqual(radios.map((r) => r.attrs["aria-checked"]), ["false", "true", "false"]);
+    const tb = byLabel(m, "Bold").parentNode;
+    assert.equal(tb.attrs.role, "toolbar");
+    assert.equal(tb.attrs["aria-orientation"], "horizontal");
+    assert.deepEqual(["Bold", "Italic"].map((l) => byLabel(m, l).attrs.tabindex), ["0", "-1"], "the toolbar's first button is its stop until another is focused");
   });
 
   await mirrorTest("mirror: choosing a ContextMenu item (its element removed with the menu) hands DOM focus to the table, not <body> (01M9SQK0P)", async (m) => {
@@ -1582,6 +1778,81 @@ await test("mirror diff: a disclosure's expanded state is aria-expanded; a node 
     assert.equal(open.attrs["aria-expanded"], "true");
     assert.equal(shut.attrs["aria-expanded"], "false");
     assert.equal(leaf.attrs["aria-expanded"], undefined, "a leaf is not a disclosure");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: a named exclusive container is the radiogroup and holds its radios through unnamed intermediates; the roving tabindex follows the stop; a toolbar is role=toolbar", async () => {
+  const r = diffRig();
+  try {
+    const radio = (key, group, pos, size, stop, checked) => r.node(key, "toggle", `r${key}`, [], {
+      kind: "radio", ring: true, stop, group, groupPos: pos, groupSize: size, state: { focused: false, disabled: false, checked, selected: false, expanded: null }, rect: { x: key * 10, y: 0, w: 10, h: 5 },
+    });
+    const tree = (stop) => [r.node(1, "group", "", [
+      r.node(7, "group", "Size", [radio(2, 77, 1, 3, stop === 2, stop === 2), r.node(8, "group", "", [radio(3, 77, 2, 3, stop === 3, stop === 3), radio(4, 77, 3, 3, false, false)])], { group: 77, groupHost: true }),
+      r.node(5, "group", "", [r.node(6, "button", "b", [], { kind: "button", ring: true, stop: true, group: 5 })], { kind: "toolbar" })])];
+    r.show(tree(2));
+    const top = r.mirror.root.children[0];
+    const g77 = top.children[0];
+    assert.equal(g77.attrs.role, "radiogroup");
+    assert.equal(g77.attrs["aria-label"], "Size");
+    assert.equal(g77.children.length, 2, "the radio and the unnamed intermediate");
+    assert.equal(g77.children[1].attrs.role, undefined, "the intermediate is not a group");
+    const radios = [g77.children[0], ...g77.children[1].children];
+    assert.deepEqual(radios.map((c) => c.attrs.role), ["radio", "radio", "radio"]);
+    assert.deepEqual(radios.map((c) => c.attrs.tabindex), ["0", "-1", "-1"]);
+    assert.deepEqual(radios.map((c) => c.attrs["aria-setsize"]), ["3", "3", "3"]);
+    assert.deepEqual(radios.map((c) => c.attrs["aria-posinset"]), ["1", "2", "3"]);
+    assert.equal(top.children[1].attrs.role, "toolbar");
+    assert.equal(top.children[1].attrs["aria-orientation"], "horizontal");
+    assert.equal(top.children[1].children[0].attrs.tabindex, "0");
+    r.show(tree(3));
+    assert.equal(top.children[0], g77, "the group element is reused");
+    assert.deepEqual(radios.map((c) => c.attrs.tabindex), ["-1", "0", "-1"], "the tab stop follows the module's");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: radios in split columns under one host are one radiogroup with the whole group's size; an unnamed group has no radiogroup element and its radios still carry position and size", async () => {
+  const r = diffRig();
+  try {
+    const radio = (key, group, pos, size) => r.node(key, "toggle", `r${key}`, [], {
+      kind: "radio", ring: true, stop: pos === 1, group, groupPos: pos, groupSize: size, rect: { x: key * 10, y: 0, w: 10, h: 5 },
+    });
+    r.show([r.node(1, "group", "", [
+      r.node(2, "group", "Colour", [r.node(3, "group", "", [radio(4, 90, 1, 3), radio(5, 90, 2, 3)]), r.node(6, "group", "", [radio(7, 90, 3, 3)])], { group: 90, groupHost: true }),
+      r.node(8, "group", "", [radio(9, 91, 1, 2), radio(10, 91, 2, 2)]),
+    ])]);
+    const top = r.mirror.root.children[0];
+    const host = top.children[0];
+    assert.equal(host.attrs.role, "radiogroup");
+    assert.equal(host.attrs["aria-label"], "Colour");
+    const split = [...host.children[0].children, ...host.children[1].children];
+    assert.deepEqual(split.map((c) => c.attrs["aria-setsize"]), ["3", "3", "3"], "the whole group's size across both columns");
+    assert.deepEqual(split.map((c) => c.attrs["aria-posinset"]), ["1", "2", "3"]);
+    const loose = top.children[1];
+    assert.equal(loose.attrs.role, undefined, "an unnamed group has no group element");
+    assert.equal(loose.children.length, 2);
+    assert.deepEqual(loose.children.map((c) => [c.attrs.role, c.attrs["aria-posinset"], c.attrs["aria-setsize"]]), [["radio", "1", "2"], ["radio", "2", "2"]]);
+    const walk = (e) => [e.attrs.role, ...e.children.flatMap(walk)];
+    assert.equal(walk(top).filter((x) => x === "radiogroup").length, 1, "one radiogroup in the whole tree");
+  } finally { r.restore(); }
+});
+
+await test("mirror decode: a v7 stream reads as nothing; a v8 header with no nodes reads as empty", () => {
+  const hdr = (v) => { const b = new Uint8Array(16); new DataView(b.buffer).setUint32(0, v, true); return b; };
+  assert.equal(decodeMirror(hdr(7)), null);
+  assert.deepEqual(decodeMirror(hdr(8)).roots, []);
+});
+
+await test("mirror diff: park drops every stop to tabindex -1 (Escape leaves the page's Tab sequence clear); the next focus inside re-arms them", async () => {
+  const r = diffRig();
+  try {
+    r.show([r.node(1, "group", "", [r.node(2, "button", "b", [], { kind: "button", ring: true, stop: true })])]);
+    const b = r.mirror.root.children[0].children[0];
+    assert.equal(b.attrs.tabindex, "0");
+    r.mirror.park();
+    assert.equal(b.attrs.tabindex, "-1");
+    r.mirror.unpark();
+    assert.equal(b.attrs.tabindex, "0");
   } finally { r.restore(); }
 });
 

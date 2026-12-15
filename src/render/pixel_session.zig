@@ -36,8 +36,12 @@ pub const PixelSession = struct {
     pub const Config = struct {
         /// The cell/semantic token set a `paint` body reads. `pixel` must be set for the native look.
         theme: core.Theme = @import("../core/theme.zig").native,
-        /// The truecolor twin. Null derives it from `theme` (`pixelThemeFrom`).
+        /// The truecolor twin. Null derives it from `theme` and `system` (`pixelThemeFromSys`).
         ptheme: ?ps_mod.PixelTheme = null,
+        /// The host's own colours: what `sys_*` cell colours (and `.default` under `theme.system`) resolve to.
+        /// The host owns the struct, rewrites it in place and calls `systemColorsChanged`. Default: the built-in
+        /// classic light set. A `ptheme` given explicitly keeps its own `system`.
+        system: *const core.SystemColors = &@import("../core/theme.zig").classic_system_colors,
         /// A caller palette's eight values, copied into the session so `PixelTheme.palette` (a pointer)
         /// has a lifetime. Null leaves `ptheme.palette` as given.
         palette: ?[8]u32 = null,
@@ -97,6 +101,7 @@ pub const PixelSession = struct {
     /// The cell grid tiling the pixel buffer: blank in the native look, the render target in the cell look.
     cells: ?core.Surface = null,
     host_focused: bool = true,
+    mnemonic_cues: bool = true,
     /// The control the host's composition was handed to (`preedit`); null when none is in progress. Compared by
     /// address only unless it is still in the focus ring, so a control that was freed is never touched.
     preedit_owner: ?*Control = null,
@@ -129,7 +134,7 @@ pub const PixelSession = struct {
             .cfg = cfg,
             .base_theme = cfg.theme,
             .theme = cfg.theme,
-            .ptheme = cfg.ptheme orelse ps_mod.pixelThemeFrom(&cfg.theme),
+            .ptheme = cfg.ptheme orelse ps_mod.pixelThemeFromSys(&cfg.theme, cfg.system),
             .metrics = cfg.metrics,
             .policy = cfg.policy,
             .look = undefined,
@@ -343,6 +348,28 @@ pub const PixelSession = struct {
                 .atlas => ps_mod.font8x16_metrics,
             },
         };
+    }
+
+    /// Show or hide the underline under a marked label's mnemonic character (default on). Off, labels still
+    /// draw stripped. A repaint of the whole tree follows.
+    pub fn setMnemonicCues(self: *PixelSession, on: bool) void {
+        if (self.mnemonic_cues == on) return;
+        self.mnemonic_cues = on;
+        self.root.invalidate(.visual);
+    }
+
+    /// The host rewrote its `SystemColors` in place: re-derive the role colours from them, invalidate the root
+    /// `.visual` and repaint the whole surface. Colours only: no measure pass. A tree on a fixed theme holds no
+    /// `sys_*` colour and repaints the same pixels. Meaningful only when the session was configured from a theme
+    /// (`cfg.ptheme == null`); an explicit `ptheme` keeps its own role colours and only its `system` pointer is read.
+    pub fn systemColorsChanged(self: *PixelSession) void {
+        if (self.cfg.ptheme == null) {
+            const pal = self.ptheme.palette;
+            self.ptheme = ps_mod.pixelThemeFromSys(&self.base_theme, self.cfg.system);
+            self.ptheme.palette = pal;
+        }
+        self.root.invalidate(.visual);
+        self.force = true;
     }
 
     /// Switch the backend policy at runtime: a re-arrange in the new look, repainted whole.
@@ -665,6 +692,7 @@ pub const PixelSession = struct {
             .cell_metrics = self.gridMetrics(),
             .backend_policy = self.policy,
             .host_focused = self.host_focused,
+            .mnemonic_cues = self.mnemonic_cues,
         };
     }
 
@@ -715,6 +743,7 @@ pub const PixelSession = struct {
         @memset(cells.cells, .{});
         cells.theme = &self.theme;
         cells.host_focused = self.host_focused;
+        cells.mnemonic_cues = self.mnemonic_cues;
         self.root.render(cells);
         if (self.cfg.overlay) |layer| layer.render(cells, self.gate.sched.ctx);
         var ps = self.surface();
@@ -2483,4 +2512,48 @@ test "a commit that is not the start of what a focus move committed ends the swa
     try testing.expectEqual(@as(u32, 1), f.sess.text("x")); // not the next piece: typed
     try testing.expectEqual(@as(u32, 1), f.sess.text("ほ")); // and the swallow is over
     try testing.expectEqualStrings("xほ", f.b.slice());
+}
+
+test "PixelSession: systemColorsChanged repaints the system theme from the rewritten colours, with no measure pass" {
+    var sys = theme_mod.classic_system_colors;
+    var tb = TextBlock.init("hi");
+    var sess = try PixelSession.init(testing.allocator, &tb.control, .{ .theme = theme_mod.system_native, .system = &sys });
+    defer sess.deinit();
+    try sess.resize(64, 32, 0);
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(0)));
+    try testing.expectEqual(sys.bg, sess.pixels()[sess.w * 31 + 63]); // the surface clear is the host's bg
+    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(core.Instant.fromMicros(1)));
+
+    sys.bg = 0x123456; // the host rewrote its colours in place
+    sess.systemColorsChanged();
+    try testing.expect(!tb.control.needs_measure); // colours only
+    try testing.expect(!tb.control.needs_arrange);
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(2)));
+    try testing.expectEqual(@as(u32, 0x123456), sess.pixels()[sess.w * 31 + 63]);
+}
+
+test "PixelSession: a tree on a fixed theme is byte-identical whatever the host's colours, before and after systemColorsChanged" {
+    var other = theme_mod.classic_system_colors;
+    other.bg = 0x123456;
+    other.fg = 0x654321;
+    other.accent = 0x00FF00;
+    var t1: Two = undefined;
+    t1.init();
+    var t2: Two = undefined;
+    t2.init();
+    var a = try PixelSession.init(testing.allocator, &t1.panel.control, .{ .theme = theme_mod.native });
+    defer a.deinit();
+    var b = try PixelSession.init(testing.allocator, &t2.panel.control, .{ .theme = theme_mod.native, .system = &other });
+    defer b.deinit();
+    try a.resize(160, 96, 0);
+    try b.resize(160, 96, 0);
+    _ = a.frame(core.Instant.fromMicros(0));
+    _ = b.frame(core.Instant.fromMicros(0));
+    try testing.expectEqualSlices(u32, a.pixels(), b.pixels());
+    const snap = try testing.allocator.dupe(u32, b.pixels());
+    defer testing.allocator.free(snap);
+    other.bg = 0x0A0B0C;
+    b.systemColorsChanged();
+    _ = b.frame(core.Instant.fromMicros(1));
+    try testing.expectEqualSlices(u32, snap, b.pixels());
 }

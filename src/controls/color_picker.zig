@@ -49,16 +49,17 @@ fn abbrevOf(c: Color) []const u8 {
         .magenta => "Mg",
         .cyan => "Cy",
         .white => "Wh",
+        // A host-role colour is not a swatch the picker offers (`SWATCHES`).
+        .sys_accent, .sys_danger, .sys_hover, .sys_border, .sys_bevel_light, .sys_bevel_dark, .sys_bg, .sys_fg => "",
     };
 }
 
-/// Every named colour in `Color` order, `.default` excluded, each with its label.
+/// The eight named colours in `Color` order, `.default` and the `sys_*` host roles excluded, each with its label.
 const SWATCHES = blk: {
-    const all = std.enums.values(Color);
-    var t: [all.len - 1]Swatch = undefined;
+    var t: [8]Swatch = undefined;
     var n: usize = 0;
-    for (all) |c| {
-        if (c == .default) continue;
+    for (std.enums.values(Color)) |c| {
+        if (c == .default or @backingInt(c) > @backingInt(Color.white)) continue;
         t[n] = .{ .color = c, .abbrev = abbrevOf(c) };
         n += 1;
     }
@@ -89,8 +90,6 @@ pub const ColorPicker = struct {
     control: Control,
     /// Index of the selected swatch in PALETTE. Private: written only by `setIndex`; read the colour with `selected()`.
     index: Index = PALETTE.len - 1,
-    /// Per-instance foreground for the marker/bracket. null ⇒ theme fg.
-    fg: ?Color = null,
     /// Optional on_change callback. Fires when selection changes.
     on_change: ?*const fn (*Control, Color, ctx: ?*anyopaque) void = null,
 
@@ -185,7 +184,7 @@ pub const ColorPicker = struct {
         const sel_idx = self.selectedIndex();
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
 
         // Row 0: bracket markers — "[" before selected, "]" after; "  " for others
         if (r.h >= 1) {

@@ -28,6 +28,10 @@ pub const RDW_UPDATENOW: u32 = 0x0100;
 pub const RDW_FRAME: u32 = 0x0400;
 pub const SS_LEFT: u32 = 0x0000; // left-aligned, word-wrapped
 pub const SS_LEFTNOWORDWRAP: u32 = 0x000C; // left-aligned, one row clipped (a non-wrapping label, like the cell face)
+pub const SS_ETCHEDHORZ: u32 = 0x0010; // the top and bottom edges of the control, etched (EDGE_ETCHED): a horizontal rule when the control is as thick as the edge
+pub const SS_ETCHEDVERT: u32 = 0x0011; // the left and right edges, etched: a vertical rule
+pub const SM_CXEDGE: i32 = 45; // GetSystemMetrics: the width of a 3D border's one edge
+pub const SM_CYEDGE: i32 = 46; // the height of a 3D border's one edge
 pub const SS_TYPEMASK: u32 = 0x001F;
 pub const GWL_STYLE: i32 = -16;
 pub const BS_PUSHBUTTON: u32 = 0x0000;
@@ -54,13 +58,20 @@ pub const EM_LINESCROLL: u32 = 0x00B6; // EDIT: scroll by lParam lines RELATIVE 
 pub const WM_GETTEXTLENGTH: u32 = 0x000E; // the text length in UTF-16 units
 pub const EM_SETREADONLY: u32 = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
 pub const PBM_SETRANGE32: u32 = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
+pub const PBM_SETBARCOLOR: u32 = 0x0409; // WM_USER+9 — lParam = COLORREF (CLR_DEFAULT: the system's); ignored while the bar has a visual style
+pub const PBM_SETBKCOLOR: u32 = 0x2001; // CCM_SETBKCOLOR — lParam = COLORREF, likewise
 pub const PBM_SETPOS: u32 = 0x0402; // commctrl: set the progress position (wParam=pos)
 pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 pub const SW_SHOW: i32 = 5;
 pub const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 0)
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_GETOBJECT: u32 = 0x003D; // UI Automation / MSAA: lParam is the object id (`UiaRootObjectId`)
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUIT: u32 = 0x0012;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_SYSCOLORCHANGE: u32 = 0x0015; // (winuser.h) a system colour changed (Control Panel, a high-contrast switch)
+pub const WM_SETTINGCHANGE: u32 = 0x001A; // (winuser.h) a system setting changed; lParam "ImmersiveColorSet" for the dark / light switch
+pub const WM_THEMECHANGED: u32 = 0x031A; // (winuser.h) the visual style changed
 pub const WM_DPICHANGED: u32 = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_SETFONT: u32 = 0x0030;
@@ -75,6 +86,9 @@ pub const WM_MENUSELECT: u32 = 0x011F; // (winuser.h = 287) — the menu cursor 
 pub const SW_SHOWNA: i32 = 8; // ShowWindow: show WITHOUT activating — a non-activating overlay surface (§3a item 3)
 pub const WM_MOUSEACTIVATE: u32 = 0x0021; // asked before a click activates a window; MA_NOACTIVATE refuses
 pub const MA_NOACTIVATE: isize = 3; // "don't activate, and do deliver the click"
+pub const WS_EX_TRANSPARENT: u32 = 0x00000020; // painted AFTER the siblings beneath it, which are not clipped out of its paint (winuser.h)
+pub const HTTRANSPARENT: isize = -1; // WM_NCHITTEST answer: the hit falls through to the window beneath
+pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WS_EX_NOACTIVATE: u32 = 0x08000000; // the window never takes foreground activation (winuser.h)
 pub const WM_APP: u32 = 0x8000;
 pub const WM_ACTIVATE: u32 = 0x0006; // an owned popup shell losing/gaining activation (dismiss-on-focus-loss)
@@ -169,6 +183,39 @@ pub const TCM_SETCURSEL: u32 = TCM_FIRST + 12; // 0x130C — select tab wParam (
 pub const TCIF_TEXT: u32 = 0x0001; // the TCITEMW.pszText field is valid
 pub const TCN_FIRST: u32 = @as(u32, 0) -% 550; // (0U - 550) — the tab-control notification base
 pub const TCN_SELCHANGE: u32 = TCN_FIRST -% 1; // 0xFFFFFDD9 — the selected tab changed (user clicked a tab)
+// SysMonthCal32 (commctrl.h). MCN_FIRST = (0U - 750): the month calendar's notifications count UP from it (MCN_SELCHANGE = FIRST + 1, observed on Windows 11 as the code an arrow key sends).
+pub const MCM_GETCURSEL: u32 = 0x1001; // lParam = *SYSTEMTIME: the selected day (TRUE, or FALSE for a multiselect control)
+pub const MCM_SETCURSEL: u32 = 0x1002; // lParam = *const SYSTEMTIME: select that day and show its month; sends no notification
+pub const MCM_GETMINREQRECT: u32 = 0x1009; // lParam = *RECT: the smallest rect that shows one month (left/top 0)
+pub const MCM_SETCOLOR: u32 = 0x100A; // wParam = MCSC_*, lParam = COLORREF: a colour the control draws with
+pub const MCM_GETCOLOR: u32 = 0x100B; // wParam = MCSC_*: that colour (CLR_INVALID for a bad index)
+pub const MCSC_BACKGROUND: u32 = 0; // the gap between months and behind the control
+pub const MCSC_TEXT: u32 = 1; // a day number
+pub const MCSC_TITLEBK: u32 = 2; // the title's background
+pub const MCSC_TITLETEXT: u32 = 3; // the title's text
+pub const MCSC_MONTHBK: u32 = 4; // behind the day grid
+pub const MCSC_TRAILINGTEXT: u32 = 5; // the days of the neighbouring months
+pub const MCN_FIRST: u32 = @as(u32, 0) -% 750;
+pub const MCN_SELCHANGE: u32 = MCN_FIRST +% 1; // 0xFFFFFD13: the selected day (or the shown month) changed by the user
+pub const MCN_SELECT: u32 = MCN_FIRST +% 4; // 0xFFFFFD16: the user chose a day (a click, or Enter)
+pub const MCS_NOTODAY: u32 = 0x0010; // no "Today" line under the grid
+// SysDateTimePick32 (commctrl.h). DTM_FIRST = 0x1000. DTN_DATETIMECHANGE is `DTN_FIRST2 - 6` with DTN_FIRST2 = (0U - 753): verified on the desktop.
+pub const DTM_GETSYSTEMTIME: u32 = 0x1001; // lParam = *SYSTEMTIME: GDT_VALID (0), or GDT_NONE (1) when the "none" box is cleared
+pub const DTM_SETSYSTEMTIME: u32 = 0x1002; // wParam = GDT_VALID | GDT_NONE, lParam = *const SYSTEMTIME; FALSE if the date is out of range
+pub const DTM_SETMCCOLOR: u32 = 0x1006; // wParam = MCSC_*, lParam = COLORREF: a colour of the drop-down month calendar
+pub const DTM_GETMCCOLOR: u32 = 0x1007; // wParam = MCSC_*: that colour
+pub const DTM_GETMONTHCAL: u32 = 0x1008; // the drop-down SysMonthCal32's HWND (null until it has been created)
+pub const DTM_GETIDEALSIZE: u32 = 0x100F; // lParam = *SIZE: the size that fits the control's text (Vista and later)
+pub const DTM_SETFORMATW: u32 = 0x1032; // lParam = *const u16 format string (a NUL string restores the style's own)
+pub const GDT_VALID: u32 = 0;
+pub const GDT_NONE: u32 = 1;
+pub const DTS_UPDOWN: u32 = 0x0001; // an up-down spin box in place of the drop-down calendar
+pub const DTS_SHOWNONE: u32 = 0x0002; // a check box that clears the value ("no date")
+pub const DTS_SHORTDATECENTURYFORMAT: u32 = 0x000C; // the locale's short date with a four-digit year
+pub const DTS_TIMEFORMAT: u32 = 0x0009; // the locale's time format (replaced here by "HH:mm")
+pub const DTN_FIRST2: u32 = @as(u32, 0) -% 753;
+pub const DTN_DROPDOWN: u32 = DTN_FIRST2 -% 1; // 0xFFFFFD0E: the drop-down month calendar is about to show (observed)
+pub const DTN_DATETIMECHANGE: u32 = DTN_FIRST2 -% 6; // the user changed the value (NMDATETIMECHANGE)
 pub const SBARS_SIZEGRIP: u32 = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
 pub const CCS_BOTTOM: u32 = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
 pub const SB_SETPARTS: u32 = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
@@ -217,10 +264,19 @@ pub const CDRF_NOTIFYSUBITEMDRAW: isize = 0x00000020;
 pub const CDIS_SELECTED: u32 = 0x0001; // NMCUSTOMDRAW.uItemState: the item is selected (commctrl.h CDIS_*)
 pub const CDDS_SUBITEM: u32 = 0x00020000; // a sub-item (column) stage bit, ORed with the item paint phase
 pub const CDDS_SUBITEMPREPAINT: u32 = CDDS_ITEMPREPAINT | CDDS_SUBITEM; // 0x00030001 — about to paint one column
-pub const TBCDRF_HILITEHOTTRACK: isize = 0x00020000; // use clrHighlightHotTrack for the hot button
-pub const TBCDRF_USECDCOLORS: isize = 0x00800000; // honor the clr* fields we wrote in NMTBCUSTOMDRAW
-pub const TBCD_THUMB: usize = 0x0002; // the draggable thumb
-pub const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
+pub const LVM_GETBKCOLOR: u32 = LVM_FIRST + 0; // 0x1000 — the list's background COLORREF
+pub const LVM_SETBKCOLOR: u32 = LVM_FIRST + 1; // 0x1001 — lParam = COLORREF (CLR_NONE: transparent)
+pub const LVM_GETTEXTCOLOR: u32 = LVM_FIRST + 35; // 0x1023
+pub const LVM_SETTEXTCOLOR: u32 = LVM_FIRST + 36; // 0x1024 — lParam = COLORREF
+pub const LVM_GETTEXTBKCOLOR: u32 = LVM_FIRST + 37; // 0x1025
+pub const LVM_SETTEXTBKCOLOR: u32 = LVM_FIRST + 38; // 0x1026 — lParam = COLORREF (CLR_NONE: the item's text is drawn transparent)
+pub const TVM_SETBKCOLOR: u32 = TV_FIRST + 29; // 0x111D — lParam = COLORREF (-1 / CLR_DEFAULT: the system's)
+pub const TVM_SETTEXTCOLOR: u32 = TV_FIRST + 30; // 0x111E
+pub const TVM_GETBKCOLOR: u32 = TV_FIRST + 31; // 0x111F
+pub const TVM_GETTEXTCOLOR: u32 = TV_FIRST + 32; // 0x1120
+pub const CLR_NONE: u32 = 0xFFFFFFFF;
+pub const CLR_DEFAULT: u32 = 0xFF000000;
+pub const OPAQUE_BK: i32 = 2; // SetBkMode(hdc, OPAQUE) (wingdi.h = 2)
 pub const BI_RGB: u32 = 0; // an uncompressed RGB DIB
 pub const DIB_RGB_COLORS: u32 = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
 pub const WM_DRAWITEM: u32 = 0x002B;
@@ -238,6 +294,7 @@ pub const ICC_LISTVIEW_CLASSES: u32 = 0x0001; // SysListView32 (+ header)
 pub const ICC_TREEVIEW_CLASSES: u32 = 0x0002; // SysTreeView32
 pub const ICC_BAR_CLASSES: u32 = 0x0004; // toolbar/status bar/trackbar
 pub const ICC_TAB_CLASSES: u32 = 0x0008; // SysTabControl32
+pub const ICC_DATE_CLASSES: u32 = 0x0100; // SysMonthCal32 and SysDateTimePick32
 pub const ICC_UPDOWN_CLASS: u32 = 0x0010; // msctls_updown32 (for the deferred spinner mapping)
 pub const WM_USER: u32 = 0x0400; // base for private control messages (winuser.h)
 pub const UDM_SETBUDDY: u32 = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
@@ -270,11 +327,14 @@ pub const ICC_COOL_CLASSES: u32 = 0x0400; // commctrl.h — rebar (cool bar) cla
 pub const MF_STRING: u32 = 0x00000000; // a text menu item
 pub const MF_POPUP: u32 = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
 pub const MF_SEPARATOR: u32 = 0x00000800; // a separator line (uIDNewItem + lpNewItem ignored)
-pub const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
-pub const FALT: u8 = 0x10; // the Alt modifier must be down
 pub const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
-pub const COLOR_BTNSHADOW: usize = 16; // 3D shadow (the dark edge of an etched rule)
-pub const COLOR_BTNHIGHLIGHT: usize = 20; // 3D highlight (the lit edge of an etched rule)
+pub const COLOR_ACTIVECAPTION: i32 = 2; // the month calendar's default title background (GetSysColor)
+pub const COLOR_CAPTIONTEXT: i32 = 9; // its default title text
+pub const COLOR_GRAYTEXT: i32 = 17; // its default trailing-day text
+pub const COLOR_WINDOWTEXT: i32 = 8; // text in a field (GetSysColor)
+pub const COLOR_BTNTEXT: i32 = 18; // text on a face
+pub const COLOR_3DSHADOW: usize = 16; // the dark half of a 3D edge (an etched rule's first line)
+pub const COLOR_3DHILIGHT: usize = 20; // the lit half (its second line)
 pub const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
 pub const IDC_ARROW: usize = 32512;
 pub const DEFAULT_GUI_FONT: i32 = 17;
@@ -313,6 +373,7 @@ pub const TB_GETBUTTONTEXTW: u32 = WM_USER + 75; // commctrl.h
 pub const RB_GETBANDCOUNT: u32 = WM_USER + 12; // 0x040C (probe-only; verified against commctrl.h)
 pub const GW_HWNDNEXT: u32 = 2;
 pub const GW_CHILD: u32 = 5; // the TOPMOST child
+pub const GW_HWNDPREV: u32 = 3; // the sibling ABOVE (earlier in z-order): the walk a screen reader's group box lookup makes
 pub const LVM_GETSUBITEMRECT: u32 = LVM_FIRST + 56; // 0x1038 — RECT.left = LVIR_*, RECT.top = the subitem
 pub const PM_REMOVE: u32 = 1;
 pub const GWL_EXSTYLE: i32 = -20;
@@ -345,6 +406,7 @@ pub const RB_GETBANDINFO_W: u32 = WM_USER + 28;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const LVM_SUBITEMHITTEST: u32 = LVM_FIRST + 57;
 pub const LVM_GETITEMRECT: u32 = LVM_FIRST + 14;
+pub const LVM_GETITEMSTATE: u32 = LVM_FIRST + 44; // 0x102C — wParam = item, lParam = the LVIS_* mask; returns the state bits in the mask
 pub const LVNI_FOCUSED: u32 = 0x0001;
 pub const LVIR_BOUNDS: i32 = 0;
 pub const TVM_HITTEST: u32 = TV_FIRST + 17;
@@ -416,6 +478,10 @@ test "the derived message and notification values equal the header literals" {
     try testing.expectEqual(@as(u32, 0x0469), UDM_SETBUDDY);
     try testing.expectEqual(@as(u32, 0xFFFFFDDA), TCN_FIRST);
     try testing.expectEqual(@as(u32, 0xFFFFFDD9), TCN_SELCHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD13), MCN_SELCHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD16), MCN_SELECT);
+    try testing.expectEqual(@as(u32, 0xFFFFFD09), DTN_DATETIMECHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD0E), DTN_DROPDOWN);
     try testing.expectEqual(@as(u32, 0xFFFFFD2F), UDN_FIRST);
     try testing.expectEqual(@as(u32, 0xFFFFFD2E), UDN_DELTAPOS);
     try testing.expectEqual(@as(u32, 0xFFFFFE3D), TVN_SELCHANGEDW);

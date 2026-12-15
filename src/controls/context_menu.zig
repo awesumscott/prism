@@ -98,6 +98,7 @@ const pxt = pixel_surface.testing;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const menu = @import("menu.zig");
+const mnemonic = @import("../core/mnemonic.zig");
 const unicode = @import("../text/unicode.zig");
 const Control = core.Control;
 const Size = core.Size;
@@ -190,16 +191,9 @@ pub const MAX_SEM_ITEMS = sem_items.MAX_SEM_ITEMS;
 /// Maximum children in a submenu (branch MenuItem.children). Items beyond this are silently dropped.
 pub const MAX_SUB_ITEMS: usize = 64;
 
-/// Bytes of scratch `displayLabel` strips a label's mnemonic markers into.
-const DISPLAY_BUF = 256;
-
-/// A row's display text: the label with its `&` mnemonic markers stripped (`menu.parseMnemonic`), written
-/// into `buf`. A label whose stripped text overflows `buf` is cut to its first `DISPLAY_BUF` bytes (at a
-/// UTF-8 boundary) and stripped from there, so an over-long label still never shows a raw `&` marker.
-fn displayLabel(buf: *[DISPLAY_BUF]u8, label: []const u8) []const u8 {
-    if (menu.parseMnemonic(buf, label)) |m| return m.text else |_| {}
-    // Stripping only ever shortens, so the cut label (<= DISPLAY_BUF bytes) always fits.
-    return (menu.parseMnemonic(buf, unicode.cutScalar(label, DISPLAY_BUF)) catch unreachable).text;
+/// A row's display text: the label with its `&` mnemonic markers stripped (`mnemonic.display`).
+fn displayLabel(buf: *[mnemonic.display_cap]u8, label: []const u8) []const u8 {
+    return mnemonic.display(buf, label, true).text;
 }
 
 pub const ContextMenu = struct {
@@ -336,7 +330,7 @@ pub const ContextMenu = struct {
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
             rows += 1;
-            var buf: [DISPLAY_BUF]u8 = undefined;
+            var buf: [mnemonic.display_cap]u8 = undefined;
             bytes += displayLabel(&buf, it.menu_item.label).len;
         }
         return sem_items.semFits(rows, bytes);
@@ -374,7 +368,7 @@ pub const ContextMenu = struct {
             const n = self.sem_n;
 
             // Strip the mnemonic & from the label, store display text in the name arena.
-            var buf: [DISPLAY_BUF]u8 = undefined;
+            var buf: [mnemonic.display_cap]u8 = undefined;
             const text = displayLabel(&buf, it.menu_item.label);
             const start = self.sem_names.len;
             self.sem_names.put(text);
@@ -558,7 +552,7 @@ pub const ContextMenu = struct {
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
             if (it.isBranch()) has_branch = true;
-            var buf: [DISPLAY_BUF]u8 = undefined;
+            var buf: [mnemonic.display_cap]u8 = undefined;
             const w = ctx.textWidth(displayLabel(&buf, it.menu_item.label));
             if (w > max_w) max_w = w;
         }
@@ -954,7 +948,7 @@ pub const ContextMenu = struct {
             } else {
                 const highlighted = (if (self.highlight) |h| row == @as(u16, @intCast(@min(h, 0xFFFF))) else false);
                 const ink: Color = if (highlighted) accent else fg;
-                var buf: [DISPLAY_BUF]u8 = undefined;
+                var buf: [mnemonic.display_cap]u8 = undefined;
                 const text = displayLabel(&buf, it.menu_item.label);
                 // Fill the row's interior with bg first (so the highlight reads as a full-width bar look).
                 var fx: u16 = r.x + 1;
@@ -1004,7 +998,7 @@ pub const ContextMenu = struct {
         const r = pc.r;
 
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
-        const inner = painter.raisedPanel(r, theme, m);
+        const inner = painter.raisedPanel(r, theme, m, c.style.elevationOr(.raised));
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
         const dark = bevel.dark; // calculated shadow (the separator rule's two walls)
@@ -1030,7 +1024,7 @@ pub const ContextMenu = struct {
                 painter.fillRect(.{ .x = x0, .y = sy +| 1, .w = inner_right -| x0, .h = 1 }, lit);
             } else {
                 const highlighted = (row == (self.highlight orelse std.math.maxInt(usize)));
-                var buf: [DISPLAY_BUF]u8 = undefined;
+                var buf: [mnemonic.display_cap]u8 = undefined;
                 const text = displayLabel(&buf, it.menu_item.label);
                 const cue: core.RowCue = if (highlighted) .selected_focused else .plain;
                 const ink = painter.resolveColor(cue.ink(theme), false);
@@ -2611,7 +2605,7 @@ test "ContextMenu: a >128-byte label is stripped of its mnemonic markers everywh
         break :blk b;
     };
     const label: []const u8 = &label_arr;
-    var buf: [DISPLAY_BUF]u8 = undefined;
+    var buf: [mnemonic.display_cap]u8 = undefined;
     const text = displayLabel(&buf, label);
     try testing.expectEqual(@as(usize, 149), text.len);
     try testing.expect(std.mem.find(u8, text, "&") == null);
@@ -2621,7 +2615,7 @@ test "ContextMenu: a >128-byte label is stripped of its mnemonic markers everywh
     for (0..200) |i| @memcpy(huge_arr[1 + 3 * i ..][0..3], "\u{20AC}");
     const huge: []const u8 = &huge_arr;
     const cut = displayLabel(&buf, huge);
-    try testing.expect(cut.len <= DISPLAY_BUF);
+    try testing.expect(cut.len <= mnemonic.display_cap);
     try testing.expect(std.mem.find(u8, cut, "&") == null);
     try testing.expect(std.unicode.utf8ValidateSlice(cut));
     // And the semantic name + the sized rect agree.

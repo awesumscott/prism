@@ -138,6 +138,7 @@ pub const Kind = enum {
     tableview,
     breadcrumb,
     contextmenu,
+    themed,
 };
 
 pub const Node = struct {
@@ -165,6 +166,11 @@ pub const Node = struct {
     // New in ABI minor 7 (01M8XMBKFP): TableView's context hook (`prism_tableview_on_context`); the
     // library's `on_context` is `cabi.tableContextTrampoline`, which reads this slot at fire time.
     row_context_cb: ?cabi.PrismRowContextFn = null,
+    // New in ABI minor 3 (5.3, A1): the row-style, copy-writer and on_copied hooks of the three list kinds
+    // (`prism_control_on_row_style` / `_on_copy` / `_on_copied`); the library hooks are `cabi.*Trampoline`s.
+    row_style_cb: ?cabi.PrismRowStyleFn = null,
+    copy_cb: ?cabi.PrismCopyFn = null,
+    copied_cb: ?cabi.PrismCopiedFn = null,
     eval_cb: ?cabi.PrismEvalFn = null,
     // Repl's popup seam (c-abi.md §9b): `strlist_cb` parallels `eval_cb`'s pattern (a §4a PrismStrSink
     // instead of an out-buffer); `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete
@@ -235,6 +241,7 @@ pub const Node = struct {
         tableview: prism.TableView,
         breadcrumb: prism.Breadcrumb,
         contextmenu: prism.ContextMenu,
+        themed: prism.Themed,
     },
 
     /// This node's kind: the active tag of `body`, the ONE record of it (there is no parallel `kind` field
@@ -420,9 +427,9 @@ pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i
 }
 pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -557,9 +564,9 @@ pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl
 }
 pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = col;
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -2159,9 +2166,9 @@ pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.
 }
 pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -2556,9 +2563,9 @@ pub export fn prism_radiobutton_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.Pri
 }
 pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
@@ -2952,6 +2959,18 @@ pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismInde
     b.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
     return cabi.PRISM_OK;
 }
+
+/// Register List's context hook (new in ABI minor 3, 01M9VDHAT). The library's `List.on_context` is
+/// `cabi.listContextTrampoline`, installed here and cleared with a NULL `fn_`, so with no hook the request is not
+/// taken and continues outward. `row` is the row index (the list has selected it) or `PRISM_ROW_NONE` for the frame,
+/// the blank area below the rows, or a keyboard request with nothing selected.
+pub export fn prism_list_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.PrismRowContextFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
+    node.row_context_cb = fn_;
+    b.on_context = if (fn_ != null) cabi.listContextTrampoline else null;
+    return cabi.PRISM_OK;
+}
 // ── TableView (class C hand adapter, 01M1SZMYSK; control columns 01M28J533) ──────────────────────────
 // `init(alloc, columns, rows) !TableView` needs an ALLOCATOR (like List/TreeView). `rows` is
 // `[]const []const []const u8` (row x cell); the wire shape is a FLAT `items_str`-style `(ptrs, lens, n)`
@@ -3149,6 +3168,31 @@ pub export fn prism_tableview_on_context(c: ?*cabi.PrismControl, fn_: ?cabi.Pris
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
     node.row_context_cb = fn_;
     b.on_context = if (fn_ != null) cabi.tableContextTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+/// The data cells of column `col` take `fg`/`bg` (`prism_color`, 0 = unset) over the table's own style and under its row
+/// style (`Column.style`, A1). `col` past the last column or a byte that is not a colour is PRISM_ERR_ARG; nothing is written.
+pub export fn prism_tableview_set_column_style(c: ?*cabi.PrismControl, col: u32, fg: u8, bg: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    if (col >= b.columns.len) return cabi.PRISM_ERR_ARG;
+    const f = cabi.colorArg(fg) catch return cabi.PRISM_ERR_ARG;
+    const g = cabi.colorArg(bg) catch return cabi.PRISM_ERR_ARG;
+    // `columns` was allocated from the tree's arena at construction (above), so it is writable storage behind a const slice.
+    const cols: []prism.Column = @constCast(b.columns);
+    cols[col].style = .{ .fg = f, .bg = g };
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+/// The header row's own `fg`/`bg` (`prism_color`, 0 = unset), `TableView.header_style` (A1).
+pub export fn prism_tableview_set_header_style(c: ?*cabi.PrismControl, fg: u8, bg: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    const f = cabi.colorArg(fg) catch return cabi.PRISM_ERR_ARG;
+    const g = cabi.colorArg(bg) catch return cabi.PRISM_ERR_ARG;
+    b.header_style = .{ .fg = f, .bg = g };
+    node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
 
@@ -3613,4 +3657,72 @@ pub export fn prism_contextmenu_highlight(c: ?*cabi.PrismControl, out_v: ?*u32) 
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
     out.* = if (b.highlight) |h| @intCast(h) else std.math.maxInt(u32);
     return cabi.PRISM_OK;
+}
+// ── Themed (a scope over one child, A1 / 01M9V871N) ────────────────────────────────────────────────
+// `Themed.init(child, *const Palette)` only STORES the palette pointer, so each ctor copies the eight colours into the
+// tree's arena (`palette`'s address is stable for the tree's life). Two ctors, one body: `prism_themed_new` takes the
+// palette of a `ThemeTag` preset (the colours the pixel seam names with the same tag), `prism_themed_new_colors` the
+// eight colours themselves in `prism_color_token` order. A refused ctor reserves nothing and parents nothing
+// (01M970B8B): every check runs before the child is parented.
+fn themedNew(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl, palette: prism.Palette) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, child_h) catch |e| {
+        tree.last_error = cabi.statusOf(e);
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const stored = tree.arena.allocator().create(prism.Palette) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.node_list.ensureUnusedCapacity(tree.galloc, 1) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    stored.* = palette;
+    const child_ctrl = cabi.parentOneChild(tree, child_h) catch unreachable;
+    node.* = .{ .tree = tree, .body = .{ .themed = undefined } };
+    node.body = .{ .themed = prism.Themed.init(child_ctrl, stored) };
+    return cabi.commitNode(tree, node);
+}
+pub export fn prism_themed_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl, theme: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const tag = std.enums.fromInt(cabi.ThemeTag, theme) orelse {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    const preset: prism.Theme = switch (tag) {
+        .default => prism.theme.default,
+        .light => prism.theme.light,
+        .high_contrast => prism.theme.high_contrast,
+        .classic => prism.theme.classic,
+        .native => prism.theme.native,
+        .system => prism.theme.system, // the host's own colours (the subtree back in the system look)
+    };
+    var palette: prism.Palette = undefined;
+    inline for (@typeInfo(prism.Palette).@"struct".field_names) |name| @field(palette, name) = @field(preset, name);
+    return themedNew(t, child_h, palette);
+}
+pub export fn prism_themed_new_colors(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl, colors: ?[*]const u8, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    comptime std.debug.assert(@typeInfo(prism.ColorToken).@"enum".field_names.len == 8);
+    if (n != 8) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    const p = colors orelse {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    };
+    var palette: prism.Palette = undefined;
+    inline for (@typeInfo(prism.ColorToken).@"enum".field_names, 0..) |name, i| {
+        @field(palette, name) = std.enums.fromInt(prism.Color, p[i]) orelse {
+            tree.last_error = cabi.PRISM_ERR_ARG;
+            return null;
+        };
+    }
+    return themedNew(t, child_h, palette);
 }

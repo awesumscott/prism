@@ -1,8 +1,32 @@
 //! What occupies one screen column: a `Color` and a `Cell` (a whole grapheme cluster). Grows here:
 //! truecolor + attributes (bold/underline/italic) on the cell.
 
-/// A 4-bit palette for now (truecolor + the theme system are later). `default` = the terminal's.
-pub const Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white };
+/// A 4-bit palette for now (truecolor is later). `default` = the host's own default colour. The `sys_*`
+/// members append (every existing ordinal, on the C ABI and the wire, is unchanged) and mean "the host's colour
+/// for this role", beside `.default`: they are what `theme.system` carries, resolved by the surface that
+/// rasterizes the cell (`PixelTheme.system`, or the terminal's own palette), so a cell keeps the role.
+pub const Color = enum(u8) {
+    default,
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    sys_accent,
+    sys_danger,
+    sys_hover,
+    sys_border,
+    sys_bevel_light,
+    sys_bevel_dark,
+    /// The host's background / foreground as an explicit role (ordinals 15, 16): what `theme.system`'s `bg` and `fg` hold, so a system
+    /// scope nested in a fixed theme paints the HOST's colours (`.default` there means the enclosing surface's own). On a terminal both
+    /// are the default colour (SGR 49 / 39).
+    sys_bg,
+    sys_fg,
+};
 
 /// The longest grapheme cluster a cell stores inline (base + a few combining marks / a short ZWJ
 /// sequence). Longer clusters (e.g. a multi-person emoji) clamp on a scalar boundary, dropping a trailing ZWJ, so the

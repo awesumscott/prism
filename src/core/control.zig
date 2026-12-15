@@ -30,6 +30,7 @@ const Style = @import("style.zig").Style;
 const Color = @import("cell.zig").Color;
 const DEC_MAX = @import("buf.zig").DEC_MAX;
 const decimalPadded = @import("buf.zig").decimalPadded;
+const mnemonic = @import("mnemonic.zig");
 
 /// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
 /// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
@@ -192,6 +193,13 @@ pub const WidgetKind = enum {
     // BEFORE `mappedClass` (no arm for it there either), and `win32.zig`'s OVERLAY RECONCILE (not the
     // generic tree walk) realizes it, casting back to `*Tooltip`. the `.widget` arm stays set for the same
     // discoverable-contract reason the popup family's does.
+    // ── per-target native split (append-only). A kind a target does not realize (`win32_realize.realizes`) takes the
+    // island path: the control's own `render` / `paint` draw it, as an `.owner_draw` composite's do. A target that does
+    // realize one carries the model through the payload.
+    calendar, // Calendar → win32 `SysMonthCal32` (design N2); prism-drawn until a target maps it. Payload: the shown month + selected day.
+    datepicker, // DatePicker → win32 `SysDateTimePick32` (N3); payload: the date.
+    timepicker, // TimePicker → win32 `SysDateTimePick32` with `DTS_TIMEFORMAT | DTS_UPDOWN` (N3); payload: hour + minute.
+    separator, // Separator → win32 an etched STATIC (N4); payload: the axis.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
@@ -211,19 +219,13 @@ pub const ColumnDesc = struct {
     width: u16,
 };
 /// The descriptor of the native widget a control maps to (`VTable.native = .{ .widget = fn }`). What every kind
-/// shares sits on the struct (`text`, the optional `theme`); everything a kind alone reads rides its `payload`
+/// shares sits on the struct (`text`); everything a kind alone reads rides its `payload`
 /// arm, so a field is only reachable on the kind that owns it and no backend can read a stale default from
 /// another kind. Payload slices are caller-owned and must outlive the realize/sync pass.
 pub const NativeWidget = struct {
     /// The caption / text content (the label text, a button caption, an edit's DISPLAY text, a group title, a combo's selected
     /// text). For a masked `.edit` this is the star string; the real secret rides `payload.edit.password_text`.
     text: []const u8 = "",
-    /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
-    /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
-    /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means
-    /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
-    /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
-    theme: ?*const Theme = null,
     payload: Payload,
 
     /// Rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl → the tab strip titles, StatusBar panes).
@@ -249,7 +251,16 @@ pub const NativeWidget = struct {
         range_value: f32 = 0,
     };
 
-    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`/`theme`.
+    /// A date as the date kinds carry it: `day` 0 is no selection.
+    pub const Date = struct {
+        year: u16 = 1,
+        month: u8 = 1,
+        day: u8 = 0,
+        /// `datepicker` only (`DatePicker.allow_none`): a `day` of 0 is a state the user may reach and clear back to, not a month with nothing picked.
+        allow_none: bool = false,
+    };
+
+    /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`.
     pub const Payload = union(WidgetKind) {
         /// `wrap`: word-wrap to the rect (`TextBlock.wrap`); off, the native label clips to one row.
         label: struct { wrap: bool = false },
@@ -291,6 +302,11 @@ pub const NativeWidget = struct {
         flyout_popup: void,
         completion_list: Items,
         tooltip: void,
+        calendar: Date,
+        datepicker: Date,
+        timepicker: struct { hour: u8 = 0, minute: u8 = 0 },
+        /// `horizontal`: a rule across (the default) or down.
+        separator: struct { horizontal: bool = true },
     };
 
     /// The kind this descriptor is (the payload's tag).
@@ -323,6 +339,9 @@ pub const NativeWidget = struct {
         };
     }
 };
+
+/// A text control's caret, selection anchor and first visible line (`VTable.semanticCaret`), as byte offsets into its text.
+pub const SemanticCaret = struct { caret: usize, anchor: usize, view: usize = 0 };
 
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
 /// Calendar/Stepper special case (Scott, 2026-09-11, tracker 01M28M28Q: "Calendar can expose a
@@ -482,6 +501,9 @@ pub const Control = struct {
     // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
     role: Role = .group,
     name: []const u8 = "",
+    /// This control's label and semantic `name` are `&`-marked text (`core/mnemonic.zig`). Set by the labelled
+    /// controls' `init`; an app clears it for a label that is user data, or sets it on a TextBlock used as a caption.
+    mnemonics: bool = false,
     /// The author-assigned automation id — the cross-process ACT address (Enix semantic-ui.md
     /// §Relocation, ruled 2026-07-10). REQUIRED on an action-bearing node: the wire sink refuses to
     /// disclose the verbs of an id-less (or over-`ID_MAX`) actable node, so an unaddressable control is
@@ -560,12 +582,25 @@ pub const Control = struct {
     // Null by default — every existing Control literal is unaffected (the field has a default).
     on_invalidate: ?*const fn (*Control) void = null,
 
+    /// What an access key does on the control that owns it.
+    pub const MnemonicAct = union(enum) {
+        /// A caption (TextBlock, GroupBox): focus moves to the first control after this one, in tree order, that takes focus.
+        focus_next,
+        /// Focus the control (or its nearest ancestor that takes focus: a tab stub's TabControl), then run `f`.
+        activate: *const fn (*Control) void,
+    };
+
     pub const VTable = struct {
         pub const Native = union(enum) {
             none,
             widget: *const fn (*const Control) NativeWidget,
             owner_draw,
         };
+
+        /// The raw `&`-marked label this control draws, read live. null (default): no label, no mnemonic.
+        label: ?*const fn (*const Control) []const u8 = null,
+        /// What the control's access key does (see `mnemonicChar`).
+        on_mnemonic: MnemonicAct = .focus_next,
 
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
         /// MeasureOverride). Pure-ish; the base caches the result in `desired` for Arrange. Pass `ctx`
@@ -582,6 +617,9 @@ pub const Control = struct {
         /// keeps the value for the node's children; the cell `render` of the same node builds the same value itself.
         /// null (default): children get the theme as given.
         scope_theme: ?*const fn (*const Control, outer: *const Theme) Theme = null,
+        /// The paint body draws its OWN `style.bg` face, in a shape that fills less than the rect (`Avatar`'s disc): `paintNode`
+        /// skips the rect prefill, so the corners keep the surrounding background and the shape takes `style.bg` itself.
+        paints_own_bg: bool = false,
         /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
         /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
         /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
@@ -637,6 +675,18 @@ pub const Control = struct {
         /// `null` (default) ⇒ the plain `name` field, unchanged for every other control — most controls'
         /// name is author-set once and never drifts from what it was constructed with.
         semanticName: ?*const fn (*const Control) []const u8 = null,
+        /// Long text the control shows that no widget carries (a Console's scrollback), written to `w` when a reader asks for it: the
+        /// node table (UI Automation's read-only Value) takes it; the wire, text and mirror projections do not carry it. `null` (default)
+        /// ⇒ none.
+        semanticText: ?*const fn (*const Control, w: *std.Io.Writer) std.Io.Writer.Error!void = null,
+        /// Where a text control's caret and selection sit in the text the node carries (`semanticText`, or an edit's own text), and where
+        /// its view starts, for UI Automation's Text pattern. Byte offsets at scalar boundaries; the node table clamps them. `null`
+        /// (default) ⇒ a `semanticText` control's caret is its end, a control with neither is no text node. A masked field supplies
+        /// it too and the node ignores it (a password's text is never exposed).
+        semanticCaret: ?*const fn (*const Control) SemanticCaret = null,
+        /// Put the selection at `[lo, hi)` (the caret at `hi`, the anchor at `lo`; equal is a caret): the Text pattern's `Select`. The
+        /// control repaints. `null` (default) ⇒ the control has no selection a client can set.
+        semanticSelect: ?*const fn (*Control, lo: usize, hi: usize) void = null,
         /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
         /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
         /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.
@@ -810,7 +860,8 @@ pub const Control = struct {
         self.vtable.render(self, s);
         s.theme = saved[0];
         s.styled_over = saved[1];
-        if (st.bg) |bg| s.fillDefaultBg(self.rect, bg);
+        // A theme scope (`Themed`) is the palette: a `style` on it has no effect, so it fills nothing either.
+        if (st.bg) |bg| if (self.vtable.scope_theme == null) s.fillDefaultBg(self.rect, bg);
     }
     /// The control's actions: the `actions` field if set, else what `vtable.derivedActions` derives (if anything).
     /// Every reader of a control's actions (the projection, `invokeAction`, `verbHeld`) goes through here.
@@ -874,6 +925,13 @@ pub const Control = struct {
     pub fn keystroke(self: *Control, ks: Keystroke) bool {
         if (self.on_keystroke) |h| return h(self, ks);
         return false;
+    }
+    /// The control's access key (ASCII-lowercased): null when `mnemonics` is off, it has no `label`, the label marks
+    /// none, or it is disabled.
+    pub fn mnemonicChar(self: *const Control) ?u8 {
+        if (!self.mnemonics or self.sem_state.disabled) return null;
+        const f = self.vtable.label orelse return null;
+        return mnemonic.mnemonicOf(f(self));
     }
     /// The native widget descriptor, or null when this control has no native widget mapping (layout-only, or owner-draw).
     pub fn nativeWidget(self: *const Control) ?NativeWidget {

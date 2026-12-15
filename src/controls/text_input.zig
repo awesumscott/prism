@@ -57,6 +57,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
 const edit = text_mod.edit;
+const unicode = @import("../text/unicode.zig");
 const text_row = @import("text_row.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
@@ -77,8 +78,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
         buf: [cap]u8 = undefined,
         /// Length, caret and selection anchor over `buf` (`text/edit.zig`).
         ed: edit.State = .{},
-        /// Per-instance foreground override; null ⇒ use `s.theme.color(.fg)`.
-        fg: ?Color = null,
         /// Optional callback fired on every change. Receives the current text slice.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional submit hook (the prompt-line contract, 01KZYVNDZ): Enter fires this with the current
@@ -142,7 +141,28 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .paint = paintFn,
             .text_caret = caretFn,
             .text_preedit = preeditFn,
+            .semanticCaret = semanticCaretFn,
+            .semanticSelect = semanticSelectFn,
         };
+
+        /// `VTable.semanticCaret`: the caret and the selection anchor, as bytes of `slice()`.
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret };
+        }
+
+        /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
+        fn semanticSelectFn(c: *Control, lo: usize, hi: usize) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
+            const t = self.slice();
+            const a = unicode.floorScalar(t, @min(lo, t.len));
+            const b = unicode.floorScalar(t, @min(hi, t.len));
+            const was = self.ed;
+            self.ed.caret = b;
+            self.ed.anchor = if (a == b) null else a;
+            if (was.caret != self.ed.caret or was.anchor != self.ed.anchor) self.control.invalidate(.visual);
+        }
 
         /// The caret's rect in the unit last measured in: the width before the caret (the same grapheme walk
         /// both faces paint), inset by the frame in the native look.
@@ -368,7 +388,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
-            const base: Color = s.theme.contentInk(self.fg, false);
+            const base: Color = s.theme.ink(.{});
             const focused = c.focusLit(s.host_focused);
             const col: Color = if (focused) s.theme.color(.accent) else base;
 
@@ -396,12 +416,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
             // 1+2) The recessed field: flat bg fill + SUNKEN frame; `inner` is the content rect inside the
             //      bevel + control pad.
-            const inner = painter.sunkenField(r, theme, m);
+            const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
             const bg_rgba = painter.fill(theme, .bg);
 
             // 3) Text + caret/selection, inset by the bevel + control pad. fg unfocused, accent focused.
             //    Mask mode paints the star view (the native face must not leak the secret).
-            const base: Color = theme.contentInk(self.fg, false);
+            const base: Color = theme.ink(.{});
             const focused = c.focusLit(painter.ps.host_focused);
             const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);

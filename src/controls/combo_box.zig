@@ -43,12 +43,10 @@ pub const ComboBox = struct {
     /// Selected index: the control's own (`index.local`) or read through a bound `Signal(usize)`
     /// (`index.sig`). Read it with `selectedIndex()`, which clamps it into `items`.
     index: Bound(usize) = Bound(usize).init(0),
-    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
-    fg: ?Color = null,
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
     on_change: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -81,6 +79,11 @@ pub const ComboBox = struct {
     /// whichever control happens to be bound to it — c-abi.md §6) and an unclamped out-of-range read here
     /// crashed `selectedText`'s `self.items[...]` (found via the C ABI's generated bind-then-set
     /// mechanical test, 01M1ST0DX).
+    /// `c` as the `ComboBox` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*ComboBox {
+        return core.downcast(ComboBox, c);
+    }
+
     pub fn selectedIndex(self: *const ComboBox) usize {
         const raw = self.index.get(null);
         return if (self.items.len == 0) 0 else @min(raw, self.items.len - 1);
@@ -179,7 +182,7 @@ pub const ComboBox = struct {
         const self: *const ComboBox = @fieldParentPtr("control", c);
         const r = c.rect;
         const end = r.x +| r.w;
-        const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
+        const col: Color = s.theme.ink(.{ .lit = c.focusLit(s.host_focused) });
         // Draw selected item text, then a space, then the "▼" dropdown marker.
         const text = self.selectedText();
         var x = render.drawText(s, r.x, r.y, end, text, col);
@@ -197,7 +200,7 @@ pub const ComboBox = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const ink: Color = theme.contentInk(self.fg, false); // the per-instance override, as renderFn
+        const ink: Color = theme.ink(.{}); // `style.fg` arrives as the theme's fg, as renderFn
         const fg_rgba = painter.resolveColor(ink, false);
 
         // The sunken edit field (left) and the raised drop-down button (right, a square on the field height).
@@ -205,7 +208,7 @@ pub const ComboBox = struct {
 
         // 1) The SUNKEN edit field with the selected item text inside the bevel + pad.
         if (split.field.w > 0) {
-            const inner = painter.sunkenField(split.field, theme, m);
+            const inner = painter.sunkenField(split.field, theme, m, c.style.elevationOr(.recessed));
             const ty = r.y +| pixel_surface.centerOffset(r.h, painter.ps.metrics.line_height);
             painter.drawText(inner.x, ty, self.selectedText(), fg_rgba, painter.fill(theme, .bg));
         }
@@ -474,7 +477,7 @@ test "ComboBox native paint: the per-instance fg inks the text and the arrow, as
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.fg = .magenta;
+    cb.control.style.fg = .magenta;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &pxt.native_theme);

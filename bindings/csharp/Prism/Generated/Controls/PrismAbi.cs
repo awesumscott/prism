@@ -37,6 +37,14 @@ public enum Color : byte
     Magenta = 6,
     Cyan = 7,
     White = 8,
+    SysAccent = 9,
+    SysDanger = 10,
+    SysHover = 11,
+    SysBorder = 12,
+    SysBevelLight = 13,
+    SysBevelDark = 14,
+    SysBg = 15,
+    SysFg = 16,
 }
 
 /// <summary>GENERATED (c-abi.md §12) from the Zig tag set by tools/gen-cabi.zig. Mirrors prism_c.h's `enum prism_orientation`.</summary>
@@ -63,6 +71,7 @@ public enum PrismTheme : byte
     HighContrast = 2,
     Classic = 3,
     Native = 4,
+    System = 5,
 }
 
 /// <summary>GENERATED (c-abi.md §12) from the Zig tag set by tools/gen-cabi.zig. Mirrors prism_c.h's `enum prism_font` — which BUILT-IN bitmap face the host-embed pixel seam measures and rasterizes with (<see cref="PixelOptions.Font"/>, c-abi.md §9d). A prism FontMetrics is function pointers plus a glyph table, so a caller names a face rather than supplying one; <see cref="PixelOptions.FontScale"/> covers the sizes in between.</summary>

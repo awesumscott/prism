@@ -6,6 +6,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Keystroke = @import("key.zig").Keystroke;
+const mnemonic_text = @import("../core/mnemonic.zig");
 
 /// Write `c.focused` and tell the control, on a real transition only.
 fn setFocus(c: *Control, on: bool) void {
@@ -78,16 +79,85 @@ pub const FocusRing = struct {
         const c = self.items[i];
         const m = memberOf(c) orelse return true;
         if (!m.eligible) return false;
-        var first: ?*const Control = null;
-        var preferred: ?*const Control = null;
+        return c == self.stopFor(m).?;
+    }
+    /// The one stop of `m`'s group: its preferred eligible member, else its first eligible one; null with none eligible.
+    fn stopFor(self: *const FocusRing, m: Member) ?*Control {
+        var first: ?*Control = null;
         for (self.items) |o| {
             const om = memberOf(o) orelse continue;
             if (om.key != m.key or !om.eligible) continue;
             if (first == null) first = o;
-            if (preferred == null and m.isPreferred(o)) preferred = o;
+            if (m.isPreferred(o)) return o;
         }
-        return c == (preferred orelse first.?);
+        return first;
     }
+    /// The identity of the "one Tab stop, arrows inside" group `c` belongs to (a radio group's shared signal, a roving
+    /// container's address), or null for a control in none. Public for the same reason as `isTabStop`.
+    pub fn groupKey(c: *const Control) ?*const anyopaque {
+        const m = memberOf(c) orelse return null;
+        return m.key;
+    }
+    /// The 1-based position of a radio among the ring members sharing its group key (ring order, the order arrows move;
+    /// a disabled member counts) and the size of that set.
+    pub const RadioPos = struct { pos: u32, size: u32 };
+
+    /// `items[i]`'s `RadioPos`, or null when it is not a radio group member (a toolbar child is not a radio).
+    pub fn radioPosition(self: *const FocusRing, i: usize) ?RadioPos {
+        const key = radioKey(self.items[i]) orelse return null;
+        var pos: u32 = 0;
+        var size: u32 = 0;
+        for (self.items, 0..) |o, j| {
+            if (radioKey(o) != key) continue;
+            size += 1;
+            if (j <= i) pos += 1;
+        }
+        return .{ .pos = pos, .size = size };
+    }
+
+    /// The ring member `isTabStop` answers true for in `c`'s group; `c` itself when it is in none. Null when `c` is not a
+    /// ring member or its group has no eligible member. What Tab would land on, so an access key can land there too.
+    pub fn stopOf(self: *const FocusRing, c: *Control) ?*Control {
+        var member = false;
+        for (self.items) |o| if (o == c) {
+            member = true;
+            break;
+        };
+        if (!member) return null;
+        const m = memberOf(c) orelse return c;
+        return self.stopFor(m);
+    }
+
+    /// The control that names radio group `key` and stands for it: the host of the group.
+    /// Members are the ring's radios sharing `key`; the anchor is their lowest common ancestor (a lone member's parent). From
+    /// the anchor up, inclusive, the first node with a non-empty projected name decides (name read as the projection adapter
+    /// reads it: `vtable.semanticName` else `name`, `&`-stripped when the control is marked). It is the host iff it is a plain
+    /// grouping (role `.group`, no actions, not a disclosure, not roving, no native mapping other than a GroupBox's) and
+    /// exclusive (every ring member in its subtree belongs to this group). Null otherwise, and for a key that is no radio group.
+    pub fn groupHost(self: *const FocusRing, key: *const anyopaque) ?*const Control {
+        var anchor: ?*const Control = null;
+        var members: usize = 0;
+        for (self.items) |o| {
+            if (radioKey(o) != key) continue;
+            members += 1;
+            anchor = if (anchor) |a| commonAncestor(a, o) else o;
+        }
+        if (members == 0) return null;
+        // One member: the anchor is that member (its own ancestor chain starts at the parent). Several: the LCA is a
+        // proper ancestor of every member, a member being a leaf.
+        var n: ?*const Control = if (members == 1) anchor.?.parent else anchor;
+        while (n) |c| : (n = c.parent) {
+            if (projectedNameEmpty(c)) continue;
+            if (!isPlainGrouping(c)) return null;
+            for (self.items) |o| {
+                if (!isWithin(o, c)) continue;
+                if (radioKey(o) != key) return null;
+            }
+            return c;
+        }
+        return null;
+    }
+
     /// The eligible ring member of `m`'s group after (`forward`) or before the focused one, wrapping; or the
     /// first/last when `edge`. Null when there is none other than the focused one.
     fn groupNeighbour(self: *const FocusRing, m: Member, forward: bool, edge: bool) ?usize {
@@ -264,6 +334,59 @@ fn memberOf(c: *const Control) ?Member {
         .eligible = eligible,
     };
     return null;
+}
+
+/// The shared signal of a radio group `c` is a member of, or null (a toolbar child and a non-member answer null).
+fn radioKey(c: *const Control) ?*const anyopaque {
+    const m = memberOf(c) orelse return null;
+    return if (m.policy == .checked) m.key else null;
+}
+
+fn depthOf(c: *const Control) usize {
+    var d: usize = 0;
+    var n = c;
+    while (n.parent) |p| : (n = p) d += 1;
+    return d;
+}
+
+/// The lowest control that is `a` or `b` or an ancestor of both (a tree's root when they share none: `a`'s root).
+fn commonAncestor(a: *const Control, b: *const Control) *const Control {
+    var x = a;
+    var y = b;
+    var dx = depthOf(x);
+    var dy = depthOf(y);
+    while (dx > dy) : (dx -= 1) x = x.parent.?;
+    while (dy > dx) : (dy -= 1) y = y.parent.?;
+    while (x != y) {
+        x = x.parent orelse return a;
+        y = y.parent orelse return a;
+    }
+    return x;
+}
+
+/// `c` is `root` or lies beneath it (`parent` chain).
+fn isWithin(c: *const Control, root: *const Control) bool {
+    var n: ?*const Control = c;
+    while (n) |x| : (n = x.parent) if (x == root) return true;
+    return false;
+}
+
+/// Whether the control's projected name is empty, read as the projection adapter reads it.
+fn projectedNameEmpty(c: *const Control) bool {
+    const raw: []const u8 = if (c.vtable.semanticName) |sn| sn(c) else c.name;
+    if (mnemonic_text.Spans.applies(raw, c.mnemonics)) return mnemonic_text.strippedLen(raw) == 0;
+    return raw.len == 0;
+}
+
+/// A plain grouping may stand for a radio group: a `.group` with no actions, not a disclosure, not a roving container, and
+/// either no native mapping (a layout panel) or the GroupBox's own `.group` widget kind.
+fn isPlainGrouping(c: *const Control) bool {
+    if (c.role != .group or c.actions.len != 0 or c.sem_state.expanded != null or c.vtable.roving != null) return false;
+    return switch (c.vtable.native) {
+        .none => true,
+        .owner_draw => false,
+        .widget => c.nativeWidget().?.kind() == .group,
+    };
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -753,4 +876,143 @@ test "FocusRing.move: a control whose gain was overtaken by a refocusing loss ha
     refocus_ring = null;
     try testing.expectEqual(@as(u32, 0), tally_loss); // a loss with no gain before it
     try testing.expectEqual(@as(u32, 0), tally_gain);
+}
+
+const GroupBox = controls_mod.GroupBox;
+const StackPanel = controls_mod.StackPanel;
+
+fn link(p: *Control, kids: []const *Control) void {
+    for (kids) |k| k.parent = p;
+}
+
+test "FocusRing.groupHost: the named StackPanel holding exactly the group's radios" {
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var r2 = RadioButton.init("c", 2, &sig);
+    const kids = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    var sp = StackPanel.init(&kids);
+    link(&sp.control, &kids);
+    const ring = FocusRing.init(&kids);
+    const key = FocusRing.groupKey(&r0.control).?;
+    try testing.expect(ring.groupHost(key) == null); // unnamed
+    sp.control.name = "Size";
+    try testing.expect(ring.groupHost(key).? == &sp.control);
+    sp.control.name = "&"; // a name that strips to nothing is no name
+    sp.control.mnemonics = true;
+    try testing.expect(ring.groupHost(key) == null);
+}
+
+test "FocusRing.groupHost: a GroupBox framing the radios is the host, its caption the name" {
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    const kids = [_]*Control{ &r0.control, &r1.control };
+    var sp = StackPanel.init(&kids);
+    link(&sp.control, &kids);
+    var gb = GroupBox.init("Size", &sp.control);
+    link(&gb.control, &.{&sp.control});
+    const ring = FocusRing.init(&kids);
+    try testing.expect(ring.groupHost(FocusRing.groupKey(&r0.control).?).? == &gb.control);
+}
+
+test "FocusRing.groupHost: no host when the named container also holds a ring Button or a second group" {
+    var sig = Signal(usize).init(0);
+    var other = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var o0 = RadioButton.init("x", 0, &other);
+    var btn = controls_mod.Button.init("go", &.{});
+    const with_btn = [_]*Control{ &r0.control, &r1.control, &btn.control };
+    var sp = StackPanel.init(&with_btn);
+    sp.control.name = "Size";
+    link(&sp.control, &with_btn);
+    const ring = FocusRing.init(&with_btn);
+    const key = FocusRing.groupKey(&r0.control).?;
+    try testing.expect(ring.groupHost(key) == null);
+    const two = [_]*Control{ &r0.control, &r1.control, &o0.control };
+    var sp2 = StackPanel.init(&two);
+    sp2.control.name = "Both";
+    link(&sp2.control, &two);
+    const ring2 = FocusRing.init(&two);
+    try testing.expect(ring2.groupHost(key) == null);
+    try testing.expect(ring2.groupHost(FocusRing.groupKey(&o0.control).?) == null);
+}
+
+test "FocusRing.groupHost: a named ToolBar or a container with an action is not a host" {
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    const kids = [_]*Control{ &r0.control, &r1.control };
+    var sp = StackPanel.init(&kids);
+    link(&sp.control, &kids);
+    const ring = FocusRing.init(&kids);
+    const key = FocusRing.groupKey(&r0.control).?;
+    var tb = controls_mod.ToolBar.init(&.{&sp.control});
+    link(&tb.control, &.{&sp.control});
+    tb.control.name = "Tools";
+    try testing.expect(ring.groupHost(key) == null); // sp is unnamed; the first named ancestor decides, and is no grouping
+    sp.control.parent = null;
+    sp.control.name = "Size";
+    sp.control.actions = &.{.{ .verb = .invoke }};
+    try testing.expect(ring.groupHost(key) == null);
+}
+
+test "FocusRing.groupHost: radios in two unnamed columns under one named row: the row" {
+    var sig = Signal(usize).init(0);
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var r2 = RadioButton.init("c", 2, &sig);
+    const c1k = [_]*Control{ &r0.control, &r1.control };
+    const c2k = [_]*Control{&r2.control};
+    var col1 = StackPanel.init(&c1k);
+    var col2 = StackPanel.init(&c2k);
+    link(&col1.control, &c1k);
+    link(&col2.control, &c2k);
+    const rowk = [_]*Control{ &col1.control, &col2.control };
+    var row = StackPanel.init(&rowk);
+    link(&row.control, &rowk);
+    row.control.name = "Size";
+    const items = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    const ring = FocusRing.init(&items);
+    try testing.expect(ring.groupHost(FocusRing.groupKey(&r0.control).?).? == &row.control);
+}
+
+test "FocusRing.radioPosition: 1..n in ring order, a disabled member counted, null for a non-radio" {
+    var sig = Signal(usize).init(0);
+    var other = Signal(usize).init(0);
+    var btn = controls_mod.Button.init("go", &.{});
+    var r0 = RadioButton.init("a", 0, &sig);
+    var o0 = RadioButton.init("x", 0, &other);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var r2 = RadioButton.init("c", 2, &sig);
+    r1.control.sem_state.disabled = true;
+    const items = [_]*Control{ &btn.control, &r0.control, &o0.control, &r1.control, &r2.control };
+    const ring = FocusRing.init(&items);
+    try testing.expect(ring.radioPosition(0) == null);
+    try testing.expectEqual(FocusRing.RadioPos{ .pos = 1, .size = 3 }, ring.radioPosition(1).?);
+    try testing.expectEqual(FocusRing.RadioPos{ .pos = 1, .size = 1 }, ring.radioPosition(2).?);
+    try testing.expectEqual(FocusRing.RadioPos{ .pos = 2, .size = 3 }, ring.radioPosition(3).?);
+    try testing.expectEqual(FocusRing.RadioPos{ .pos = 3, .size = 3 }, ring.radioPosition(4).?);
+}
+
+test "FocusRing.stopOf: the checked radio, else the first; the control itself when ungrouped; null for a non-member" {
+    var sig = Signal(usize).init(1);
+    var none = Signal(usize).init(99);
+    var btn = controls_mod.Button.init("go", &.{});
+    var out = controls_mod.Button.init("out", &.{});
+    var r0 = RadioButton.init("a", 0, &sig);
+    var r1 = RadioButton.init("b", 1, &sig);
+    var n0 = RadioButton.init("x", 0, &none);
+    var n1 = RadioButton.init("y", 1, &none);
+    const items = [_]*Control{ &btn.control, &r0.control, &r1.control, &n0.control, &n1.control };
+    const ring = FocusRing.init(&items);
+    try testing.expect(ring.stopOf(&btn.control).? == &btn.control);
+    try testing.expect(ring.stopOf(&r0.control).? == &r1.control);
+    try testing.expect(ring.stopOf(&r1.control).? == &r1.control);
+    try testing.expect(ring.stopOf(&n1.control).? == &n0.control);
+    try testing.expect(ring.stopOf(&out.control) == null);
+    n0.control.sem_state.disabled = true;
+    n1.control.sem_state.disabled = true;
+    try testing.expect(ring.stopOf(&n0.control) == null); // no eligible member
 }

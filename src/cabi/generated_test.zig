@@ -2655,3 +2655,12 @@ test "generated: prism_contextmenu_new rejects items[0].id = (NULL, n > 0) with 
     try testing.expect(generated.prism_contextmenu_new(t, &items_bad, items_bad.len) == null);
     try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
 }
+
+test "generated: prism_themed_new returns non-NULL" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    const ctrl = generated.prism_themed_new(t, child_h, 0).?;
+    _ = ctrl;
+}

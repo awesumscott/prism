@@ -21,7 +21,24 @@ const prism = @import("prism");
 const win32 = @import("prism_win32");
 const checks = @import("win32_checks_view.zig");
 
-pub fn main() !void {
+/// `--theme NAME` (`system`, the default: the OS's own colours, live; or a `prism.theme` preset) and `--scheme light|dark` (the
+/// native light / dark look the theme asks of the OS's controls and title bar) pick the window's theme (W1, `win32.Window.setTheme`).
+pub fn main(init: std.process.Init.Minimal) !void {
+    var theme: prism.Theme = prism.theme.system;
+    {
+        var it = try init.args.iterateAllocator(std.heap.page_allocator);
+        defer it.deinit();
+        while (it.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--theme")) {
+                const name = it.next() orelse return error.MissingThemeName;
+                theme = if (std.mem.eql(u8, name, "system")) prism.theme.system else prism.theme.presetByName(name) orelse return error.UnknownTheme;
+            } else if (std.mem.eql(u8, arg, "--scheme")) {
+                const name = it.next() orelse return error.MissingSchemeName;
+                theme.native_hints.scheme = if (std.mem.eql(u8, name, "dark")) .dark else if (std.mem.eql(u8, name, "light")) .light else return error.UnknownScheme;
+            }
+        }
+    }
+
     // An arena backs the scene's allocating controls (List/TreeView/TableView/ScrollViewer) and the checks
     // pages'; it outlives the Window pump and frees them at once on exit. The scene holds no arena itself (a
     // freestanding Enix host passes a static FixedBufferAllocator instead) and has no deinit.
@@ -43,7 +60,7 @@ pub fn main() !void {
     root.ratio = 0.8;
     root.min_pane = 4;
 
-    var w = try win32.Window.open("prism control gallery — native (win32) + Win32 checks", 1040, 880);
+    var w = try win32.Window.openThemed("prism control gallery — native (win32) + Win32 checks", 1040, 880, &theme);
     defer w.deinit();
     w.setOverlay(&view.layer); // menus / popups / the Repl completion popup are pushed here
     w.on_tick = checks.ChecksView.tickHook; // the timed menu close + transition logging ride the sync tick
