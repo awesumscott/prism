@@ -2960,13 +2960,23 @@ const AccPropServices = extern struct {
         SetPropValue: *const anyopaque,
         SetPropServer: *const anyopaque,
         ClearProps: *const anyopaque,
-        SetHwndProp: *const anyopaque,
+        SetHwndProp: *const fn (*AccPropServices, HWND, u32, u32, *const com.GUID, com.VARIANT) callconv(.winapi) i32,
         SetHwndPropStr: *const fn (*AccPropServices, HWND, u32, u32, *const com.GUID, [*:0]const u16) callconv(.winapi) i32,
         SetHwndPropServer: *const anyopaque,
         ClearHwndProps: *const fn (*AccPropServices, HWND, u32, u32, [*]const com.GUID, u32) callconv(.winapi) i32,
     },
 };
 const OBJID_CLIENT: u32 = 0xFFFFFFFC;
+const PROPID_ACC_ROLE = com.guid("cb905ff2-7bd1-4c05-b3c8-e6c241364d70");
+const ROLE_SYSTEM_SEPARATOR: i32 = 0x15;
+
+/// Tell Windows' own accessibility proxy that the etched STATIC `h` is a separator (MSAA role), not the graphic it would otherwise report.
+fn setSeparatorRole(h: HWND) void {
+    const raw_svc = com.createInstance(&CLSID_AccPropServices, &IID_IAccPropServices) orelse return;
+    const svc: *AccPropServices = @ptrCast(@alignCast(raw_svc));
+    defer _ = svc.vtbl.Release(svc);
+    _ = svc.vtbl.SetHwndProp(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_ROLE, com.VARIANT.int(ROLE_SYSTEM_SEPARATOR));
+}
 
 /// Give `h` the accessible name `c` carries (`semanticName`, else `name`, `&` stripped for a marked one) through Windows' own UI Automation provider,
 /// or take a name away when the control has none. Re-run on every push of the control.
@@ -4031,6 +4041,7 @@ pub const Window = struct {
                     .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
                     .separator => {
                         setAccessibleName(child, c);
+                        setSeparatorRole(child);
                         const ext = self.extentOf(child, .separator, r.w, @intCast(r.h));
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
                     },
@@ -9003,7 +9014,7 @@ test "N4 (real Windows): the etched rule is drawn in the system 3D colours whate
     }
 }
 
-test "N4 (real Windows): Windows' own UI Automation reports a native Separator as a Graphic with no name, and the control's name when it has one; no prism provider covers it" {
+test "N4 (real Windows): Windows' own UI Automation reports a native Separator as ControlType Separator once annotated with the separator role, with no name, and the control's name when it has one; no prism provider covers it" {
     var f = VSeparators{};
     f.wire();
     f.vs.control.name = "Divider";
@@ -9018,7 +9029,8 @@ test "N4 (real Windows): Windows' own UI Automation reports a native Separator a
     try testing.expect(vOwnerDraw(&w) == null);
     const ui = try UiaClient.open();
     defer ui.close();
-    // Measured on Windows 11 (26300): an etched STATIC is a Graphic (UIA Image, 50006), not UIA Separator (50038); it is left as Windows reports it.
+    // Measured on Windows 11 (26300): an etched STATIC is a Graphic (UIA Image, 50006) until `setSeparatorRole` annotates it (`PROPID_ACC_ROLE` =
+    // `ROLE_SYSTEM_SEPARATOR` through `IAccPropServices`), after which Windows' own provider reports UIA Separator (50038). No prism provider is involved.
     // The OS names a nameless STATIC after the nearest preceding label ("above" here), so the rule is given an explicit empty name.
     for ([_]struct { c: *const prism.Control, name: []const u8 }{ .{ .c = &f.hs.control, .name = "" }, .{ .c = &f.vs.control, .name = "Divider" } }) |want| {
         var el: ?*com.IUIAutomationElement = null;
@@ -9028,7 +9040,7 @@ test "N4 (real Windows): Windows' own UI Automation reports a native Separator a
         var n: usize = 0;
         ui.walk(el.?, 0, &seen, &n);
         try testing.expectEqual(@as(usize, 1), n);
-        try testing.expectEqual(@as(i32, 50006), seen[0].ctype);
+        try testing.expectEqual(@as(i32, 50038), seen[0].ctype);
         try testing.expectEqualStrings(want.name, seen[0].nameStr());
     }
 }
