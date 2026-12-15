@@ -166,7 +166,7 @@ elevation. (Enix's `theming.md`.)
 
 **Win32 native projection** (`backends/win32.zig`): the fourth projection — the same `Control` tree drives
 real USER32 widgets (an HWND per leaf) with GDI text measurement, reactive `sync()`, native menus
-(HMENU + accelerators), MessageBox, a status bar, and change-event wiring (tab swap, slider/combo events).
+(HMENU), MessageBox, a status bar, and change-event wiring (tab swap, slider/combo events).
 Windows-only; cross-compiles `-Dtarget=x86_64-windows-gnu`.
 
 *Manifest.* A native host needs the comctl32-v6 + Per-Monitor-V2 manifest embedded in its **EXE** (Windows reads it

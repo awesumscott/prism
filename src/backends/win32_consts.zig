@@ -277,8 +277,6 @@ pub const TVM_GETTEXTCOLOR: u32 = TV_FIRST + 32; // 0x1120
 pub const CLR_NONE: u32 = 0xFFFFFFFF;
 pub const CLR_DEFAULT: u32 = 0xFF000000;
 pub const OPAQUE_BK: i32 = 2; // SetBkMode(hdc, OPAQUE) (wingdi.h = 2)
-pub const TBCD_THUMB: usize = 0x0002; // the draggable thumb
-pub const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
 pub const BI_RGB: u32 = 0; // an uncompressed RGB DIB
 pub const DIB_RGB_COLORS: u32 = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
 pub const WM_DRAWITEM: u32 = 0x002B;
@@ -329,8 +327,6 @@ pub const ICC_COOL_CLASSES: u32 = 0x0400; // commctrl.h — rebar (cool bar) cla
 pub const MF_STRING: u32 = 0x00000000; // a text menu item
 pub const MF_POPUP: u32 = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
 pub const MF_SEPARATOR: u32 = 0x00000800; // a separator line (uIDNewItem + lpNewItem ignored)
-pub const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
-pub const FALT: u8 = 0x10; // the Alt modifier must be down
 pub const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
 pub const COLOR_ACTIVECAPTION: i32 = 2; // the month calendar's default title background (GetSysColor)
 pub const COLOR_CAPTIONTEXT: i32 = 9; // its default title text
