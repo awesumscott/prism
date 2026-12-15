@@ -14,6 +14,8 @@ const PixelPainter = pixel_surface.PixelPainter;
 const Surface = core.Surface;
 const Control = core.Control;
 const Keystroke = core.Keystroke;
+const semantic = @import("../semantic/semantic.zig");
+const semantic_text = semantic;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Button = @import("button.zig").Button;
 const Checkbox = @import("checkbox.zig").Checkbox;
@@ -305,9 +307,65 @@ test "mnemonic TextBlock: a caption's chord focuses the field after it" {
 }
 
 test "mnemonic: a labelled control's semantic name is its stripped label" {
-    const semantic = @import("../semantic/semantic.zig");
     var b = Button.init("&Save", &.{});
     var v = semantic.SemanticText{};
     semantic.semanticView(&b.control, .{ .host_focused = true, .overlay = null }, &v);
     try testing.expectEqualStrings("button \"Save\"\n", v.slice());
+}
+
+// ── long labels: no cap, no buffer ──
+
+const as_300: [300]u8 = @splat('a');
+const bs_299: [299]u8 = @splat('b');
+const long_label: []const u8 = &(as_300 ++ "&".* ++ bs_299); // 600 bytes, 599 visible, the mnemonic is the first b
+
+fn countInk(s: *const Surface) usize {
+    var n: usize = 0;
+    var y: u16 = 0;
+    while (y < s.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < s.w) : (x += 1) {
+            if (!std.mem.eql(u8, s.at(x, y).glyph(), " ")) n += 1;
+        }
+    }
+    return n;
+}
+
+test "mnemonic TextBlock: a 600-byte label measures, draws and projects all 599 visible bytes" {
+    var tb = TextBlock.init(long_label);
+    tb.control.mnemonics = true;
+    var s = try Surface.init(testing.allocator, 700, 1);
+    defer s.deinit(testing.allocator);
+    drawCell(&tb.control, &s);
+    try testing.expectEqual(@as(u16, 599), tb.control.desired.w);
+    try testing.expectEqual(@as(usize, 599), countInk(&s));
+    try testing.expect(s.at(300, 0).underline);
+    try testing.expectEqualStrings("b", s.at(598, 0).glyph());
+
+    // wrapped: every byte lands on some row, the underline too
+    tb.wrap = true;
+    var sw = try Surface.init(testing.allocator, 100, 8);
+    defer sw.deinit(testing.allocator);
+    _ = tb.control.measure(.{ .w = 100, .h = 8 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 6), tb.control.desired.h);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 6 });
+    tb.control.render(&sw);
+    try testing.expectEqual(@as(usize, 599), countInk(&sw));
+    try testing.expect(sw.at(0, 3).underline); // byte 300 starts row 3
+
+    // projected: the semantic name is the whole stripped label
+    var v = semantic_text.SemanticText{};
+    semantic.semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &v);
+    const want = "label \"" ++ as_300 ++ bs_299 ++ "\"\n";
+    try testing.expectEqualStrings(want, v.slice());
+}
+
+test "mnemonic TextBlock: a long label's pixel measure and paint cover the whole stripped text" {
+    var tb = TextBlock.init(long_label);
+    tb.control.mnemonics = true;
+    var raw = TextBlock.init(long_label);
+    const pctx = pxt.nativeCtx(8);
+    const dm = tb.control.measure(.{ .w = 60000, .h = 40 }, pctx);
+    const dr = raw.control.measure(.{ .w = 60000, .h = 40 }, pctx);
+    try testing.expectEqual(dr.w - 1, dm.w); // exactly one glyph (the '&') narrower: nothing cut
 }

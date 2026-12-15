@@ -3,6 +3,7 @@
 
 pub const drawLabel = @import("draw.zig").drawLabel;
 pub const drawText = @import("draw.zig").drawText;
+pub const drawPiece = @import("draw.zig").drawPiece;
 pub const drawTextOn = @import("draw.zig").drawTextOn;
 pub const tintSpan = @import("draw.zig").tintSpan;
 pub const tintRow = @import("draw.zig").tintRow;
