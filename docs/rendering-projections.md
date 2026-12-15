@@ -152,7 +152,7 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   control `UIA_E_ELEMENTNOTENABLED`; the table is built with the public caps (visibility), and the host then adds the verbs the control offers under its own `activationCaps`, so a verb the user holds is offered and one not held is hidden and refuses. A `TableView`
   is a DataGrid: the table node carries a header band and one HeaderItem per column (synthesized nodes, `Node.synth`), a row is a DataItem and
   each cell a GridItem and TableItem. A Console or Repl is a Document whose read-only Value is its scrollback (`VTable.semanticText`). Fragment
-  `SetFocus` moves the ring and the island's window. Events follow in U4.
+  `SetFocus` moves the ring and the island's window. Events are in 3b below.
 
 What it **discards** (why it's a third framework, not cheap reuse):
 - **The event loop inverts.** `runLive` owns a poll loop; Win32 owns the message pump (`GetMessage`/
@@ -313,6 +313,14 @@ in both directions.**
 - A modal native primitive is entered from the top of the message loop, never nested in the mutation that
   requested it.
 - Each entry's rect is in one named layout space; only the native projection composes island transforms.
+
+### 3b. UI Automation for prism-drawn islands (Win32)
+
+An island is one HWND whose subtree prism rasterizes, so a screen reader reads it through `win32_uia.zig`, which answers `WM_GETOBJECT` for the island class. Everything it says comes from the island's `SemanticNodeTable` (the web mirror's source, `src/semantic/node_table.zig`) through `win32_uia_map.zig`; the table is rebuilt lazily by a read after a `sync` marked it stale. Native controls keep their own UIA, and so do popups and the top-level window: each is a plain HWND whose children are the realized widgets and the island windows, so UI Automation's HWND tree reaches an island inside a popup shell or the main window with no provider of its own on either (a screen reader asks the island window). The island thread is a COM STA, and every provider declares `UseComThreading`, so calls arrive on it.
+
+**Events.** While `UiaClientsAreListening()` (`Host.listening`, a seam a test can hold false), each `sync` that finds the island already read by a client rebuilds its table into a spare, `diff`s it against the snapshot, swaps, and raises what changed: `UiaRaiseAutomationEvent` for focus (the node that took it) and for a selection that took (ElementSelected), `UiaRaiseAutomationPropertyChangedEvent` with old and new values for the properties a client follows (Name; ToggleState on a checkbox; IsSelected on a radio, row or tab; ExpandCollapseState; Value as text and RangeValue as a number; IsEnabled; PositionInSet and SizeOfSet), and `UiaRaiseStructureChangedEvent` for a node added, removed or moved (a move is a removal at the old parent and an addition at the new) and for a reordered parent. More than 16 structural changes in one sync are one `ChildrenInvalidated` on the root. A bounds change is not raised. The decision is `win32_uia_map.raises` (platform-free, host-tested); the island only translates it to the `UiaRaise*` calls. A sync with no client listening marks the table stale and nothing more; the first listening sync takes a fresh baseline and raises nothing, so a client hears changes from when it began listening. A pattern's own call (a Toggle, an Expand) acts, syncs, and so raises its change as the keyboard's would.
+
+**Checked with NVDA** (`tools/nvda/win32-nvda-check.sh`, orchestrator-run, not in the gate; needs the portable NVDA `bindings/csharp/win-nvda-check.sh` makes, and an unlocked desktop: NVDA hides the objects below the lock screen while Windows is locked, which the script refuses). The window is the `win32-verify` "nvda target" test, an island holding a button and a checkbox beside a native radio group in a GroupBox. Measured on a locked desktop, where only the first object read is meaningful: NVDA reads the island by UI Automation (`Account grouping`, `Save button`), and entering a native radio inside a `BS_GROUPBOX` speaks the caption as a grouping (`Size grouping`, `Small radio button checked`: NVDA's `GW_HWNDPREV` group box lookup, which is why a group box stays above its members). The checkbox's spoken state and NVDA's reaction to a Toggle's property-changed event are in the script and not yet seen.
 
 ## Pixel hosts: the stepped session, and the browser as one
 

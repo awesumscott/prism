@@ -73,6 +73,10 @@ pub const IID_IUIAutomationGridPattern = guid("414c3cdc-856b-4f5b-8538-3131c6302
 pub const IID_IUIAutomationGridItemPattern = guid("78f8ef57-66c3-4e09-bd7c-e79b2004894d");
 pub const IID_IUIAutomationTablePattern = guid("620e691c-ea96-4710-a850-754b24ce2417");
 pub const IID_IUIAutomationTableItemPattern = guid("0b964eb3-ef2e-4464-9c79-61d61737a27e");
+pub const IID_IUIAutomationEventHandler = guid("146c3c17-f12e-4e22-8c27-f894b9b79c69");
+pub const IID_IUIAutomationFocusChangedEventHandler = guid("c270f6b5-5c69-4290-9745-7a7f97169468");
+pub const IID_IUIAutomationPropertyChangedEventHandler = guid("40cd37d4-c756-4b0c-8c6f-bddfeeb13b50");
+pub const IID_IUIAutomationStructureChangedEventHandler = guid("e81d1b4e-11c5-42f8-9754-e7036c79f054");
 
 // ── VARIANT, BSTR, SAFEARRAY ────────────────────────────────────────────────────────────────────────
 
@@ -380,6 +384,19 @@ pub extern "uiautomationcore" fn UiaReturnRawElementProvider(?*anyopaque, usize,
 pub extern "uiautomationcore" fn UiaHostProviderFromHwnd(?*anyopaque, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT;
 pub extern "uiautomationcore" fn UiaDisconnectProvider(?*IRawElementProviderSimple) callconv(.winapi) HRESULT;
 pub extern "uiautomationcore" fn UiaClientsAreListening() callconv(.winapi) i32;
+pub extern "uiautomationcore" fn UiaRaiseAutomationEvent(?*IRawElementProviderSimple, i32) callconv(.winapi) HRESULT;
+pub extern "uiautomationcore" fn UiaRaiseAutomationPropertyChangedEvent(?*IRawElementProviderSimple, i32, VARIANT, VARIANT) callconv(.winapi) HRESULT;
+pub extern "uiautomationcore" fn UiaRaiseStructureChangedEvent(?*IRawElementProviderSimple, i32, ?[*]const i32, i32) callconv(.winapi) HRESULT;
+
+/// `StructureChangeType` (UIAutomationCore.h).
+pub const StructureChange = struct {
+    pub const child_added: i32 = 0;
+    pub const child_removed: i32 = 1;
+    pub const children_invalidated: i32 = 2;
+    pub const children_bulk_added: i32 = 3;
+    pub const children_bulk_removed: i32 = 4;
+    pub const children_reordered: i32 = 5;
+};
 
 // ── the client side (UIAutomationClient.h), only as far as the real-Windows tests walk the tree ──────────
 // Slots the tests do not call are `Slot` pads, so a field's position is its header position (checked below).
@@ -541,7 +558,40 @@ pub const IUIAutomation = extern struct {
         GetFocusedElement: *const fn (*anyopaque, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
         _p2: [5]Slot, // the BuildCache forms, CreateTreeWalker
         get_ControlViewWalker: *const fn (*anyopaque, *?*IUIAutomationTreeWalker) callconv(.winapi) HRESULT,
+        _p3: [17]Slot, // ContentViewWalker .. CreateNotCondition
+        AddAutomationEventHandler: *const fn (*anyopaque, i32, *IUIAutomationElement, i32, ?*anyopaque, *anyopaque) callconv(.winapi) HRESULT,
+        _p4: [1]Slot, // RemoveAutomationEventHandler
+        _p5: [1]Slot, // AddPropertyChangedEventHandlerNativeArray
+        AddPropertyChangedEventHandler: *const fn (*anyopaque, *IUIAutomationElement, i32, ?*anyopaque, *anyopaque, *SAFEARRAY) callconv(.winapi) HRESULT,
+        _p6: [1]Slot, // RemovePropertyChangedEventHandler
+        AddStructureChangedEventHandler: *const fn (*anyopaque, *IUIAutomationElement, i32, ?*anyopaque, *anyopaque) callconv(.winapi) HRESULT,
+        _p7: [1]Slot, // RemoveStructureChangedEventHandler
+        AddFocusChangedEventHandler: *const fn (*anyopaque, ?*anyopaque, *anyopaque) callconv(.winapi) HRESULT,
+        _p8: [1]Slot, // RemoveFocusChangedEventHandler
+        RemoveAllEventHandlers: *const fn (*anyopaque) callconv(.winapi) HRESULT,
     };
+};
+
+/// `TreeScope_Subtree`.
+pub const TreeScope_Subtree: i32 = 7;
+
+/// The client's event-handler interfaces (UIAutomationClient.h), implemented by a test's own handler object: the slot after
+/// `IUnknown`'s three is the one handle method.
+pub const IUIAutomationFocusChangedEventHandler = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, HandleFocusChangedEvent: *const fn (*anyopaque, ?*IUIAutomationElement) callconv(.winapi) HRESULT };
+};
+pub const IUIAutomationPropertyChangedEventHandler = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, HandlePropertyChangedEvent: *const fn (*anyopaque, ?*IUIAutomationElement, i32, VARIANT) callconv(.winapi) HRESULT };
+};
+pub const IUIAutomationStructureChangedEventHandler = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, HandleStructureChangedEvent: *const fn (*anyopaque, ?*IUIAutomationElement, i32, ?*SAFEARRAY) callconv(.winapi) HRESULT };
+};
+pub const IUIAutomationEventHandler = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct { base: IUnknownVtbl, HandleAutomationEvent: *const fn (*anyopaque, ?*IUIAutomationElement, i32) callconv(.winapi) HRESULT };
 };
 
 pub fn release(p: anytype) void {
@@ -562,6 +612,10 @@ comptime {
     // IUIAutomation: ElementFromHandle 7, ElementFromPoint 8, GetFocusedElement 9, get_ControlViewWalker 15.
     std.debug.assert(slot(V, "ElementFromHandle") == 7 and slot(V, "ElementFromPoint") == 8 and slot(V, "GetFocusedElement") == 9);
     std.debug.assert(slot(V, "get_ControlViewWalker") == 15);
+    // The event registrations: AddAutomationEventHandler 33, AddPropertyChangedEventHandler 36, AddStructureChangedEventHandler 38,
+    // AddFocusChangedEventHandler 40, RemoveAllEventHandlers 42.
+    std.debug.assert(slot(V, "AddAutomationEventHandler") == 33 and slot(V, "AddPropertyChangedEventHandler") == 36 and slot(V, "AddStructureChangedEventHandler") == 38);
+    std.debug.assert(slot(V, "AddFocusChangedEventHandler") == 40 and slot(V, "RemoveAllEventHandlers") == 42);
     // IUIAutomationElement: ControlType 22, Name 24, AccessKey 26, HasKeyboardFocus 27, IsEnabled 29, AutomationId 30,
     // IsPassword 36, IsOffscreen 39, BoundingRectangle 44.
     std.debug.assert(slot(E, "SetFocus") == 4 and slot(E, "GetCurrentPattern") == 17);

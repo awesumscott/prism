@@ -15,6 +15,14 @@
 #   top | script <name>                     caret to the start; call script_<name> (quick nav, activatePosition, ...)
 #   setvalue <n>                            IAccessibleValue::setCurrentValue on the object at the caret
 #   mark <text> | dump <file> | caret | state | fg | restorefg <hwnd hex> | sleep <s> | quit
+# Win32 islands (tools/nvda/win32-nvda-check.sh, tracker 01M9V871W): no browse mode there, NVDA reads UI Automation objects.
+#   findwin <title>                         the visible top-level window whose title contains <title>
+#   tree <file> [depth]                     the window's UI Automation tree, one object a line: role, name, states, automation id
+#   gain <name> [role]                      the object of that name takes focus as if the user had moved there (NVDA's gainFocus event:
+#                                           the groupings entered and the object, spoken); the role limits the match
+#   toggle <name> | invoke <name> | expand <name>   the pattern call on the object (an underscore stands for a space in the name)
+#   listen <s>                              record what NVDA speaks for <s> seconds: its reaction to the island's events (NVDA's
+#                                           property-changed handler speaks a state change of the focused object)
 import ctypes
 import ctypes.wintypes as wt
 import os
@@ -87,8 +95,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().__init__()
         self.ti = None
         self.obj = None
+        self.hwnd = None
         self.n = 0
         self.rec = False
+        self.listening = False
         pre_speech.register(self._on_speech)
         if DIR:
             threading.Thread(target=self._poll, daemon=True).start()
@@ -102,7 +112,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
     def _on_speech(self, speechSequence=None, **kw):
         t = _flat(speechSequence or [])
-        if t and self.rec:
+        if t and (self.rec or self.listening):
             _append("speech.txt", "S " + t)
 
     def _poll(self):
@@ -121,6 +131,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 for line in data[: nl + 1].decode("utf-8").splitlines():
                     if line.startswith("sleep "):
                         time.sleep(float(line.split()[1]))
+                    elif line.startswith("listen "):
+                        self.listening = True
+                        time.sleep(float(line.split()[1]))
+                        self.listening = False
                     elif line == "wait":
                         self._wait_ready()
                     elif line.startswith("sync "):
@@ -241,6 +255,105 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         _user32.SetForegroundWindow(int(arg, 16))
         time.sleep(0.5)
         _append("events.txt", "foreground now %s" % _fg())
+
+    # ---- Win32 islands: UI Automation objects ----------------------------------------------------------------------
+
+    def c_findwin(self, title):
+        found = []
+
+        def consider(h, _):
+            if _user32.IsWindowVisible(h):
+                t = ctypes.create_unicode_buffer(256)
+                _user32.GetWindowTextW(h, t, 256)
+                if title in t.value:
+                    found.append(h)
+            return True
+
+        _user32.EnumWindows(_enum_proto(consider), 0)
+        if not found:
+            raise RuntimeError("no visible window titled %r" % title)
+        self.hwnd = found[0]
+        _append("events.txt", "findwin %x" % self.hwnd)
+
+    def _top(self):
+        import UIAHandler
+        from NVDAObjects.UIA import UIA
+
+        el = UIAHandler.handler.clientObject.ElementFromHandleBuildCache(self.hwnd, UIAHandler.handler.baseCacheRequest)
+        return UIA(UIAElement=el)
+
+    @staticmethod
+    def _kids(obj):
+        c = obj.firstChild
+        while c is not None:
+            yield c
+            c = c.next
+
+    def _describe(self, o):
+        import controlTypes
+
+        try:
+            sid = o.UIAElement.currentAutomationID
+        except Exception:
+            sid = ""
+        states = ",".join(sorted(str(x.name) for x in o.states)) if o.states else ""
+        return "%s %r [%s] id=%r cls=%s" % (controlTypes.Role(o.role).name, o.name, states, sid, type(o).__name__)
+
+    def _find(self, name, role=None):
+        import controlTypes
+
+        stack = [self._top()]
+        while stack:
+            o = stack.pop(0)
+            if o.name == name and (role is None or controlTypes.Role(o.role).name.lower() == role.lower()):
+                return o
+            stack.extend(self._kids(o))
+        raise RuntimeError("no object named %r" % name)
+
+    def c_tree(self, arg):
+        name, _, depth = arg.partition(" ")
+        limit = int(depth or 8)
+        lines = []
+
+        def walk(o, d):
+            lines.append("  " * d + self._describe(o))
+            if d < limit:
+                for c in self._kids(o):
+                    walk(c, d + 1)
+
+        walk(self._top(), 0)
+        with open(os.path.join(DIR, name), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def c_gain(self, arg):
+        import eventHandler
+
+        name, _, role = arg.partition(" ")
+        o = self._find(name.replace("_", " "), role.strip() or None)
+        self.obj = o
+        eventHandler.executeEvent("gainFocus", o)
+
+    def _pattern(self, name, pid, iface):
+        import UIAHandler
+
+        o = self._find(name.replace("_", " "))
+        self.obj = o
+        return o.UIAElement.GetCurrentPattern(pid).QueryInterface(getattr(UIAHandler.UIA, iface))
+
+    def c_toggle(self, name):
+        import UIAHandler
+
+        self._pattern(name, UIAHandler.UIA_TogglePatternId, "IUIAutomationTogglePattern").Toggle()
+
+    def c_invoke(self, name):
+        import UIAHandler
+
+        self._pattern(name, UIAHandler.UIA_InvokePatternId, "IUIAutomationInvokePattern").Invoke()
+
+    def c_expand(self, name):
+        import UIAHandler
+
+        self._pattern(name, UIAHandler.UIA_ExpandCollapsePatternId, "IUIAutomationExpandCollapsePattern").Expand()
 
     def c_quit(self, arg):
         import core
