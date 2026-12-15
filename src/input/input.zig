@@ -14,6 +14,9 @@ pub const KeyEdge = @import("key.zig").KeyEdge;
 pub const KeyEdges = @import("key_edges.zig").KeyEdges;
 pub const HostEdgeHook = @import("key_edges.zig").HostEdgeHook;
 
+// The access-key router.
+pub const mnemonic = @import("mnemonic.zig");
+
 // Pointer events to a control: vocabulary, the wheel's unit-keeping remainder, and the router with
 // capture and the same pairing contract as key edges.
 const pointer = @import("pointer.zig");
@@ -43,6 +46,7 @@ pub const pointerMove = hit_test.pointerMove; // hit-test + hover transition (re
 
 test {
     _ = @import("focus.zig");
+    _ = @import("mnemonic.zig");
     _ = @import("key.zig");
     _ = @import("key_edges.zig");
     _ = pointer;
