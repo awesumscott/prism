@@ -2625,10 +2625,10 @@ test "a frame repeats a held press, so a drag resting past the field's edge scro
     try testing.expectEqual(clamped, f.ti.ed.caret);
     _ = f.sess.frame(msAt(150));
     try testing.expectEqual(clamped - 1, f.ti.ed.caret);
-    _ = f.sess.frame(msAt(199));
+    _ = f.sess.frame(msAt(187));
     try testing.expectEqual(clamped - 1, f.ti.ed.caret);
-    _ = f.sess.frame(msAt(200));
-    _ = f.sess.frame(msAt(250));
+    _ = f.sess.frame(msAt(188));
+    _ = f.sess.frame(msAt(238));
     try testing.expectEqual(clamped - 3, f.ti.ed.caret);
     try testing.expect(f.ti.first < first0); // and the view followed it
     try testing.expectEqual(@as(?usize, anchor0), f.ti.ed.anchor);

@@ -15188,7 +15188,8 @@ test "island pointer (real Windows): a drag held past a TextInput's left edge ke
     try testing.expect(edge <= anchor);
     // held still: the 50 ms tick repeats it, a cluster per repeat
     vPump(600);
-    try testing.expect(field.ed.caret + 4 <= edge); // several steps in 600 ms
+    // one step per 50 ms tick, the timer's rounding included: 600 ms is about eleven, a halved rate (every other tick) about six
+    try testing.expect(field.ed.caret + 9 <= edge);
     try testing.expectEqual(@as(?usize, anchor), field.ed.anchor);
     try testing.expect(field.first < edge);
     // the release ends it: no further steps

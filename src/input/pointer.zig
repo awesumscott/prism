@@ -103,6 +103,11 @@ pub const PointerEvent = struct {
 /// The most often `PointerRouter.held` repeats a held press.
 pub const repeat_ms: u64 = 50;
 
+/// How early a repeat may come: a quarter of `repeat_ms`. A host's tick is not exact (a Win32 `WM_TIMER` rounds to about 15.6 ms, the
+/// frame cadence is 16 ms), so a tick that lands a few ms short of the interval would otherwise be skipped and the repeat would
+/// run at every other tick.
+pub const repeat_slack_ms: u64 = repeat_ms / 4;
+
 pub const WheelUnit = enum { line, pixel, page };
 
 /// A wheel delta. Positive `dy` moves toward later content, positive `dx` right. `line` and `page` are in
@@ -308,7 +313,7 @@ pub const PointerRouter = struct {
     }
 
     /// Repeat the held press: while a control holds capture of the primary button, deliver it a `move` at the last position with
-    /// `repeat` set, at most once per `repeat_ms` (the first call after the press only starts the wait). Controls hold no timers, so a
+    /// `repeat` set, at most once per `repeat_ms` less `repeat_slack_ms` (the first call after the press only starts the wait). Controls hold no timers, so a
     /// host calls this each frame and a drag that rests outside a control goes on (a text field's edge scroll). True when it delivered (the control's answer is ignored, as for any capture's `move`).
     pub fn held(self: *PointerRouter, scene: Scene, now: core.Instant) bool {
         const c = self.capture orelse {
@@ -323,7 +328,7 @@ pub const PointerRouter = struct {
             self.last_repeat = now;
             return false;
         };
-        if (now.since(last).ms() < repeat_ms) return false;
+        if (now.since(last).ms() < repeat_ms - repeat_slack_ms) return false;
         self.last_repeat = now;
         _ = self.deliverAs(scene, c, .move, .primary, false, true);
         return true;
@@ -1178,7 +1183,7 @@ fn at(ms: u64) core.Instant {
     return core.Instant.fromMicros(ms * 1000);
 }
 
-test "router: held repeats a held primary press at the last position, at most once per repeat_ms, and only while it is held (fake clock)" {
+test "router: held repeats a held primary press at the last position, at most once per repeat_ms less the slack, and only while it is held (fake clock)" {
     var f = Fixture(1){};
     f.init();
     f.recs[0].want = .{ .w = 10, .h = 4 };
@@ -1198,20 +1203,20 @@ test "router: held repeats a held primary press at the last position, at most on
     const base = rec.n;
     // the first call after the press starts the wait; calls inside the interval deliver nothing
     try testing.expect(!r.held(sc, at(1000)));
-    try testing.expect(!r.held(sc, at(1049)));
+    try testing.expect(!r.held(sc, at(1037)));
     try testing.expectEqual(base, rec.n);
-    // 50 ms on: one repeat, a `move` at the press position with `repeat` set
-    try testing.expect(r.held(sc, at(1050)));
+    // the interval less the slack on: one repeat, a `move` at the press position with `repeat` set
+    try testing.expect(r.held(sc, at(1038)));
     try testing.expectEqual(base + 1, rec.n);
     const ev = rec.log[rec.n - 1];
     try testing.expectEqual(Phase.move, ev.phase);
     try testing.expect(ev.repeat and ev.buttons.primary);
     try testing.expectEqual(@as(i32, 3), ev.x);
-    // the next one is again 50 ms after the last; the pointer moving elsewhere changes where it repeats, and a real move is no repeat
-    try testing.expect(!r.held(sc, at(1099)));
+    // the next one is again that long after the last; the pointer moving elsewhere changes where it repeats, and a real move is no repeat
+    try testing.expect(!r.held(sc, at(1075)));
     _ = r.input(sc, .{ .move = .{ .x = -9, .y = 2 } });
     try testing.expect(!rec.log[rec.n - 1].repeat);
-    try testing.expect(r.held(sc, at(1100)));
+    try testing.expect(r.held(sc, at(1076)));
     try testing.expectEqual(@as(i32, -9), rec.log[rec.n - 1].x);
     try testing.expect(rec.log[rec.n - 1].repeat);
     // released: no more
@@ -1228,4 +1233,32 @@ test "router: held repeats a held primary press at the last position, at most on
     _ = r.input(sc, .{ .down = secondary(2, 1) });
     try testing.expect(!r.held(sc, at(9100)));
     try testing.expect(!r.held(sc, at(9200)));
+}
+
+test "router: a host tick that lands a few ms early still repeats: 47 and 62 ms ticks repeat on every tick, not every other one" {
+    var f = Fixture(1){};
+    f.init();
+    f.recs[0].want = .{ .w = 10, .h = 4 };
+    var root = Recorder.init();
+    root.kids = &f.kids;
+    root.control.on_pointer_event = null;
+    root.control.on_wheel = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    const rec = &f.recs[0];
+    _ = r.input(sc, .{ .down = .{ .x = 3, .y = 1 } });
+    var t: u64 = 1000;
+    _ = r.held(sc, at(t)); // starts the wait
+    const base = rec.n;
+    var fired: usize = 0;
+    for (0..20) |i| {
+        t += if (i % 2 == 0) 47 else 62; // WM_TIMER's rounding to ~15.6 ms ticks
+        if (r.held(sc, at(t))) fired += 1;
+    }
+    try testing.expectEqual(@as(usize, 20), fired);
+    try testing.expectEqual(base + 20, rec.n);
+    // ticks closer than the slack still do not fire
+    t += repeat_ms - repeat_slack_ms - 1;
+    try testing.expect(!r.held(sc, at(t)));
 }
