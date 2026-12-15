@@ -115,7 +115,26 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             .text_preedit = preeditFn,
             .text_multiline = multilineFn,
             .native = .{ .widget = widgetFn }, // WidgetKind.textarea (see the file-header doc comment)
+            .semanticCaret = semanticCaretFn,
+            .semanticSelect = semanticSelectFn,
         };
+
+        /// `VTable.semanticCaret`: the caret, the selection anchor and the first visible row, as bytes of `slice()`.
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())) };
+        }
+
+        /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
+        fn semanticSelectFn(c: *Control, lo: usize, hi: usize) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
+            const t = self.slice();
+            const a = unicode.floorScalar(t, @min(lo, t.len));
+            const b = unicode.floorScalar(t, @min(hi, t.len));
+            self.moveCaret(a, false);
+            if (a != b) self.moveCaret(b, true);
+        }
 
         fn multilineFn(_: *const Control) bool {
             return true;

@@ -21,6 +21,8 @@
 #   gain <name> [role]                      the object of that name takes focus as if the user had moved there (NVDA's gainFocus event:
 #                                           the groupings entered and the object, spoken); the role limits the match
 #   toggle <name> | invoke <name> | expand <name>   the pattern call on the object (an underscore stands for a space in the name)
+#   readlines <name> <n> | readwords <name> <n>   the text of the object (UI Automation's Text pattern) spoken <n> lines or words from
+#                                           its start, as the review cursor's "next line" does: one utterance per unit
 #   listen <s>                              record what NVDA speaks for <s> seconds: its reaction to the island's events (NVDA's
 #                                           property-changed handler speaks a state change of the focused object)
 import ctypes
@@ -354,6 +356,27 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         import UIAHandler
 
         self._pattern(name, UIAHandler.UIA_ExpandCollapsePatternId, "IUIAutomationExpandCollapsePattern").Expand()
+
+    def _read(self, arg, unit):
+        import controlTypes
+        import speech
+
+        name, _, n = arg.partition(" ")
+        o = self._find(name.replace("_", " "))
+        self.obj = o
+        info = o.makeTextInfo(textInfos.POSITION_FIRST)
+        for _ in range(int(n or 1)):
+            info.expand(unit)
+            speech.speakTextInfo(info, unit=unit, reason=controlTypes.OutputReason.CARET)
+            info.collapse()
+            if not info.move(unit, 1):
+                break
+
+    def c_readlines(self, arg):
+        self._read(arg, textInfos.UNIT_LINE)
+
+    def c_readwords(self, arg):
+        self._read(arg, textInfos.UNIT_WORD)
 
     def c_quit(self, arg):
         import core

@@ -78,6 +78,16 @@ pub const Node = struct {
     group_size: u32 = 0,
     accepts_text: bool = false,
     password: bool = false,
+    /// The node carries text a reader walks (UI Automation's Text pattern): an unmasked edit or text area, or a control with
+    /// `semanticText`. The text is `value`; `caret`, `anchor` and `view` are byte offsets into it (clamped to its length).
+    text: bool = false,
+    /// A client can set the selection (`VTable.semanticSelect`).
+    text_sel: bool = false,
+    caret: u32 = 0,
+    /// The selection's other end; equal to `caret` for none.
+    anchor: u32 = 0,
+    /// The first visible line's offset.
+    view: u32 = 0,
     /// A scroll bar laid out left to right.
     horizontal: bool = false,
     /// `num_none`, `num_fraction` (`num` in 0..1) or `num_ranged` (`num` in the control's units, with `min`, `max`, `step`).
@@ -316,6 +326,16 @@ pub const SemanticNodeTable = struct {
             var buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
             if (f(n, &buf.writer)) |_| node.value = buf.written() else |_| self.failed = true;
         }
+        // the Text pattern's document: an unmasked edit's own text, or a control's `semanticText`; a password's text is never offered
+        node.text = !node.password and (n.vtable.semanticText != null or (node.kind != null and (node.kind.? == .edit or node.kind.? == .textarea)));
+        if (node.text) {
+            const vlen: usize = node.value.len;
+            const c: core.SemanticCaret = if (n.vtable.semanticCaret) |f| f(n) else .{ .caret = vlen, .anchor = vlen };
+            node.caret = @intCast(@min(c.caret, vlen));
+            node.anchor = @intCast(@min(c.anchor, vlen));
+            node.view = @intCast(@min(c.view, vlen));
+            node.text_sel = n.vtable.semanticSelect != null;
+        }
         node.typed = switch (typed) {
             .none => .none,
             .date => |d| .{ .date = .{ .year = d.year, .month = @backingInt(d.month), .day = d.day } },
@@ -414,7 +434,7 @@ pub const SemanticNodeTable = struct {
 
 // ── diff ───────────────────────────────────────────────────────────────────────────────────────
 
-pub const Prop = enum { name, value, checked, expanded, selected, enabled, bounds, group };
+pub const Prop = enum { name, value, checked, expanded, selected, enabled, bounds, group, caret };
 pub const StructureKind = enum { added, removed, moved, reordered };
 
 pub const Change = union(enum) {
@@ -471,6 +491,7 @@ pub fn diff(alloc: std.mem.Allocator, old: *const SemanticNodeTable, new: *const
         if (o.state.tree.expanded != n.state.tree.expanded) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .expanded } });
         if (o.state.tree.selected != n.state.tree.selected) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .selected } });
         if (o.state.tree.disabled != n.state.tree.disabled) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .enabled } });
+        if (n.text_sel and (o.caret != n.caret or o.anchor != n.anchor)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .caret } });
         if (!std.meta.eql(o.rect, n.rect)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .bounds } });
         if (o.group_host != n.group_host or o.group_pos != n.group_pos or o.group_size != n.group_size)
             try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .group } });

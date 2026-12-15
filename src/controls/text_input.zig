@@ -57,6 +57,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
 const edit = text_mod.edit;
+const unicode = @import("../text/unicode.zig");
 const text_row = @import("text_row.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
@@ -140,7 +141,28 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .paint = paintFn,
             .text_caret = caretFn,
             .text_preedit = preeditFn,
+            .semanticCaret = semanticCaretFn,
+            .semanticSelect = semanticSelectFn,
         };
+
+        /// `VTable.semanticCaret`: the caret and the selection anchor, as bytes of `slice()`.
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret };
+        }
+
+        /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
+        fn semanticSelectFn(c: *Control, lo: usize, hi: usize) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.dropPreedit();
+            const t = self.slice();
+            const a = unicode.floorScalar(t, @min(lo, t.len));
+            const b = unicode.floorScalar(t, @min(hi, t.len));
+            const was = self.ed;
+            self.ed.caret = b;
+            self.ed.anchor = if (a == b) null else a;
+            if (was.caret != self.ed.caret or was.anchor != self.ed.anchor) self.control.invalidate(.visual);
+        }
 
         /// The caret's rect in the unit last measured in: the width before the caret (the same grapheme walk
         /// both faces paint), inset by the frame in the native look.
