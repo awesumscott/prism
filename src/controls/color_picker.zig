@@ -49,16 +49,17 @@ fn abbrevOf(c: Color) []const u8 {
         .magenta => "Mg",
         .cyan => "Cy",
         .white => "Wh",
+        // A host-role colour is not a swatch the picker offers (`SWATCHES`).
+        .sys_accent, .sys_danger, .sys_hover, .sys_border, .sys_bevel_light, .sys_bevel_dark => "",
     };
 }
 
-/// Every named colour in `Color` order, `.default` excluded, each with its label.
+/// The eight named colours in `Color` order, `.default` and the `sys_*` host roles excluded, each with its label.
 const SWATCHES = blk: {
-    const all = std.enums.values(Color);
-    var t: [all.len - 1]Swatch = undefined;
+    var t: [8]Swatch = undefined;
     var n: usize = 0;
-    for (all) |c| {
-        if (c == .default) continue;
+    for (std.enums.values(Color)) |c| {
+        if (c == .default or @backingInt(c) > @backingInt(Color.white)) continue;
         t[n] = .{ .color = c, .abbrev = abbrevOf(c) };
         n += 1;
     }

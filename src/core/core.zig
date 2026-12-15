@@ -21,11 +21,13 @@ pub const Instant = time.Instant;
 pub const Duration = time.Duration;
 pub const Tick = time.Tick;
 
-const theme = @import("theme.zig");
+pub const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
 pub const Palette = theme.Palette;
 pub const ColorToken = theme.ColorToken;
 pub const Density = theme.Density;
+pub const Scheme = theme.Scheme;
+pub const SystemColors = theme.SystemColors;
 pub const Elevation = theme.Elevation;
 pub const Bevel = theme.Bevel;
 pub const PixelMetrics = theme.PixelMetrics;

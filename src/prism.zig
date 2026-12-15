@@ -77,6 +77,8 @@ pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's meas
 pub const Theme = core.Theme; // appearance contract: semantic role/token → rendering tokens
 pub const ColorToken = core.ColorToken; // the narrow color-token vocabulary (focus→accent, danger, border…)
 pub const Density = core.Density; // pad/gap defaults a theme sets (minimal by default)
+pub const Scheme = core.Scheme; // light | dark: what a host reports beside its colours
+pub const SystemColors = core.SystemColors; // the host's own colours (`theme.system`'s `sys_*` roles resolve to them)
 pub const default_theme = core.default_theme; // the ruled black/green hacker identity; Surface.theme's default
 pub const ChromeGeometry = core.ChromeGeometry; // shared compositor bar geometry (bar_h + glyph pad)
 pub const default_chrome_geometry = core.default_chrome_geometry; // bar_h=20, pad=2

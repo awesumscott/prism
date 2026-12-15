@@ -918,6 +918,17 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
 }
 
+test "cabi: the colour enum accepts the six sys_* host roles (9..14) and rejects 15 (5.3 batch, Y1)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var v: u8 = @backingInt(prism.Color.sys_accent);
+    while (v <= @backingInt(prism.Color.sys_bevel_dark)) : (v += 1)
+        try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, v));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_set_fg(tb, v));
+}
+
 test "cabi: prism_textblock_set_fg / prism_textinput_set_fg write the control's style.fg; 0 unsets" {
     var tree = ts.tree();
     defer tree.deinit();

@@ -110,7 +110,7 @@ enum prism_role {
     PRISM_ROLE_LISTITEM = 7,
     PRISM_ROLE_MENUITEM = 8,
 };
-/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white } */
+/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white, sys_accent, sys_danger, sys_hover, sys_border, sys_bevel_light, sys_bevel_dark } */
 enum prism_color {
     PRISM_COLOR_DEFAULT = 0,
     PRISM_COLOR_BLACK = 1,
@@ -121,6 +121,12 @@ enum prism_color {
     PRISM_COLOR_MAGENTA = 6,
     PRISM_COLOR_CYAN = 7,
     PRISM_COLOR_WHITE = 8,
+    PRISM_COLOR_SYS_ACCENT = 9,
+    PRISM_COLOR_SYS_DANGER = 10,
+    PRISM_COLOR_SYS_HOVER = 11,
+    PRISM_COLOR_SYS_BORDER = 12,
+    PRISM_COLOR_SYS_BEVEL_LIGHT = 13,
+    PRISM_COLOR_SYS_BEVEL_DARK = 14,
 };
 enum prism_orientation {
     PRISM_ORIENT_VERTICAL = 0,

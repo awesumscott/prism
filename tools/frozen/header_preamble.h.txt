@@ -93,7 +93,7 @@ extern "C" {
 /* ── stable tags (match prism's wire numbering: wire_sink.zig verbId = @backingInt(Verb)) ─────── */
 @@enum prism_verb
 @@enum prism_role
-/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white } */
+/* core/cell.zig Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white, sys_accent, sys_danger, sys_hover, sys_border, sys_bevel_light, sys_bevel_dark } */
 @@enum prism_color
 @@enum prism_orientation
 @@enum prism_run_mode

@@ -1331,6 +1331,8 @@ letter (`&S`) takes focus and acts (several matches cycle focus and act on none)
 nobody did, so a host may leave the chord to its platform. No kind carries a label face yet (the labelled controls adopt it in
 M3), so today the step answers 0 for every kind.
 
+Also in the 5.3 batch (01M9V871P, Y1), no new symbol: the colour enum (`enum prism_color`, every `u8_enum` colour argument and `prism_*_set_fg` / `_set_bg`) now accepts 9 to 14, the host-role colours `PRISM_COLOR_SYS_ACCENT`, `_SYS_DANGER`, `_SYS_HOVER`, `_SYS_BORDER`, `_SYS_BEVEL_LIGHT`, `_SYS_BEVEL_DARK` (appended: 0 to 8 unchanged; 15 and up are still `PRISM_ERR_ARG`). They mean "the host's colour for this role" (`theme.system`): a terminal run draws them in its own colours (accent yellow, danger red, hover cyan, border the default foreground, bevel light white, bevel dark black), a pixel surface from the built-in classic light set until the host reports its own (Y2: `prism_tree_set_system_colors`). C#: `Color.SysAccent` to `Color.SysBevelDark`. `prism_color` is not `prism_color_token`: `PrismPixelOptions.colors` stays 8 entries.
+
 ### 9i. The desktop window (01M8XMCPN)
 
 `PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel

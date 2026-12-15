@@ -1318,6 +1318,20 @@ Part targets: where an app needs one part styled, the composite has a typed targ
 
 A whole subtree in another look is a scope, `Themed { control, child, palette }` (`controls/decorators/themed.zig`), where `palette` is a `core.Palette`: the eight colour tokens only. The scope is the outer theme with those colours (`Palette.over`); `pixel` and `density` and any other non-colour field stay the outer theme's, so a scope changes colours, never the drawing mode or metrics (themes are universal). `Themed.render` installs that value as `s.theme` (clearing `s.styled_over`) for its child, restores both, then `fillDefaultBg`s its rect with the scope's `bg`; for the pixel walk `VTable.scope_theme(node, outer) Theme` returns the same value and `paintNode` hands it to the node's children instead of the theme it was given. A control's own `style` still wins inside, and a nested scope replaces the outer one's colours. A `style` on the `Themed` itself has no effect.
 
+## The system theme
+
+A program with no theme gets `theme.system` (a `Theme` value, not a null carried through the toolkit): the host's own colours, as a VB form takes the desktop's. `theme.default` (black on green) is Enix's identity and stays available by name; it is not the no-theme default. Its roles are `Color` members that mean "the host's colour for this role": `.default` for `bg` and `fg`, and six appended members, `sys_accent`, `sys_danger`, `sys_hover`, `sys_border`, `sys_bevel_light`, `sys_bevel_dark`. A cell keeps the role, so a cell-rendered island resolves it exactly when rasterized. `theme.system_native` is the same colours with the native pixel metrics and the classic density (`system` is to `system_native` as `classic` is to `native`); `runApp`'s pixel hosts use it for a null theme.
+
+Resolution by target:
+
+- Pixel surfaces: `PixelTheme.system: *const SystemColors` (`theme.SystemColors`: `bg`, `fg`, `accent`, `danger`, `hover`, `border`, `bevel_light`, `bevel_dark` as `0x00RRGGBB`, `scheme`, `high_contrast`) answers a `sys_*` colour in `resolveCell`. `pixelThemeFromSys(theme, sys)` also fills the role fields from it when the theme holds a `sys_*` role, so `.default` follows it under the system theme and keeps its palette meaning under every other theme. The default is `theme.classic_system_colors`.
+- Terminal (`framebuffer.terminalRole`, so the compositor, the cell tilemap and VGA agree): `sys_accent` yellow, `sys_danger` red, `sys_hover` cyan, `sys_border` the default foreground (SGR 39 / 49), `sys_bevel_light` white, `sys_bevel_dark` black; `.default` stays SGR 39 / 49. `terminal.RunOptions.theme` and `run_app.Options.theme` take null to mean `theme.system` on the hosted terminal arm. The Enix arm, which owns its surfaces, and the render-to-buffer window sinks keep `theme.default`; Enix's host supplies its black / green as its `SystemColors`.
+- A named colour (`style.fg = .red`) is untouched by the system theme: it is the palette's red.
+
+Live change: the host owns a `SystemColors`, rewrites it in place and calls `PixelSession.systemColorsChanged()`, which re-derives the role colours, invalidates the root `.visual` and repaints the whole surface, with no measure pass. A tree on a fixed theme holds no `sys_*` colour and repaints byte-identical.
+
+What the per-target hosts plug in: Win32 (W1) fills a `SystemColors` from `GetSysColor` (`bg` `COLOR_BTNFACE`, `fg` `COLOR_BTNTEXT`, `accent` `COLOR_HIGHLIGHT`, `hover` `COLOR_HOTLIGHT`, `border` `COLOR_WINDOWFRAME`, `bevel_light` `COLOR_3DHIGHLIGHT`, `bevel_dark` `COLOR_3DSHADOW`, `danger` a fixed red, `COLOR_WINDOWTEXT` in high contrast), passes it as `PixelSession.Config.system` where it paints islands, and calls `systemColorsChanged()` on `WM_SYSCOLORCHANGE` / `WM_SETTINGCHANGE` / `WM_THEMECHANGED`. Web and the C ABI (Y2) fill it from the page's CSS system colours and `prism_tree_set_system_colors`. Until a host reports, the built-in classic light set answers.
+
 ## Known omissions (called out so they're not surprises)
 
 - **Pointer input: the router and the built-in controls' wheel and drag exist; most hosts do not cross it yet.**

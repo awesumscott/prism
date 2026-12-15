@@ -125,6 +125,11 @@ pub const PixelTheme = struct {
     /// cell-mode chrome render its exact theme tokens through the cell→tilemap path (Enix's render-mode.md
     /// decision (A)) rather than the dim-ANSI approximation.
     palette: ?*const [8]Rgba = null,
+    /// The host's own colours, which a `sys_*` cell colour resolves to (`theme.system`). The host owns the
+    /// struct and may rewrite it in place, then tell the session (`PixelSession.systemColorsChanged`). The
+    /// default is the built-in classic light set. Under the system theme the role fields above hold these
+    /// same values (`pixelThemeFromSys`), so `.default` resolves from them too.
+    system: *const core.SystemColors = &core.theme.classic_system_colors,
 
     pub fn color(self: *const PixelTheme, token: core.ColorToken) Rgba {
         return switch (token) {
@@ -145,6 +150,12 @@ pub const PixelTheme = struct {
     pub fn resolveCell(self: *const PixelTheme, c: core.Color, is_bg: bool) Rgba {
         return switch (c) {
             .default => if (is_bg) self.bg else self.fg,
+            .sys_accent => self.system.accent,
+            .sys_danger => self.system.danger,
+            .sys_hover => self.system.hover,
+            .sys_border => self.system.border,
+            .sys_bevel_light => self.system.bevel_light,
+            .sys_bevel_dark => self.system.bevel_dark,
             // A per-theme palette overrides the dim-ANSI default for the named colors; null → default.
             else => (self.palette orelse &default_palette)[paletteIndex(c, is_bg)],
         };
@@ -194,16 +205,38 @@ comptime {
 /// foreground one. Pure; the `comptime` block below pins it against the hand-typed `default_pixel_theme`,
 /// so the two derivations can never disagree.
 pub fn pixelThemeFrom(t: *const core.Theme) PixelTheme {
+    return pixelThemeFromSys(t, &core.theme.classic_system_colors);
+}
+
+/// `pixelThemeFrom` with the host's `SystemColors`: a role that is `.default` (`bg`, `fg`) or a `sys_*` colour
+/// takes the host's value; every other colour goes through `default_palette` as before. The result points at `sys`.
+pub fn pixelThemeFromSys(t: *const core.Theme, sys: *const core.SystemColors) PixelTheme {
     // Start from the ruled default so every NON-token field (`palette`, and anything added beside it)
     // keeps its documented default instead of riding `undefined`; the loop then overwrites exactly the
     // role fields. Driven by `ColorToken` itself — the comptime block above already proves each tag has
     // a field of the right type on BOTH structs, so a role added to the vocabulary is carried here with
     // no edit, and one that is not is a compile error there rather than a silently unthemed color.
     var out: PixelTheme = default_pixel_theme;
+    // `.default` is the host's colour only under the system theme (a theme holding a `sys_*` role); under any
+    // other theme it keeps its palette meaning (black field, light-grey ink).
+    const is_system = inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        if (@backingInt(@field(t, tok_name)) > @backingInt(core.Color.white)) break true;
+    } else false;
     inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
         const is_bg = comptime std.mem.eql(u8, tok_name, "bg");
-        @field(out, tok_name) = default_palette[paletteIndex(@field(t, tok_name), is_bg)];
+        const c = @field(t, tok_name);
+        @field(out, tok_name) = switch (c) {
+            .default => if (!is_system) default_palette[paletteIndex(c, is_bg)] else if (is_bg) sys.bg else sys.fg,
+            .sys_accent => sys.accent,
+            .sys_danger => sys.danger,
+            .sys_hover => sys.hover,
+            .sys_border => sys.border,
+            .sys_bevel_light => sys.bevel_light,
+            .sys_bevel_dark => sys.bevel_dark,
+            else => default_palette[paletteIndex(c, is_bg)],
+        };
     }
+    out.system = sys;
     return out;
 }
 
@@ -4902,4 +4935,32 @@ test "PixelPainter.drawLabel: underlines one glyph's pixel row in the ink; none 
         if (ps.get(@intCast(x), lh - 1) == ink) lit += 1;
     }
     try std.testing.expectEqual(@as(u32, 0), lit);
+}
+
+test "PixelTheme: a sys_* cell colour resolves from SystemColors; .default and the role fields follow it under theme.system; a named colour is untouched" {
+    const sys = core.SystemColors{
+        .bg = 0x101112,
+        .fg = 0x202122,
+        .accent = 0x303132,
+        .danger = 0x404142,
+        .hover = 0x505152,
+        .border = 0x606162,
+        .bevel_light = 0x707172,
+        .bevel_dark = 0x808182,
+    };
+    const pt = pixelThemeFromSys(&core.theme.system, &sys);
+    try std.testing.expectEqual(@as(Rgba, 0x303132), pt.resolveCell(.sys_accent, false));
+    try std.testing.expectEqual(@as(Rgba, 0x404142), pt.resolveCell(.sys_danger, true));
+    try std.testing.expectEqual(@as(Rgba, 0x505152), pt.resolveCell(.sys_hover, false));
+    try std.testing.expectEqual(@as(Rgba, 0x606162), pt.resolveCell(.sys_border, false));
+    try std.testing.expectEqual(@as(Rgba, 0x707172), pt.resolveCell(.sys_bevel_light, false));
+    try std.testing.expectEqual(@as(Rgba, 0x808182), pt.resolveCell(.sys_bevel_dark, false));
+    // `.default` resolves from the host's colours under the system theme; the token accessors too.
+    try std.testing.expectEqual(@as(Rgba, 0x101112), pt.resolveCell(.default, true));
+    try std.testing.expectEqual(@as(Rgba, 0x202122), pt.resolveCell(.default, false));
+    try std.testing.expectEqual(@as(Rgba, 0x303132), pt.color(.accent));
+    // A style override of a named colour works over the system theme as over any other: the palette's red.
+    try std.testing.expectEqual(@as(Rgba, 0xAA0000), pt.resolveCell(.red, false));
+    // Without a host report the built-in classic set answers.
+    try std.testing.expectEqual(core.theme.classic_system_colors.accent, default_pixel_theme.resolveCell(.sys_accent, false));
 }
