@@ -405,6 +405,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial byte prism_tree_take_composition_cancel(nint t);
 
+    /// <summary>prism_tree_set_system_colors — the host's own colours for the pixel seam (c-abi.md §9l, ABI 5.3):
+    /// <c>colors</c> points at 8 <c>uint</c> 0x00RRGGBB (bg, fg, accent, danger, hover, border, bevel light, bevel dark);
+    /// <c>flags</c> bit 0 dark, bit 1 high contrast. An unknown flag bit is PRISM_ERR_ARG.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_set_system_colors(nint t, uint* colors, byte flags);
+
     /// <summary>prism_tree_pointer_event — one event of the pointer device (c-abi.md §9d, ABI 4.4). An unknown
     /// kind/button or unknown buttons/mods bit is PRISM_ERR_ARG and nothing is routed; *out_flags are
     /// PRISM_POINTER_* bits; out_hit may be null.</summary>

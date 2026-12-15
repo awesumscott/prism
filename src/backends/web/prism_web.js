@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 9;
+export const ABI_VERSION = 10;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -264,6 +264,18 @@ class PrismApp {
   /** Access-key cues (the canvas underline and the mirror's `aria-keyshortcuts`) on or off; the module's default is on. */
   mnemonicCues(on) {
     this.x.prism_web_mnemonic_cues(on ? 1 : 0);
+  }
+
+  /**
+   * The host's colours for the system theme (what a program with no theme of its own paints in): `{ bg, fg, accent, danger, hover,
+   * border, bevelLight, bevelDark }` each 0xRRGGBB, `dark` and `highContrast` booleans (see `readSystemColors`). The surface repaints
+   * on the next frame; nothing is measured again, and a program whose author set a theme does not change.
+   */
+  systemColors(c) {
+    this.x.prism_web_system_colors(
+      c.bg >>> 0, c.fg >>> 0, c.accent >>> 0, c.danger >>> 0, c.hover >>> 0, c.border >>> 0, c.bevelLight >>> 0, c.bevelDark >>> 0,
+      (c.dark ? 1 : 0) | (c.highContrast ? 2 : 0),
+    );
   }
 
   /** Switch the mirror in the module. Returns whether it is on afterwards. */
@@ -919,6 +931,85 @@ export function createMirror(env) {
   return me;
 }
 
+// The CSS system colour each role is read from. The probe element declares `color-scheme: light dark`, so the keywords follow the
+// user's `prefers-color-scheme`, and under forced colours they are the user's palette. Roles with no system colour (`danger`) and the
+// bevel pair are derived in `readSystemColors`.
+const SYSTEM_COLOR_KEYWORDS = { bg: "Canvas", fg: "CanvasText", accent: "Highlight", hover: "LinkText", border: "ButtonBorder", face: "ButtonFace", gray: "GrayText", text: "ButtonText" };
+
+/** `rgb(r, g, b)`, `rgba(...)` or `color(srgb r g b)` as 0xRRGGBB; null for anything else (a keyword the browser does not know computes to nothing). */
+export function parseCssColor(s) {
+  if (typeof s !== "string") return null;
+  let m = /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)/.exec(s);
+  if (m) return ((Math.round(+m[1]) & 255) << 16) | ((Math.round(+m[2]) & 255) << 8) | (Math.round(+m[3]) & 255);
+  m = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(s);
+  if (m) return ((Math.round(+m[1] * 255) & 255) << 16) | ((Math.round(+m[2] * 255) & 255) << 8) | (Math.round(+m[3] * 255) & 255);
+  return null;
+}
+
+const luma = (c) => 0.2126 * ((c >> 16) & 255) + 0.7152 * ((c >> 8) & 255) + 0.0722 * (c & 255);
+
+/**
+ * Read the host's colours off the page: the CSS system colours of a probe element (`Canvas` for the surface, `CanvasText`, `Highlight`
+ * for the accent, `LinkText` for hover, `ButtonBorder`; the bevel pair is the lighter and the darker of `Canvas` and `ButtonFace`, or
+ * `ButtonText` flat under forced colours), `danger` a fixed red (`ButtonText` under forced colours), and the scheme: `prefers-color-scheme`,
+ * or the surface's luminance under forced colours. Returns the object `PrismApp.systemColors` takes. `win` and `doc` default to the page's.
+ */
+export function readSystemColors(win = globalThis.window, doc = globalThis.document) {
+  const probe = doc.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;width:0;height:0;color-scheme:light dark";
+  doc.body.appendChild(probe);
+  const read = (kw) => {
+    probe.style.color = kw;
+    return parseCssColor(win.getComputedStyle(probe).color);
+  };
+  const v = {};
+  try {
+    for (const [k, kw] of Object.entries(SYSTEM_COLOR_KEYWORDS)) v[k] = read(kw);
+  } finally {
+    probe.remove();
+  }
+  const media = (q) => !!(win.matchMedia && win.matchMedia(q).matches);
+  const forced = media("(forced-colors: active)");
+  // A keyword the browser lacks leaves the classic light value of that role.
+  const bg = v.bg ?? 0xF0F0F0, fg = v.fg ?? 0x000000, face = v.face ?? bg;
+  const dark = forced ? luma(bg) < luma(fg) : media("(prefers-color-scheme: dark)");
+  const lighter = luma(bg) >= luma(face) ? bg : face;
+  const darker = lighter === bg ? face : bg;
+  const text = v.text ?? fg;
+  return {
+    bg, fg,
+    accent: v.accent ?? 0x0078D7,
+    danger: forced ? text : dark ? 0xFF6B6B : 0xC00000,
+    hover: v.hover ?? 0x0066CC,
+    border: v.border ?? 0x646464,
+    bevelLight: forced ? text : lighter,
+    bevelDark: forced ? text : (v.gray ?? darker),
+    dark, highContrast: forced,
+  };
+}
+
+/**
+ * Push the page's system colours to `app` now and again whenever `prefers-color-scheme` or `forced-colors` changes. Returns a function
+ * that stops listening.
+ */
+export function watchSystemColors(app, win = globalThis.window, doc = globalThis.document) {
+  const push = () => app.systemColors(readSystemColors(win, doc));
+  push();
+  const stops = [];
+  for (const q of ["(prefers-color-scheme: dark)", "(forced-colors: active)"]) {
+    const mql = win.matchMedia && win.matchMedia(q);
+    if (!mql) continue;
+    if (mql.addEventListener) {
+      mql.addEventListener("change", push);
+      stops.push(() => mql.removeEventListener("change", push));
+    } else if (mql.addListener) {
+      mql.addListener(push);
+      stops.push(() => mql.removeListener(push));
+    }
+  }
+  return () => { for (const f of stops) f(); };
+}
+
 /**
  * Drive `app` from `canvas`. Returns { exited, stop }: `exited` resolves when the program quits or
  * `stop()` is called.
@@ -930,6 +1021,9 @@ export function createMirror(env) {
  * module through `text`. Between `compositionstart` and `compositionend` the composition is forwarded as
  * preedit and drawn by the module; keys are not forwarded: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
+ * System colours (`systemColors`, on): `watchSystemColors` pushes the page's CSS system colours and keeps them current (a program with no
+ * theme paints in them; a program whose author set a theme does not change). Pass `false` to leave the module's built-in set.
+ *
  * Access-key cues (`mnemonicCues`, on unless the platform is Apple's: Option+letter composes text there): the underline and the mirror's `aria-keyshortcuts`.
  *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
@@ -938,7 +1032,7 @@ export function createMirror(env) {
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
  * control is this textarea.
  */
-export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !isApplePlatform(globalThis.navigator) } = {}) {
+export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !isApplePlatform(globalThis.navigator), systemColors = true } = {}) {
   const ctx = canvas.getContext("2d");
   const wantMirror = !(a11y === "off" || a11y === false);
   const mirrorLabel = (a11y && typeof a11y === "object" && a11y.label) || (canvas.getAttribute && canvas.getAttribute("aria-label")) || "Application";
@@ -971,6 +1065,7 @@ export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !is
     resolveExited();
   };
   app.host.onquit = finish;
+  if (systemColors) cleanups.push(watchSystemColors(app));
 
   // Size: the canvas backing store tracks its device-pixel box.
   const applySize = (w, h, dpr) => {

@@ -140,13 +140,16 @@ enum prism_run_mode {
 };
 /* prism_tree_layout_px's theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed
  * pixel surface is painted in (core/theme.zig's presets, in presetByName order). Dimensional metrics are
- * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
+ * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal.
+ * PRISM_THEME_SYSTEM (5, ABI 5.3) is the system theme: the colours the host reports through prism_tree_set_system_colors
+ * (the built-in classic light set until it does), in the native metrics; it is not one of core/theme.zig's named presets. */
 enum prism_theme {
     PRISM_THEME_DEFAULT = 0,
     PRISM_THEME_LIGHT = 1,
     PRISM_THEME_HIGH_CONTRAST = 2,
     PRISM_THEME_CLASSIC = 3,
     PRISM_THEME_NATIVE = 4,
+    PRISM_THEME_SYSTEM = 5,
 };
 /* PrismPixelOptions.font (c-abi.md §9d) -- which BUILT-IN bitmap face the host-embed pixel seam measures
  * and rasterizes with. Closed, and for a harder reason than prism_theme's set: a prism FontMetrics is
@@ -381,7 +384,7 @@ uint32_t prism_abi_version(void);
                                 part targets (prism_tableview_set_column_style / _set_header_style, prism_tabcontrol_set_selected_tab_style,
                                 prism_control_on_row_style with prism_row_style_fn), prism_themed_new / _new_colors (a theme scope), prism_control_set_mnemonics
                                 (and the `&` label rule, c-abi.md §9k), and the list copy surface (prism_control_set_copy / _on_copy / prism_copy_put /
-                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1). The four per-kind set_fg exports stay and
+                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1); prism_tree_set_system_colors and PRISM_THEME_SYSTEM = 5, the host's own colours for the pixel seam (Y2, c-abi.md §9l). The four per-kind set_fg exports stay and
                                 write the same field. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
@@ -1304,6 +1307,18 @@ int32_t prism_tree_text_anchor(PrismTree* t, int32_t* out_x, int32_t* out_y, uin
 /* 1 once after prism committed a composition itself on an internal focus move (the host's IME still holds it), then 0:
  * tell the IME to discard it (ImmNotifyIME(CPS_CANCEL), or the platform's equivalent). 0 for a NULL tree. */
 uint8_t prism_tree_take_composition_cancel(PrismTree* t);
+/* ── the pixel seam's system colours (c-abi.md §9l, Y2) ──────────────────────────────────────────── *
+ * Additive at PRISM_ABI_MINOR 3 (major 5): an ABI-5.2 caller links and runs unchanged. */
+#define PRISM_SYSTEM_COLORS_DARK          0x01u  /* the host's scheme is dark */
+#define PRISM_SYSTEM_COLORS_HIGH_CONTRAST 0x02u  /* the host is in a forced-colours / high-contrast mode */
+/* Report the host's own colours: `colors` points at 8 uint32_t, 0x00RRGGBB, in the order bg, fg, accent, danger, hover,
+ * border, bevel_light, bevel_dark (the same order as PrismPixelOptions.colors). They are what PRISM_THEME_SYSTEM and every
+ * PRISM_COLOR_SYS_* cell colour paint in on the pixel seam (until a host reports, the built-in classic light set); a tree
+ * on a fixed theme with no sys_* colour repaints the same pixels. Valid before the first prism_tree_layout_px (the session
+ * it creates takes them) and at any time after, from any callback: the surface repaints on the next frame, with no layout
+ * pass. Call it again whenever the host's colours change (OS theme, high contrast, light and dark). NULL colours is
+ * PRISM_ERR_NULL; an unknown flags bit is PRISM_ERR_ARG and nothing changes. */
+int32_t prism_tree_set_system_colors(PrismTree* t, const uint32_t* colors, uint8_t flags);
 /* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
  * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
  * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this

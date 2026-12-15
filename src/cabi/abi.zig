@@ -30,7 +30,9 @@ pub const RunModeTag = enum(u8) { terminal = 0, window = 1, native = 2, semantic
 /// `prism_tree_layout_px`'s theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed pixel
 /// surface is painted in. The wire tags are the order `theme.presetByName` lists. A closed set, but no longer the only
 /// way to name a palette: `PrismPixelOptions` (§9d) takes a preset as its BASE and overrides the eight role colors.
-pub const ThemeTag = enum(u8) { default = 0, light = 1, high_contrast = 2, classic = 3, native = 4 };
+/// `system` (5, ABI 5.3, appended: 0..4 unchanged) is `theme.system_native`, which `presetByName` does not list: the colours
+/// the host reports through `prism_tree_set_system_colors` (the built-in classic light set until it does), the native metrics.
+pub const ThemeTag = enum(u8) { default = 0, light = 1, high_contrast = 2, classic = 3, native = 4, system = 5 };
 
 /// `PrismPixelOptions.font`'s selector -- which built-in bitmap face the pixel seam measures and rasterizes with.
 /// Closed for a reason the theme tag's set is not: a `FontMetrics` is three FUNCTION POINTERS and a glyph table, not

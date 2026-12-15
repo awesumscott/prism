@@ -153,3 +153,9 @@ public readonly record struct SemanticResult(SemanticFlags Flags, byte[] Bytes)
     /// positional, so a version it doesn't know is a layout it would misparse.</summary>
     public byte WireVersion => Bytes.Length > 1 && (Bytes[1] & 0x80) != 0 ? (byte)(Bytes[1] & 0x7F) : (byte)0;
 }
+
+/// <summary>The host's own colours for the pixel seam (<see cref="PrismTree.SetSystemColors"/>), each <c>0x00RRGGBB</c>: what
+/// <see cref="PrismTheme.System"/> and the <see cref="Color.SysAccent"/> to <see cref="Color.SysBevelDark"/> cell colours paint in.</summary>
+public readonly record struct SystemColors(
+    uint Bg, uint Fg, uint Accent, uint Danger, uint Hover, uint Border, uint BevelLight, uint BevelDark,
+    bool Dark = false, bool HighContrast = false);

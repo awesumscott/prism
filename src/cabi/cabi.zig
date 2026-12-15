@@ -80,6 +80,7 @@ pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and 
 pub const PRISM_ABI_MINOR: u32 = 3; // major 5, minor 3 (01M9VDHAT), see above.
 // Also at 5.3 (A1, 01M9V871N), additive: `prism_control_set_fg/_bg/_set_elevation` (the style override on every kind, the legacy
 // per-kind `set_fg`s unchanged), `prism_tableview_set_column_style/_set_header_style`, `prism_tabcontrol_set_selected_tab_style`,
+// `prism_tree_set_system_colors` and the theme tag `PRISM_THEME_SYSTEM` = 5 (Y2: the host's own colours for the pixel seam; c-abi.md §9l),
 // `prism_control_on_row_style`, `prism_themed_new/_new_colors`, `prism_control_set_mnemonics`, `prism_control_set_copy/_on_copy/
 // _on_copied` and `prism_copy_put`.
 // major 5, minor 2 (01M9VBGEE): a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
@@ -1169,6 +1170,9 @@ pub const Tree = struct {
     /// into for the whole call, so `prism_tree_layout_px_opts` (which REPLACES and frees that session) is
     /// refused with `PRISM_ERR_STATE` while this is nonzero (c-abi.md section 9d).
     px_route: u32 = 0,
+    /// The host's own colours (`prism_tree_set_system_colors`, c-abi.md §9l): what a `sys_*` cell colour and the system theme resolve to on
+    /// the pixel seam. Lives here, not in the session, because `prism_tree_layout_px` replaces the session; the built-in classic light set until set.
+    system_colors: prism.SystemColors = prism.theme.classic_system_colors,
     /// The status behind the most recent NULL-returning constructor (`prism_tree_last_error`); cleared
     /// to `PRISM_OK` by the next successful one.
     last_error: i32 = PRISM_OK,
@@ -1934,6 +1938,7 @@ fn resolveThemes(tag: ThemeTag) struct { prism.Theme, prism.pixel_surface.PixelT
         .high_contrast => prism.theme.high_contrast,
         .classic => prism.theme.classic,
         .native => prism.theme.native,
+        .system => prism.theme.system_native,
     };
     if (t.pixel == null) t.pixel = .{};
     return .{ t, prism.pixel_surface.pixelThemeFrom(&t) };
@@ -1985,7 +1990,7 @@ comptime {
 /// face.
 fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.PixelSession.Config {
     var t, var pt = resolveThemes(v.tag);
-    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi };
+    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi, .system = &tree.system_colors };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
         inline for (@typeInfo(prism.ColorToken).@"enum".field_names, 0..) |name, i| {
@@ -2016,7 +2021,9 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
         .font_8x8 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x8_metrics, o.font_scale),
     };
     cfg.theme = t;
-    cfg.ptheme = pt;
+    // The system theme keeps no fixed PixelTheme: the session derives it from `tree.system_colors` (`pixelThemeFromSys`) and re-derives it
+    // when the host reports new ones. Explicit caller colours pin the palette, as for any other base.
+    cfg.ptheme = if (v.tag == .system and o.flags & PRISM_PIXEL_OPT_COLORS == 0) null else pt;
     return cfg;
 }
 
@@ -2278,6 +2285,36 @@ pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i3
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     sess.hostFocus(focused != 0);
+    return PRISM_OK;
+}
+
+/// `prism_tree_set_system_colors` flags: bit 0 the dark scheme, bit 1 high contrast (the host's forced colours).
+pub const PRISM_SYSTEM_COLORS_DARK: u8 = 1;
+pub const PRISM_SYSTEM_COLORS_HIGH_CONTRAST: u8 = 2;
+
+/// Report the host's own colours (c-abi.md §9l): `colors` points at 8 `uint32_t`, `0x00RRGGBB`, in `core.ColorToken` order (bg, fg, accent,
+/// danger, hover, border, bevel_light, bevel_dark). They are what `PRISM_THEME_SYSTEM` and every `PRISM_COLOR_SYS_*` cell colour paint in on
+/// the pixel seam; a tree on any other theme with no `sys_*` colour repaints the same pixels. Valid before the first `prism_tree_layout_px`
+/// (they are taken by the session it creates) and at any time after: the surface repaints on the next frame, with no layout pass. Call it
+/// again whenever the host's colours change (the OS theme, high contrast, light and dark). An unknown flag bit is `PRISM_ERR_ARG` and changes
+/// nothing. Safe from inside a callback: it only marks the surface for repaint.
+pub export fn prism_tree_set_system_colors(t: ?*PrismTree, colors: ?[*]const u32, flags: u8) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const c = colors orelse return PRISM_ERR_NULL;
+    if (flags & ~(PRISM_SYSTEM_COLORS_DARK | PRISM_SYSTEM_COLORS_HIGH_CONTRAST) != 0) return PRISM_ERR_ARG;
+    tree.system_colors = .{
+        .bg = c[0] & 0xFFFFFF,
+        .fg = c[1] & 0xFFFFFF,
+        .accent = c[2] & 0xFFFFFF,
+        .danger = c[3] & 0xFFFFFF,
+        .hover = c[4] & 0xFFFFFF,
+        .border = c[5] & 0xFFFFFF,
+        .bevel_light = c[6] & 0xFFFFFF,
+        .bevel_dark = c[7] & 0xFFFFFF,
+        .scheme = if (flags & PRISM_SYSTEM_COLORS_DARK != 0) .dark else .light,
+        .high_contrast = flags & PRISM_SYSTEM_COLORS_HIGH_CONTRAST != 0,
+    };
+    if (tree.px) |sess| sess.systemColorsChanged();
     return PRISM_OK;
 }
 
