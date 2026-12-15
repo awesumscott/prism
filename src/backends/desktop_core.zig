@@ -295,7 +295,7 @@ pub const DesktopApp = struct {
 
     /// How the shell's loop waits between frames.
     pub fn pacing(self: *const DesktopApp) Pacing {
-        return if (self.session.cfg.on_tick != null) .poll else .idle;
+        return if (self.session.cfg.on_tick != null or self.session.repeating()) .poll else .idle; // a held press is repeated by the frame
     }
 
     /// One event from the shell. Only a resize can fail (the new buffer); the old one then stays.
@@ -1008,4 +1008,18 @@ test "translate: Alt (+Shift) with an ASCII letter or digit is the chord, keyed 
     try testing.expectEqual(@as(?Keystroke, Keystroke.with(.digit3, alt)), translateFor(false, .digit3, alt, 0x3B3, false));
     try testing.expectEqual(@as(?Keystroke, Keystroke.char(0x444)), translateFor(true, .a, alt, 0x444, false)); // Apple: text
     try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .alt = true, .meta = true }, 'a', false));
+}
+
+test "pacing: poll while a press is held in a capture, so the frame can repeat it, and idle again after the release" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(Fixture.at(0));
+    try testing.expectEqual(Pacing.idle, fx.app.pacing());
+    const p = fx.centerOf(&fx.ti.control);
+    try fx.app.event(.{ .pointer = .{ .kind = .down, .x = p.x, .y = p.y, .buttons = .{ .primary = true } } });
+    try testing.expect(fx.app.session.repeating()); // the TextInput took the press
+    try testing.expectEqual(Pacing.poll, fx.app.pacing());
+    try fx.app.event(.{ .pointer = .{ .kind = .up, .x = p.x, .y = p.y } });
+    try testing.expectEqual(Pacing.idle, fx.app.pacing());
 }

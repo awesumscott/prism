@@ -1284,6 +1284,54 @@ test "uia text: a TextInput scrolled sideways publishes its view, the visible ra
     try testing.expectEqual(@as(?u32, null), t3.get(t3.find(@intFromPtr(&secret.control)).?).hview);
 }
 
+test "uia text: the caret glyph a lit TextInput draws is published, and the model and ScrollIntoView count its cell" {
+    const act_mod = @import("win32_uia_act.zig");
+    const txt_mod = @import("win32_uia_text.zig");
+    var ti = controls.TextInput.init();
+    ti.setText("abcdefghijklmno");
+    _ = ti.control.measure(.{ .w = 10, .h = 1 }, prism.layout.cell);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    ti.control.focused = true;
+    var surf = try prism.Surface.init(testing.allocator, 10, 1);
+    defer surf.deinit(testing.allocator);
+    _ = ti.control.keystroke(prism.Keystroke.key(.home));
+    ti.control.render(&surf); // lit: "|abcdefghi"
+    var kids = [_]*Control{&ti.control};
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    var n = t.get(t.find(@intFromPtr(&ti.control)).?);
+    try testing.expectEqual(@as(?u32, 0), n.hview);
+    try testing.expectEqual(@as(?u32, 0), n.hcaret);
+    const frameOf = struct {
+        fn of(nd: *const prism.node_table.Node) txt_mod.Frame {
+            return .{ .x = 0, .y = 0, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = nd.view, .hview = if (nd.hview) |v| v else null, .caret_glyph = if (nd.hcaret) |v| v else null };
+        }
+    }.of;
+    const d = txt_mod.Doc{ .t = n.value };
+    var sp: [2]txt_mod.Span = undefined;
+    _ = txt_mod.visibleSpans(d, frameOf(n), &sp);
+    try testing.expectEqualStrings("abcdefghi", n.value[sp[0].start..sp[0].end]); // the glyph's cell is one of the ten
+    try testing.expect(!txt_mod.isShown(d, frameOf(n), 9)); // 'j'
+    // ScrollIntoView on 'j' at the bottom: the control scrolls, and 'j' is the last shown (the glyph at 0 is left of the new view)
+    try testing.expectEqual(act_mod.ScrollPlan.act, act_mod.scrollPlan(n.text_scroll, txt_mod.isShown(d, frameOf(n), 9)));
+    try testing.expectEqual(act_mod.Outcome.done, act_mod.scrollText(.{ .control = &ti.control }, 9, false, .{}));
+    var t2 = Table.init(testing.allocator);
+    defer t2.deinit();
+    try build(&t2, &root.control, &.{});
+    n = t2.get(t2.find(@intFromPtr(&ti.control)).?);
+    try testing.expectEqual(@as(?u32, 1), n.hview);
+    try testing.expect(txt_mod.isShown(d, frameOf(n), 9));
+    // an unlit field publishes no glyph
+    ti.control.focused = false;
+    ti.control.render(&surf);
+    var t3 = Table.init(testing.allocator);
+    defer t3.deinit();
+    try build(&t3, &root.control, &.{});
+    try testing.expectEqual(@as(?u32, null), t3.get(t3.find(@intFromPtr(&ti.control)).?).hcaret);
+}
+
 test "uia text: a Repl's input caret moving raises TextSelectionChanged and reports one selection; a Console's does not; the node places the input row" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

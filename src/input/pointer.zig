@@ -95,7 +95,13 @@ pub const PointerEvent = struct {
     buttons: Buttons = .{},
     mods: Mods = .{},
     synthetic: bool = false,
+    /// A `move` the router made by itself while a primary press is held and the pointer has not moved (`PointerRouter.held`): the same
+    /// position again. A control that keeps no timer of its own uses it to go on with a drag that leaves it (a text field's edge scroll).
+    repeat: bool = false,
 };
+
+/// The most often `PointerRouter.held` repeats a held press.
+pub const repeat_ms: u64 = 50;
 
 pub const WheelUnit = enum { line, pixel, page };
 
@@ -274,6 +280,8 @@ pub const PointerRouter = struct {
     /// on its way (a browser on Windows fires it AFTER the release), and must not reach the tree the capture just
     /// uncovered. The next `context` is consumed without a request; the next `down` clears the flag.
     swallow_next_context: bool = false,
+    /// When `held` last repeated (or first saw the press held); null while no primary press is held in a capture.
+    last_repeat: ?core.Instant = null,
 
     fn hitAt(scene: Scene, x: i32, y: i32) ?*Control {
         if (scene.overlay) |layer| return layer.hitTestAtCombined(scene.root, x, y);
@@ -281,6 +289,10 @@ pub const PointerRouter = struct {
     }
 
     fn deliver(self: *const PointerRouter, scene: Scene, c: *Control, phase: Phase, button: Button, synthetic: bool) bool {
+        return self.deliverAs(scene, c, phase, button, synthetic, false);
+    }
+
+    fn deliverAs(self: *const PointerRouter, scene: Scene, c: *Control, phase: Phase, button: Button, synthetic: bool, repeat: bool) bool {
         const f = c.on_pointer_event orelse return false;
         const o = shownOrigin(c);
         return f(c, .{
@@ -291,7 +303,35 @@ pub const PointerRouter = struct {
             .buttons = self.buttons,
             .mods = self.mods,
             .synthetic = synthetic,
+            .repeat = repeat,
         }, scene.caps);
+    }
+
+    /// Repeat the held press: while a control holds capture of the primary button, deliver it a `move` at the last position with
+    /// `repeat` set, at most once per `repeat_ms` (the first call after the press only starts the wait). Controls hold no timers, so a
+    /// host calls this each frame and a drag that rests outside a control goes on (a text field's edge scroll). True when it delivered (the control's answer is ignored, as for any capture's `move`).
+    pub fn held(self: *PointerRouter, scene: Scene, now: core.Instant) bool {
+        const c = self.capture orelse {
+            self.last_repeat = null;
+            return false;
+        };
+        if (!self.capture_buttons.primary or !self.buttons.primary) {
+            self.last_repeat = null;
+            return false;
+        }
+        const last = self.last_repeat orelse {
+            self.last_repeat = now;
+            return false;
+        };
+        if (now.since(last).ms() < repeat_ms) return false;
+        self.last_repeat = now;
+        _ = self.deliverAs(scene, c, .move, .primary, false, true);
+        return true;
+    }
+
+    /// Whether `held` has work: a capture holds the primary button, so a host that sleeps between events wakes to repeat it.
+    pub fn repeating(self: *const PointerRouter) bool {
+        return self.capture != null and self.capture_buttons.primary and self.buttons.primary;
     }
 
     /// Re-resolve the hover at the last position: `leave` to the old recipient, `enter` to the new, or
@@ -388,7 +428,7 @@ pub const PointerRouter = struct {
 
     fn releaseCapture(self: *PointerRouter, scene: Scene) void {
         const c = self.capture;
-        const held = self.capture_buttons;
+        const taken = self.capture_buttons;
         self.capture = null;
         self.capture_buttons = .{};
         self.press = null;
@@ -397,7 +437,7 @@ pub const PointerRouter = struct {
         // `sampled` stays at the device's last mask: a button still held after this is not a new press.
         const ctl = c orelse return;
         inline for (.{ Button.primary, Button.secondary, Button.middle }) |b| {
-            if (held.has(b)) _ = self.deliver(scene, ctl, .up, b, true);
+            if (taken.has(b)) _ = self.deliver(scene, ctl, .up, b, true);
         }
     }
 
@@ -422,6 +462,7 @@ pub const PointerRouter = struct {
 
     fn onDown(self: *PointerRouter, scene: Scene, s: Sample) Result {
         self.at(s.x, s.y, s.mods);
+        self.last_repeat = null;
         self.swallow_next_context = false;
         const b = s.button;
         // A down for a button still held: its recipient is owed the up first.
@@ -1131,4 +1172,60 @@ test "router: a button still held across a cancel or release is not a new press"
     _ = r.sample(sc, 6, 3, none, .{});
     _ = r.sample(sc, 6, 3, held, .{});
     try testing.expectEqual(@as(usize, 2), rec.count(.down));
+}
+
+fn at(ms: u64) core.Instant {
+    return core.Instant.fromMicros(ms * 1000);
+}
+
+test "router: held repeats a held primary press at the last position, at most once per repeat_ms, and only while it is held (fake clock)" {
+    var f = Fixture(1){};
+    f.init();
+    f.recs[0].want = .{ .w = 10, .h = 4 };
+    var root = Recorder.init();
+    root.kids = &f.kids;
+    root.control.on_pointer_event = null;
+    root.control.on_wheel = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    const rec = &f.recs[0];
+    // nothing held: nothing to repeat
+    try testing.expect(!r.held(sc, at(0)));
+    try testing.expect(!r.repeating());
+    _ = r.input(sc, .{ .down = .{ .x = 3, .y = 1 } });
+    try testing.expect(r.repeating());
+    const base = rec.n;
+    // the first call after the press starts the wait; calls inside the interval deliver nothing
+    try testing.expect(!r.held(sc, at(1000)));
+    try testing.expect(!r.held(sc, at(1049)));
+    try testing.expectEqual(base, rec.n);
+    // 50 ms on: one repeat, a `move` at the press position with `repeat` set
+    try testing.expect(r.held(sc, at(1050)));
+    try testing.expectEqual(base + 1, rec.n);
+    const ev = rec.log[rec.n - 1];
+    try testing.expectEqual(Phase.move, ev.phase);
+    try testing.expect(ev.repeat and ev.buttons.primary);
+    try testing.expectEqual(@as(i32, 3), ev.x);
+    // the next one is again 50 ms after the last; the pointer moving elsewhere changes where it repeats, and a real move is no repeat
+    try testing.expect(!r.held(sc, at(1099)));
+    _ = r.input(sc, .{ .move = .{ .x = -9, .y = 2 } });
+    try testing.expect(!rec.log[rec.n - 1].repeat);
+    try testing.expect(r.held(sc, at(1100)));
+    try testing.expectEqual(@as(i32, -9), rec.log[rec.n - 1].x);
+    try testing.expect(rec.log[rec.n - 1].repeat);
+    // released: no more
+    _ = r.input(sc, .{ .up = .{ .x = 3, .y = 1 } });
+    try testing.expect(!r.repeating());
+    const n = rec.n;
+    try testing.expect(!r.held(sc, at(5000)));
+    try testing.expectEqual(n, rec.n);
+    // a new press starts the wait afresh, even long after the last repeat
+    _ = r.input(sc, .{ .down = .{ .x = 2, .y = 1 } });
+    try testing.expect(!r.held(sc, at(9000)));
+    // a secondary press holds capture too, but is not repeated
+    _ = r.input(sc, .{ .up = .{ .x = 2, .y = 1 } });
+    _ = r.input(sc, .{ .down = secondary(2, 1) });
+    try testing.expect(!r.held(sc, at(9100)));
+    try testing.expect(!r.held(sc, at(9200)));
 }

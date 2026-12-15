@@ -1775,7 +1775,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // any model changes (Signal-driven dirty controls, incl. the hook's own) to the HWNDs.
             if (wparam == SYNC_TIMER_ID) {
                 if (userData(Window, hwnd)) |w| {
-                    if (w.on_tick) |tick| tick(w.tick_ctx, .{ .now = hostNow() });
+                    const now = hostNow();
+                    if (w.on_tick) |tick| tick(w.tick_ctx, .{ .now = now });
+                    w.repeatIslandPresses(now);
                     w.sync();
                 }
                 return 0;
@@ -5124,6 +5126,21 @@ pub const Window = struct {
             self.sync();
         }
         return !wheel or res.consumed;
+    }
+
+    /// The sync tick's share of a held press: each island whose router holds a primary press in a capture re-delivers it
+    /// (`PointerRouter.held`, in the island's cell scope), so a drag that rests outside a control goes on (a text field's edge scroll);
+    /// the island repaints when one was delivered.
+    fn repeatIslandPresses(self: *Window, now: prism.Instant) void {
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (!e.owner_draw) continue;
+            const d = e.od_data orelse continue;
+            if (!d.router.repeating()) continue;
+            const font = odFontFor(dpiForWindow(e.hwnd));
+            const grid = coords.islandGrid(islandClientSize(e.hwnd), font);
+            if (grid.w == 0 or grid.h == 0) continue;
+            if (coords.heldIsland(d.control, grid, &d.router, self.focus_ring, now)) _ = InvalidateRect(e.hwnd, null, 1);
+        }
     }
 
     /// Take every held press and hover away (WM_KILLFOCUS): a capturing control is owed its synthetic `up` and a hovered one its
@@ -15128,6 +15145,58 @@ test "uia text: a client reads a TextInput drawn narrower than its text: the vis
     };
     var job = Job{ .hwnd = isl.hwnd };
     try uiaOnWorker(&job);
+}
+
+test "island pointer (real Windows): a drag held past a TextInput's left edge keeps scrolling on the sync tick, one step per repeat, and stops at the release" {
+    var field = prism.TextInput.init();
+    field.control.name = "Drag";
+    field.setText("0123456789abcdefghijklmnopqrstuvwxyz");
+    var ring_items = [_]*prism.Control{&field.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify island drag repeat", 520, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var inner = [_]*prism.Control{&field.control};
+    const cols = [_]prism.Track{.{ .fixed = 14 }};
+    const rows = [_]prism.Track{.{ .fixed = 1 }};
+    const place = [_]prism.GridPos{.{}};
+    var grid = try prism.Grid.init(&cols, &rows, &inner, &place);
+    var card = prism.Card.init("Drag", &grid.control);
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    w.startSync(); // the tick that repeats a held press
+    const font = odFontFor(w.dpi);
+    const at = vIslandPointFor(&w, isl, &field.control) orelse return error.FieldNotReachable;
+    const mk = struct {
+        fn lp(x: i32, y: i32) isize {
+            return (@as(isize, y) << 16) | @as(isize, x & 0xFFFF);
+        }
+    }.lp;
+    // press on the sixth shown character, then take the pointer left of the island
+    const press_x = at.x + 5 * @as(i32, @intCast(font.cellW()));
+    try testing.expect(field.first > 0);
+    _ = SendMessageW(isl.hwnd, w32.WM_LBUTTONDOWN, 1, mk(press_x, at.y));
+    vPump(20);
+    const anchor = field.ed.caret;
+    try testing.expectEqual(@as(?usize, null), field.ed.anchor);
+    _ = SendMessageW(isl.hwnd, w32.WM_MOUSEMOVE, 1, mk(-60, at.y));
+    vPump(30);
+    const edge = field.ed.caret; // a real move past the edge only clamped to the first shown boundary
+    try testing.expect(edge <= anchor);
+    // held still: the 50 ms tick repeats it, a cluster per repeat
+    vPump(600);
+    try testing.expect(field.ed.caret + 4 <= edge); // several steps in 600 ms
+    try testing.expectEqual(@as(?usize, anchor), field.ed.anchor);
+    try testing.expect(field.first < edge);
+    // the release ends it: no further steps
+    _ = SendMessageW(isl.hwnd, w32.WM_LBUTTONUP, 0, mk(-60, at.y));
+    vPump(30);
+    const stopped = field.ed.caret;
+    vPump(300);
+    try testing.expectEqual(stopped, field.ed.caret);
 }
 
 test "uia text: a client follows a Repl's typing and reads its geometry: the input row has its box and a point, the undrawn partial line none, and ScrollIntoView scrolls a Repl and a Console" {

@@ -36,11 +36,16 @@
 //! or `out_sig`. A non-empty composition over a selection deletes the selection first. A key, `setText` or a native
 //! read-back ends it.
 //!
-//! **Horizontal view** (`first`): a field wider than its rect draws from `first`, a cluster start, so the caret stays visible. Every key, composition
-//! change, resize and caret placement moves it only as far as needed (`text_row.fitFirst`): the caret keeps its own cell free at the right and a
-//! margin of text around it, and deleting pulls the text back so the room is not left empty. The cell look counts columns, the native look pixels
-//! through the same measure. The pointer maps through it (`onPointer`; a drag past either edge moves the caret one cluster per event, which scrolls),
-//! `VTable.semanticScroll` sets it for a client, and the caret rect and the UI Automation text model (`SemanticCaret.hview`) follow it.
+//! **Horizontal view** (`first`, `pre_first`): a field wider than its rect draws from `first`, a cluster start, so the caret stays visible. Every
+//! key, composition change, resize and caret placement moves it only as far as needed (`text_row.fitView`, measuring whole runs, so a face that
+//! kerns agrees with measure and paint): the caret keeps its own cell free at the right and a margin of text around it (none for a pointer
+//! placement, which must not move the text under the pointer), and deleting pulls the text back so no room is left empty. A composition longer
+//! than the room is drawn from `pre_first` inside it, with its cursor or clause in view. The cell look counts columns, the native look pixels
+//! through the same measure. The pointer maps through the view against what was last drawn (`caret_drawn`; the caret's cell and a composition
+//! shift the text after them); a drag past an edge steps the caret only on the router's repeats of the held press (`PointerRouter.held`; the
+//! control keeps no timer). `VTable.semanticScroll` sets the view for a client (held until a key or caret move needs the caret), `text_caret`
+//! (the IME candidate position, kept inside the field) and the UI Automation text model (`SemanticCaret.hview`, `hcaret`) follow it.
+//! There is no placeholder text: a TextInput draws only its text.
 //!
 //! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
 //! emitting "|" there, and rendering the remainder of the text shifted right by one column (`text_row.zig`).
@@ -105,8 +110,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
         preedit: edit.Preedit = .{},
         /// The first drawn byte of the text, a cluster start: the horizontal view (see the module doc).
         first: usize = 0,
+        /// Where the composition is drawn from when it is longer than the room (`text_row.View`); 0 otherwise.
+        pre_first: usize = 0,
         /// The room (`availOf`) the view was last fitted to the caret in.
         fit_avail: u32 = 0,
+        /// A client scrolled the view (`semanticScroll`): a relayout holds it where it is; the next edit or caret move clears this.
+        client_view: bool = false,
+        /// The last paint drew the caret (the field was `focusLit`): what a press maps against, since the press itself focuses the field.
+        caret_drawn: bool = false,
         /// A primary press in the field holds the pointer: moves extend the selection.
         dragging: bool = false,
 
@@ -135,6 +146,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const self: *Self = @fieldParentPtr("control", c);
             if (txt.len > 0) if (edit.selection(self.ed) != null) self.notifyChange(edit.deleteLeft(&self.buf, &self.ed));
             self.preedit.set(txt, cursor);
+            self.pre_first = 0;
             self.reveal();
             self.control.invalidate(.measure);
         }
@@ -143,6 +155,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn dropPreedit(self: *Self) void {
             if (!self.preedit.active()) return;
             self.preedit.clear();
+            self.pre_first = 0;
             self.control.invalidate(.measure);
         }
 
@@ -165,31 +178,67 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return @as(u32, w) -| 2 * @as(u32, ctx.fieldInset());
         }
 
+        fn view(self: *const Self) text_row.View {
+            return .{ .first = self.first, .pre_first = self.pre_first };
+        }
+
+        fn setView(self: *Self, v: text_row.View) void {
+            self.first = v.first;
+            self.pre_first = v.pre_first;
+        }
+
         /// Move the view just far enough to show the caret (and pull it back after a delete), in the unit last measured in. Nothing before
         /// the field has been measured and given a rect: the paint then shows what fits of the text from where the view stands.
-        fn reveal(self: *Self) void {
+        fn fit(self: *Self, mode: text_row.Fit) void {
             const ctx = self.control.last_ctx orelse return;
             if (self.control.rect.w == 0) return;
             self.fit_avail = availOf(ctx, self.control.rect.w);
-            self.first = text_row.fitFirst(ctx, self.slice(), self.deco(), self.first, self.fit_avail, true);
+            self.client_view = false;
+            self.setView(text_row.fitView(ctx, self.slice(), self.deco(), self.view(), self.fit_avail, mode));
         }
 
-        /// The view as drawn in `m`'s unit over `avail` room: `first`, held where all of the text from it on still fills the room.
-        fn viewFirst(self: *const Self, m: anytype, avail: u32) usize {
-            return text_row.fitFirst(m, self.slice(), self.deco(), self.first, avail, false);
+        fn reveal(self: *Self) void {
+            self.fit(.follow);
         }
 
-        /// A new width re-fits the view to the caret; an arrange at the width it already has leaves a view a client scrolled where it is.
+        /// The view as drawn in `m`'s unit over `avail` room: held where it is, except that it starts no later than the point from which
+        /// all of the text fills the room.
+        fn viewHeld(self: *const Self, m: anytype, avail: u32) text_row.View {
+            return text_row.fitView(m, self.slice(), self.deco(), self.view(), avail, .hold);
+        }
+
+        /// What the last paint drew of the row: the caret and the composition in a lit field, the text alone otherwise.
+        fn drawnDeco(self: *const Self) text_row.Deco {
+            return if (self.caret_drawn) self.deco() else .{ .mask = self.mask };
+        }
+
+        /// A new width re-fits the view to the caret; a view a client scrolled is held (a relayout in another unit changes the width
+        /// without anything having moved the caret).
         fn arrangeFn(c: *Control, _: Rect) void {
             const self: *Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return;
-            if (availOf(ctx, c.rect.w) != self.fit_avail) self.reveal();
+            const avail = availOf(ctx, c.rect.w);
+            if (self.client_view) {
+                self.setView(self.viewHeld(ctx, avail));
+                self.fit_avail = avail;
+            } else if (avail != self.fit_avail) self.reveal();
         }
 
-        /// `VTable.semanticCaret`: the caret and the selection anchor, as bytes of `slice()`.
+        /// Whether the row shows the caret's one-cell `|`: the field was lit when painted, nothing is selected, no composition stands in for it.
+        fn glyphShown(self: *const Self) bool {
+            return self.caret_drawn and self.selRange() == null and !self.preedit.active();
+        }
+
+        /// `VTable.semanticCaret`: the caret and the selection anchor, as bytes of `slice()`, and the horizontal view.
         fn semanticCaretFn(c: *const Control) core.SemanticCaret {
             const self: *const Self = @fieldParentPtr("control", c);
-            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .hview = @min(self.first, self.ed.len) };
+            const t = self.slice();
+            return .{
+                .caret = self.ed.caret,
+                .anchor = self.ed.anchor orelse self.ed.caret,
+                .hview = @min(self.first, self.ed.len),
+                .hcaret = if (self.glyphShown()) text_row.floorCluster(t, self.ed.caret) else null,
+            };
         }
 
         /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
@@ -211,13 +260,17 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn semanticScrollFn(c: *Control, offset: usize, align_top: bool) void {
             const self: *Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return;
+            if (c.rect.w == 0) return;
             const t = self.slice();
             const at = text_row.floorCluster(t, @min(offset, t.len));
             const avail = availOf(ctx, c.rect.w);
-            const want = if (align_top) at else text_row.firstEndingAt(ctx, t, self.mask, at + clusterLen(t, at), avail);
-            const was = self.first;
-            self.first = text_row.fitFirst(ctx, t, self.deco(), want, avail, false);
-            if (self.first != was) c.invalidate(.visual);
+            const glyph_at: ?usize = if (self.glyphShown()) text_row.floorCluster(t, self.ed.caret) else null;
+            const want = if (align_top) at else text_row.firstEndingAt(ctx, t, self.mask, at + clusterLen(t, at), avail, glyph_at);
+            const was = self.view();
+            self.setView(text_row.fitView(ctx, t, self.deco(), .{ .first = want }, avail, .hold));
+            self.fit_avail = avail;
+            self.client_view = true;
+            if (self.first != was.first or self.pre_first != was.pre_first) c.invalidate(.visual);
         }
 
         fn clusterLen(t: []const u8, at: usize) usize {
@@ -226,17 +279,20 @@ pub fn TextInputTyped(comptime cap: usize) type {
         }
 
         /// `Control.on_pointer_event`: a primary press puts the caret at the cluster boundary under it (Shift extends the selection) and holds
-        /// the pointer; moves extend the selection, and past either edge the caret steps one cluster that way per event, which scrolls the view.
+        /// the pointer; moves extend the selection to the nearest boundary in the room. The view moves only for a repeat of the held press
+        /// (`PointerRouter.held`) while the pointer is past an edge: one cluster per repeat, which scrolls.
         fn onPointer(c: *Control, ev: pointer.PointerEvent, _: core.CapSet) bool {
             const self: *Self = @fieldParentPtr("control", c);
             switch (ev.phase) {
                 .down => {
-                    if (ev.button != .primary or ev.synthetic) return false;
+                    if (ev.button != .primary or ev.synthetic or c.sem_state.disabled) return false;
                     const ctx = c.last_ctx orelse return false;
-                    self.dropPreedit();
+                    const pos = self.placeAt(ctx, ev.x, true);
+                    // a press in the composition leaves it standing (its session commits it); anywhere else it is gone
+                    if (!(self.preedit.active() and pos == self.ed.caret)) self.dropPreedit();
                     self.dragging = true;
-                    self.moveTo(self.offsetAt(ctx, ev.x), ev.mods.shift);
-                    self.reveal();
+                    self.moveTo(pos, ev.mods.shift);
+                    self.fit(.tight);
                     return true;
                 },
                 .move => {
@@ -244,14 +300,13 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     const ctx = c.last_ctx orelse return true;
                     const x = ev.x - @as(i32, ctx.fieldInset());
                     const avail: i32 = @intCast(availOf(ctx, c.rect.w));
-                    const to = if (x < 0)
-                        edit.left(&self.buf, self.ed)
-                    else if (x >= avail)
-                        edit.right(&self.buf, self.ed)
-                    else
-                        self.offsetAt(ctx, ev.x);
-                    self.moveTo(to, true);
-                    self.reveal();
+                    if (ev.repeat and (x < 0 or x >= avail)) {
+                        self.moveTo(if (x < 0) edit.left(&self.buf, self.ed) else edit.right(&self.buf, self.ed), true);
+                        self.fit(.follow);
+                    } else {
+                        self.moveTo(self.placeAt(ctx, ev.x, false), true);
+                        self.fit(.tight);
+                    }
                     return true;
                 },
                 .up => {
@@ -262,24 +317,41 @@ pub fn TextInputTyped(comptime cap: usize) type {
             }
         }
 
-        /// The cluster boundary under the control-relative `x` (the layout unit of `ctx`).
-        fn offsetAt(self: *const Self, ctx: core.LayoutContext, x: i32) usize {
+        /// The cluster boundary the press at the control-relative `x` puts the caret on, mapped against what was last drawn (the caret's
+        /// cell, or the composition, shifts the text after it). It stays inside the room: a boundary whose caret would not fit there
+        /// without moving the text is given up for the one before it, so a press never shifts the row. `exact` is a press, which takes the
+        /// point as it is; a move outside the field is clamped into it first.
+        fn placeAt(self: *const Self, ctx: core.LayoutContext, x: i32, exact: bool) usize {
             const avail = availOf(ctx, self.control.rect.w);
-            const first = self.viewFirst(ctx, avail);
-            return text_row.offsetAtX(ctx, self.slice(), first, self.deco(), x - @as(i32, ctx.fieldInset()));
+            const v = self.viewHeld(ctx, avail);
+            const t = self.slice();
+            const rel = x - @as(i32, ctx.fieldInset());
+            const px = if (exact) rel else std.math.clamp(rel, 0, @as(i32, @intCast(avail)) - 1);
+            var pos = text_row.offsetAtX(ctx, t, v.first, text_row.clipDeco(self.drawnDeco(), v.pre_first), px);
+            var guard: u8 = 0;
+            while (guard < 8 and pos > v.first) : (guard += 1) {
+                const f = text_row.fitView(ctx, t, .{ .caret = pos, .mask = self.mask }, v, avail, .tight);
+                if (f.first == v.first) break;
+                pos = text_row.floorCluster(t, pos - 1);
+            }
+            return pos;
         }
 
         /// The caret's rect in the unit last measured in: the width before the caret (the same grapheme walk
-        /// both faces paint), inset by the frame in the native look.
+        /// both faces paint), inset by the frame in the native look, and kept inside the field: a caret a client scrolled out of view
+        /// is at the edge it left by (the IME candidate window and the a11y caret rect stay on the control).
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};
             const pad: u16 = if (ctx.pixel) |m| m.fieldInset() else 0;
-            const first = self.viewFirst(ctx, availOf(ctx, c.rect.w));
+            const avail = availOf(ctx, c.rect.w);
+            const v = self.viewHeld(ctx, avail);
+            const cw = ctx.textWidth("|");
+            const adv: u32 = text_row.caretAdvance(ctx, self.slice()[v.first..], v.first, text_row.clipDeco(self.deco(), v.pre_first));
             return .{
-                .x = c.rect.x +| pad +| text_row.caretAdvance(ctx, self.slice()[first..], first, self.deco()),
+                .x = c.rect.x +| pad +| @as(u16, @intCast(@min(adv, avail -| cw))),
                 .y = c.rect.y +| pad,
-                .w = ctx.textWidth("|"),
+                .w = cw,
                 .h = ctx.line_height,
             };
         }
@@ -351,6 +423,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             self.dropPreedit();
             _ = edit.load(&self.buf, &self.ed, txt);
             self.first = 0;
+            self.pre_first = 0;
             self.reveal();
             // .measure, not just .visual: measureFn derives its Size from the content width, and `.measure`
             // cascades to `.arrange`/`.visual` too (Control.invalidate).
@@ -508,13 +581,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const focused = c.focusLit(s.host_focused);
             const col: Color = if (focused) s.theme.color(.accent) else base;
 
-            const first = self.viewFirst(core.layout.cell, r.w);
+            @constCast(self).caret_drawn = focused; // what a press maps against: the paint's own record, as `List` keeps its selection mirror
+            const v = self.viewHeld(core.layout.cell, r.w);
             if (!focused) {
                 // Mask mode draws the star view, never the secret.
-                _ = render.drawText(s, r.x, r.y, end, self.displayOf(self.slice()[first..]), col);
+                _ = render.drawText(s, r.x, r.y, end, self.displayOf(self.slice()[v.first..]), col);
                 return;
             }
-            text_row.renderRow(s, r.x, r.y, end, col, self.slice()[first..], first, self.deco());
+            text_row.renderRow(s, r.x, r.y, end, col, self.slice()[v.first..], v.first, text_row.clipDeco(self.deco(), v.pre_first));
         }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
@@ -550,23 +624,16 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 .caret = text_rgba,
             };
             // The text keeps to the field's content rect: the view starts at `first`, and what does not fit is cut at the inset, not the bevel.
-            const first = self.viewFirst(painter.ps.metrics, inner.w);
+            @constCast(self).caret_drawn = focused;
+            const v = self.viewHeld(painter.ps.metrics, inner.w);
             var inner_painter = painter.*;
-            inner_painter.clip = intersect(painter.clip, inner);
-            text_row.paintRow(&inner_painter, inner.x, inner.y, self.slice()[first..], first, if (focused) self.deco() else .{ .mask = self.mask }, ink);
+            inner_painter.clip = pixel_surface.intersectRect(painter.clip, inner);
+            text_row.paintRow(&inner_painter, inner.x, inner.y, self.slice()[v.first..], v.first, if (focused) text_row.clipDeco(self.deco(), v.pre_first) else .{ .mask = self.mask }, ink);
 
             // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
             painter.focusCue(c, theme, r, m);
         }
     };
-}
-
-fn intersect(a: PixelRect, b: PixelRect) PixelRect {
-    const x0 = @max(a.x, b.x);
-    const y0 = @max(a.y, b.y);
-    const x1 = @min(a.x +| a.w, b.x +| b.w);
-    const y1 = @min(a.y +| a.h, b.y +| b.h);
-    return .{ .x = x0, .y = y0, .w = x1 -| x0, .h = y1 -| y0 };
 }
 
 /// Default TextInput with a 256-byte inline buffer.
@@ -1842,20 +1909,36 @@ test "hscroll: a click maps through the offset, Shift extends, and a drag past a
     try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 2, .y = 0, .mods = .{ .shift = true } }, .{}));
     try testing.expectEqual(@as(usize, 8), ti.ed.caret);
     try testing.expectEqual(@as(usize, 15), ti.ed.anchor.?);
-    // a drag past the left edge selects one more char to the left per event and scrolls the view
+    // a drag past an edge does not scroll on plain moves: they clamp the caret to the edge of what is shown
     _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .up, .x = 2, .y = 0 }, .{});
     _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 4, .y = 0 }, .{}); // caret 10
+    const first0 = ti.first;
     for (0..8) |_| _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = -3, .y = 0 }, .{});
-    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
+    try testing.expectEqual(first0, ti.first);
+    try testing.expectEqual(first0, ti.ed.caret);
     try testing.expectEqual(@as(usize, 10), ti.ed.anchor.?);
-    try testing.expect(ti.first <= 2);
-    // past the right edge it steps the other way
-    for (0..4) |_| _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 12, .y = 0 }, .{});
-    try testing.expectEqual(@as(usize, 6), ti.ed.caret);
+    for (0..8) |_| _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 40, .y = 0 }, .{});
+    try testing.expectEqual(first0, ti.first);
+    try testing.expect(ti.ed.caret > 10 and ti.ed.caret <= 15);
+    // the router's repeats of the held press step one cluster per repeat and scroll the view
+    _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = -3, .y = 0 }, .{}); // back to the left edge
+    for (0..8) |_| _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = -3, .y = 0, .repeat = true }, .{});
+    try testing.expectEqual(@as(usize, 0), ti.ed.caret);
+    try testing.expectEqual(@as(usize, 10), ti.ed.anchor.?);
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    for (0..12) |_| _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 14, .y = 0, .repeat = true }, .{});
+    try testing.expectEqual(@as(usize, 12), ti.ed.caret);
+    try testing.expect(ti.first > 0); // it scrolled to follow
+    // a repeat with the pointer inside the field is no step
+    const at = ti.ed.caret;
+    _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 3, .y = 0 }, .{});
+    _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 3, .y = 0, .repeat = true }, .{});
+    try testing.expect(ti.ed.caret <= at and ti.ed.caret >= ti.first);
     // no drag after the release; a move is declined
     _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .up, .x = 4, .y = 0 }, .{});
+    const stay = ti.ed.caret;
     try testing.expect(!ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = 1, .y = 0 }, .{}));
-    try testing.expectEqual(@as(usize, 6), ti.ed.caret);
+    try testing.expectEqual(stay, ti.ed.caret);
     // a secondary press is not the field's
     try testing.expect(!ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 1, .y = 0, .button = .secondary }, .{}));
 }
@@ -1967,4 +2050,210 @@ test "hscroll: a resize keeps the caret in view, widening shows more text, and a
     try testing.expectEqual(@as(usize, 0), short.first);
     const c = short.control.vtable.semanticCaret.?(&short.control);
     try testing.expectEqual(@as(?usize, 0), c.hview);
+}
+
+// ── review fixes (01M9XJFQ0) ─────────────────────────────────────────────────────────────────────
+
+/// A face where every scalar is 4 units wide and the pair "AV" kerns 2 units in: whole runs measure less than the sum of their clusters.
+fn kernWidth(_: ?*const anyopaque, str: []const u8) u16 {
+    var w: u16 = 0;
+    for (str) |b| w +|= if (b < 0x80) 4 else 0;
+    var i: usize = 0;
+    while (i + 1 < str.len) : (i += 1) if (str[i] == 'A' and str[i + 1] == 'V') {
+        w -= 2;
+    };
+    return w;
+}
+const kern_ctx = core.LayoutContext{ .textWidthFn = kernWidth };
+
+test "hscroll: a face that kerns is measured as whole runs: a content-sized field keeps its first glyph and a click lands on the kerned boundary" {
+    var ti = TextInput.init();
+    ti.setText("AVA"); // 4 + 4 - 2 + 4 = 10, and the caret's cell is 4 more
+    const d = ti.control.measure(.{ .w = 100, .h = 1 }, kern_ctx);
+    try testing.expectEqual(@as(u16, 14), d.w);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = 1 });
+    try testing.expectEqual(@as(usize, 0), ti.first); // the sum of the clusters is 12 + 4 > 14: it would have dropped the 'A'
+    // boundaries sit at 0, 4, 6, 10: a point at 5 is nearer 6 (after "AV") than 4
+    ti.control.focused = false;
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 5, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 3, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
+    // a longer text scrolls by the real width: "AVAVAV" is 4+4-2 repeated: 6 + 6 + 6 = 18 less 0, in a room of 14 with the caret's 4
+    ti.setText("AVAVAV");
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 14, .h = 1 });
+    try testing.expectEqual(@as(usize, 3), ti.first); // "AVAV" is 12 > 10; "VAV" is 4+4+4-2 = 10 and fits beside the caret (per cluster it would be 12 and drop another)
+}
+
+test "hscroll: a press maps against what was drawn: an unfocused field draws no caret to shift the text" {
+    var ti = hField("abcdefghij", 12);
+    _ = edit.moveTo(&ti.ed, 2, false);
+    ti.control.focused = false;
+    var s = try Surface.init(testing.allocator, 12, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.render(&s);
+    try testing.expectEqualStrings("f", s.at(5, 0).glyph());
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 5, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret); // before the 'f' at column 5
+    // lit, the caret's cell is at column 2 and the 'f' is at column 6
+    ti.control.focused = true;
+    ti.control.render(&s);
+    try testing.expectEqualStrings("|", s.at(5, 0).glyph());
+    try testing.expectEqualStrings("f", s.at(6, 0).glyph());
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 6, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 5), ti.ed.caret);
+    // the host window unfocused is no lit caret either
+    ti.control.focused = true;
+    s.host_focused = false;
+    ti.control.render(&s);
+    try testing.expect(!ti.caret_drawn);
+}
+
+test "hscroll: a press with a composition maps with the composition counted; a press inside it is the caret" {
+    var ti = hField("abcdefgh", 16);
+    _ = edit.moveTo(&ti.ed, 2, false);
+    _ = ti.control.setPreedit("にほ", .{ .start = 6, .end = 6 }); // "ab" + 4 columns + "|" + "cdefgh"
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("abにほ|cdefgh   ", try rowOf(&ti, 16, &buf));
+    const down = struct {
+        fn at(t: *TextInput, x: i32) void {
+            _ = t.control.on_pointer_event.?(&t.control, .{ .phase = .down, .x = x, .y = 0 }, .{});
+        }
+    }.at;
+    down(&ti, 3); // inside the composition: the caret, composition kept
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
+    try testing.expect(ti.preedit.active());
+    down(&ti, 7); // the 'c' at column 7 (after the composition and its cursor)
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
+    try testing.expect(ti.preedit.active() or ti.ed.caret == 2);
+    _ = ti.control.setPreedit("にほ", .{ .start = 6, .end = 6 });
+    down(&ti, 9); // the 'e' at column 9: not in the composition, so it is dropped (no session to commit it)
+    try testing.expectEqual(@as(usize, 4), ti.ed.caret);
+    try testing.expect(!ti.preedit.active());
+}
+
+test "hscroll: a press in the last columns does not shift the row; neither does a drag inside the field" {
+    var ti = hField("abcdefghijklmno", 10);
+    _ = ti.control.keystroke(Keystroke.key(.home));
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("|abcdefghi", try rowOf(&ti, 10, &buf));
+    // column 9 is the 'i'; the caret before it would leave two margin cells right of it, which the row has no room for
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 9, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    try testing.expectEqual(@as(usize, 8), ti.ed.caret);
+    try testing.expectEqualStrings("abcdefgh|i", try rowOf(&ti, 10, &buf));
+    for ([_]i32{ 8, 9, 7, 9, 12 }) |x| {
+        _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .move, .x = x, .y = 0 }, .{});
+        try testing.expectEqual(@as(usize, 0), ti.first);
+    }
+    // scrolled to the tail, a press at the left margin does not move the view either
+    _ = ti.control.on_pointer_event.?(&ti.control, .{ .phase = .up, .x = 0, .y = 0 }, .{});
+    _ = ti.control.keystroke(Keystroke.key(.end));
+    const f = ti.first;
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 0, .y = 0 }, .{}));
+    try testing.expectEqual(f, ti.first);
+    try testing.expectEqual(f, ti.ed.caret);
+}
+
+test "hscroll: a composition longer than the room is drawn from inside, with its cursor in view, and the caret rect stays on the field" {
+    var ti = hField("abc", 10);
+    const caret = ti.control.vtable.text_caret.?;
+    var buf: [128]u8 = undefined;
+    // six wide characters: twelve columns, cursor after them: the view starts two characters in
+    _ = ti.control.setPreedit("にほんごにほ", .{ .start = 18, .end = 18 });
+    try testing.expectEqualStrings("んごにほ| ", try rowOf(&ti, 10, &buf));
+    try testing.expectEqual(@as(usize, 6), ti.pre_first);
+    try testing.expectEqual(@as(u16, 8), caret(&ti.control).x);
+    try testing.expect(caret(&ti.control).x + caret(&ti.control).w <= 10);
+    // the cursor back at the start of the third character: the view follows it
+    _ = ti.control.setPreedit("にほんごにほ", .{ .start = 6, .end = 6 });
+    try testing.expectEqual(@as(usize, 0), ti.pre_first);
+    try testing.expectEqualStrings("bcにほ|ん ", try rowOf(&ti, 10, &buf)); // the view comes back from the caret to leave two cells of text before it
+    // a clause that fits is shown whole, with what room is left before it
+    _ = ti.control.setPreedit("にほんごにほんご", .{ .start = 12, .end = 24 });
+    try testing.expectEqual(@as(usize, 9), ti.pre_first);
+    // a clause wider than the room is shown from its start (inverted), cut at the right edge
+    _ = ti.control.setPreedit("にほんごにほんご", .{ .start = 6, .end = 24 });
+    try testing.expectEqual(@as(usize, 6), ti.pre_first);
+    try testing.expectEqual(@as(u16, 0), caret(&ti.control).x);
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.render(&s);
+    try testing.expectEqualStrings("ん", s.at(0, 0).glyph());
+    try testing.expectEqual(s.theme.color(.accent), s.at(0, 0).bg);
+    // ending it brings the text back
+    _ = ti.control.setPreedit("", null);
+    try testing.expectEqual(@as(usize, 0), ti.pre_first);
+    try testing.expectEqualStrings("abc|", (try rowOf(&ti, 10, &buf))[0..4]);
+}
+
+test "hscroll: the caret rect of a caret a client scrolled out of view stays on the field, at the edge it left by" {
+    var ti = hField("abcdefghijklmno", 10);
+    const caret = ti.control.vtable.text_caret.?;
+    ti.control.vtable.semanticScroll.?(&ti.control, 0, true); // the view at the head; the caret is at the end
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    var r = caret(&ti.control);
+    try testing.expectEqual(@as(u16, 9), r.x); // the last cell, not column 15
+    try testing.expect(r.x + r.w <= 10);
+    ti.control.vtable.semanticScroll.?(&ti.control, 8, true); // a view that starts past a caret at the head
+    _ = edit.moveTo(&ti.ed, 0, false);
+    r = caret(&ti.control);
+    try testing.expectEqual(@as(u16, 0), r.x);
+    // the anchor the host takes is never empty for a measured field
+    try testing.expect(r.w > 0 and r.h > 0);
+}
+
+test "hscroll: semanticScroll right-aligned counts the caret glyph the row draws" {
+    var ti = hField("abcdefghijklmno", 10);
+    _ = ti.control.keystroke(Keystroke.key(.home));
+    var buf: [128]u8 = undefined;
+    _ = try rowOf(&ti, 10, &buf); // lit: the glyph is drawn
+    const c0 = ti.control.vtable.semanticCaret.?(&ti.control);
+    try testing.expectEqual(@as(?usize, 0), c0.hcaret);
+    // 'j' (byte 9) as the last shown character: the glyph takes the first cell, so the view starts at 1, not 0
+    ti.control.vtable.semanticScroll.?(&ti.control, 9, false);
+    try testing.expectEqual(@as(usize, 1), ti.first);
+    try testing.expectEqualStrings("bcdefghijk", try rowOf(&ti, 10, &buf)); // no glyph now: the caret at 0 is left of the view
+    // unlit, no glyph is published and none counted
+    ti.control.focused = false;
+    _ = try rowOf(&ti, 10, &buf);
+    try testing.expectEqual(@as(?usize, null), ti.control.vtable.semanticCaret.?(&ti.control).hcaret);
+    ti.control.vtable.semanticScroll.?(&ti.control, 9, false);
+    try testing.expectEqual(@as(usize, 0), ti.first);
+}
+
+test "hscroll: a relayout in another unit holds a view a client scrolled, until a key needs the caret" {
+    var ti = hField("abcdefghijklmno", 10);
+    ti.control.vtable.semanticScroll.?(&ti.control, 0, true);
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    // a measure-invalidating relayout in a unit twice as wide (the island's pixel pass), with the field's width in that unit
+    var wide = core.layout.cell;
+    wide.textWidthFn = struct {
+        fn f(_: ?*const anyopaque, s: []const u8) u16 {
+            return core.layout.cell.textWidth(s) *| 2;
+        }
+    }.f;
+    ti.control.invalidate(.measure);
+    _ = ti.control.measure(.{ .w = 20, .h = 1 }, wide);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    ti.control.invalidate(.measure);
+    _ = ti.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    try testing.expectEqual(@as(usize, 0), ti.first);
+    // a key brings the caret back
+    _ = ti.control.keystroke(Keystroke.char('p'));
+    try testing.expectEqual(@as(usize, 7), ti.first);
+    try testing.expect(!ti.client_view);
+}
+
+test "hscroll: a disabled field takes no press" {
+    var ti = hField("abcdef", 10);
+    ti.control.sem_state.disabled = true;
+    try testing.expect(!ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 2, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 6), ti.ed.caret);
+    try testing.expect(!ti.dragging);
+    ti.control.sem_state.disabled = false;
+    try testing.expect(ti.control.on_pointer_event.?(&ti.control, .{ .phase = .down, .x = 2, .y = 0 }, .{}));
+    try testing.expectEqual(@as(usize, 2), ti.ed.caret);
 }
