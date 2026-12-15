@@ -41,6 +41,7 @@ const core = @import("../core/core.zig");
 const fb = @import("framebuffer.zig");
 const ga = @import("glyph_atlas.zig");
 const unicode = @import("../text/unicode.zig");
+const mnemonic = @import("../core/mnemonic.zig");
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
@@ -522,6 +523,8 @@ pub const PixelSurface = struct {
     /// reads `control.focused and painter.ps.host_focused`, never the raw bit, so a backgrounded window
     /// never paints a lit focus ring. Defaults `true` (a standalone/unmanaged surface IS the focus owner).
     host_focused: bool = true,
+    /// The pixel twin of `core.Surface.mnemonic_cues`: underline a marked label's mnemonic character.
+    mnemonic_cues: bool = true,
 
     /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {
@@ -872,6 +875,27 @@ pub const PixelPainter = struct {
         if (x < self.text_clip.x or y < self.text_clip.y) return;
         if (x < self.clip.x or y < self.clip.y) return self.ps.drawTextPixelLead(x, y, self.clip, str, fg, bg);
         self.ps.drawTextPixel(x, y, clip_x1, clip_y1, str, fg, bg);
+    }
+
+    /// `drawText` of a label that may carry `&` mnemonic markers (`marked`): the stripped text, with a 1 px line in
+    /// `fg` along the bottom row of the line box under the mnemonic's glyph while `ps.mnemonic_cues`.
+    pub fn drawLabel(self: *PixelPainter, x: u32, y: u32, raw: []const u8, marked: bool, fg: Rgba, bg: ?Rgba) void {
+        var buf: [mnemonic.display_cap]u8 = undefined;
+        const m = mnemonic.display(&buf, raw, marked);
+        self.drawText(x, y, m.text, fg, bg);
+        const at = m.at orelse return;
+        if (!self.ps.mnemonic_cues) return;
+        const font = self.ps.metrics;
+        const ux = x +| font.textWidth(m.text[0..at]);
+        const uw = font.textWidth(m.text[at .. at + 1]);
+        const uy = y +| (@as(u32, font.line_height) -| 1);
+        self.fillRect(.{ .x = ux, .y = uy, .w = uw, .h = 1 }, fg);
+    }
+
+    /// Width of the label as drawn (`mnemonic.display` text), in this painter's face.
+    pub fn labelWidth(self: *const PixelPainter, raw: []const u8, marked: bool) u16 {
+        var buf: [mnemonic.display_cap]u8 = undefined;
+        return self.ps.metrics.textWidth(mnemonic.display(&buf, raw, marked).text);
     }
 
     /// `drawText`, additionally clipped on the right at pixel column `right` (exclusive): the run is cut at that
@@ -1445,8 +1469,8 @@ pub fn indicatorLayout(r: PixelRect, m: core.PixelMetrics, lh: u32) IndicatorLay
 }
 
 /// Draw an indicator control's label at its `indicatorLayout` position.
-pub fn paintIndicatorLabel(painter: *PixelPainter, lay: IndicatorLayout, label: []const u8, ink: Rgba, bg: Rgba) void {
-    painter.drawText(lay.label_x, lay.label_y, label, ink, bg);
+pub fn paintIndicatorLabel(painter: *PixelPainter, lay: IndicatorLayout, label: []const u8, marked: bool, ink: Rgba, bg: Rgba) void {
+    painter.drawLabel(lay.label_x, lay.label_y, label, marked, ink, bg);
 }
 
 // ── PixelPainter geometric-primitive helpers (not pub — only called by the primitives above) ────────
@@ -4820,3 +4844,33 @@ pub const testing = struct {
         return .{ .textWidthFn = byteWidth, .line_height = line_h, .unit_w = 1, .unit_h = 1, .pixel = &default_metrics };
     }
 };
+
+test "PixelPainter.drawLabel: underlines one glyph's pixel row in the ink; none with cues off; labelWidth strips" {
+    var ps = try PixelSurface.init(std.testing.allocator, 48, 8);
+    defer ps.deinit(std.testing.allocator);
+    var p = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 8 });
+    const ink: Rgba = 0x00AA00;
+    const bg: Rgba = 0x000000;
+    try std.testing.expectEqual(ps.metrics.textWidth("Save"), p.labelWidth("&Save", true));
+    try std.testing.expectEqual(ps.metrics.textWidth("&Save"), p.labelWidth("&Save", false));
+    ps.fillRect(.{ .x = 0, .y = 0, .w = 48, .h = 8 }, bg);
+    p.drawLabel(0, 0, "S&ave", true, ink, bg);
+    // Glyph 'a' spans px 8..15; its bottom row (y = line_height - 1) is the underline, the rest of that row is not.
+    // Row 7 of the font8x8 glyphs for 'S','v','e' is blank, so any lit pixel there is the underline.
+    const lh: u32 = ps.metrics.line_height;
+    var lit: u32 = 0;
+    for (0..48) |x| {
+        if (ps.get(@intCast(x), lh - 1) == ink) lit += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 8), lit);
+    try std.testing.expectEqual(ink, ps.get(8, lh - 1));
+    try std.testing.expectEqual(ink, ps.get(15, lh - 1));
+    ps.fillRect(.{ .x = 0, .y = 0, .w = 48, .h = 8 }, bg);
+    ps.mnemonic_cues = false;
+    p.drawLabel(0, 0, "S&ave", true, ink, bg);
+    lit = 0;
+    for (0..48) |x| {
+        if (ps.get(@intCast(x), lh - 1) == ink) lit += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 0), lit);
+}

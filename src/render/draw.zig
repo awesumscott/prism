@@ -3,6 +3,7 @@
 
 const core = @import("../core/core.zig");
 const text = @import("../text/text.zig");
+const mnemonic = @import("../core/mnemonic.zig");
 const Surface = core.Surface;
 const Color = core.Color;
 
@@ -11,6 +12,31 @@ const Color = core.Color;
 /// default background. Returns the next free column.
 pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Color) u16 {
     return drawTextOn(s, x0, y, end, str, fg, .default);
+}
+
+/// `drawText` of a label that may carry `&` mnemonic markers (`marked`): the stripped text, with the mnemonic's cell
+/// underlined (SGR 4 / a 1 px row through `CellAdapter`) while `s.mnemonic_cues`. Returns the next free column.
+pub fn drawLabel(s: *Surface, x0: u16, y: u16, end: u16, raw: []const u8, marked: bool, fg: Color) u16 {
+    var buf: [mnemonic.display_cap]u8 = undefined;
+    const m = mnemonic.display(&buf, raw, marked);
+    const at = m.at orelse return drawText(s, x0, y, end, m.text, fg);
+    if (!s.mnemonic_cues) return drawText(s, x0, y, end, m.text, fg);
+    var it = text.GraphemeIterator.init(m.text);
+    var x = x0;
+    var off: usize = 0;
+    while (it.next()) |cl| {
+        const start = off;
+        off += cl.bytes.len;
+        if (cl.width == 0) continue;
+        if (x +| cl.width > end) break;
+        if (start == at) {
+            s.putUnderlined(x, y, cl.bytes, cl.width, fg, .default);
+        } else {
+            s.putCluster(x, y, cl.bytes, cl.width, fg, .default);
+        }
+        x +|= cl.width;
+    }
+    return x;
 }
 
 /// `drawText` over an explicit background `bg` (a run with its own highlight).
@@ -70,4 +96,27 @@ test "drawText: a trailing newline in an exactly filling span leaves the cell at
     try testing.expectEqualStrings("a", t.at(0, 0).glyph());
     try testing.expectEqualStrings("b", t.at(1, 0).glyph());
     try testing.expectEqualStrings("c", t.at(2, 0).glyph());
+}
+
+test "drawLabel: strips the marker and underlines exactly the mnemonic cell; none with cues off or unmarked" {
+    const testing = @import("std").testing;
+    var s = try Surface.init(testing.allocator, 8, 1);
+    defer s.deinit(testing.allocator);
+    const next = drawLabel(&s, 0, 0, 8, "E&xit", true, .green);
+    try testing.expectEqual(@as(u16, 4), next);
+    try testing.expectEqualStrings("x", s.at(1, 0).glyph());
+    var n: usize = 0;
+    for (0..8) |i| {
+        if (s.at(@intCast(i), 0).underline) n += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expect(s.at(1, 0).underline);
+    s.mnemonic_cues = false;
+    _ = drawLabel(&s, 0, 0, 8, "E&xit", true, .green);
+    try testing.expect(!s.at(1, 0).underline);
+    s.mnemonic_cues = true;
+    @memset(s.cells, .{});
+    _ = drawLabel(&s, 0, 0, 8, "E&xit", false, .green);
+    try testing.expectEqualStrings("&", s.at(1, 0).glyph());
+    try testing.expect(!s.at(1, 0).underline);
 }

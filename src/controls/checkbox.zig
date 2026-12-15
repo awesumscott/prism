@@ -198,7 +198,7 @@ pub const Checkbox = struct {
         }
 
         // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
-        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, false, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
         painter.focusCue(c, theme, r, m);

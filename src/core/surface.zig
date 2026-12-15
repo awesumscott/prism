@@ -28,6 +28,8 @@ pub const Surface = struct {
     /// stated the other way: a render surface that no windowed harness ever configures should paint as a
     /// focus owner, not silently suppress every cue.
     host_focused: bool = true,
+    /// Underline each marked label's mnemonic character (`render.drawLabel`). Off, labels still draw stripped.
+    mnemonic_cues: bool = true,
     /// The base theme while `Control.render` has a styled theme installed in `theme` (null otherwise). A
     /// control rendered inside a styled parent starts from this base again, so a style never leaks down.
     styled_over: ?*const theme_mod.Theme = null,
