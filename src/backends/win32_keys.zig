@@ -146,7 +146,7 @@ pub fn mnemonicChord(ch: u8) ?prism.Keystroke {
         else => return null,
     };
     const first: u8 = if (ch >= 'a') 'a' else '0';
-    const key: Key = @enumFromInt(@backingInt(base) + (ch - first));
+    const key: Key = @fromBackingInt(@intCast(@backingInt(base) + (ch - first)));
     return prism.Keystroke.with(key, .{ .alt = true });
 }
 
