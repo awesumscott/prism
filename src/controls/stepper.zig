@@ -267,7 +267,9 @@ pub const Stepper = struct {
         painter.fillRect(r, bg_rgba);
 
         const accent_rgba = painter.fill(theme, .accent);
-        const border_rgba = painter.ink(theme, .border);
+        // Pending markers and incomplete connectors ink `style.fg` (else the border token); done and current keep the
+        // accent cue above the style, as a selected row does.
+        const border_rgba = if (c.style.fg) |f| painter.resolveColor(f, false) else painter.ink(theme, .border);
         const cur = self.currentStep();
 
         const total: u32 = @intCast(@min(self.idx.count, std.math.maxInt(u32)));

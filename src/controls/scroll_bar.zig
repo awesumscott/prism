@@ -297,7 +297,7 @@ pub const ScrollBar = struct {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const accent = s.theme.color(.accent);
+        const accent = c.style.fg orelse s.theme.color(.accent); // the thumb
         const track_col = s.theme.color(.border);
         const fg_col = s.theme.color(.fg);
         switch (self.orientation) {
@@ -358,7 +358,9 @@ pub const ScrollBar = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const track_rgba = painter.fill(theme, .border);
+        // `style.bg` is the track, `style.fg` the thumb (the thumb takes the mark ink when the style names a colour,
+        // as the theme bg would vanish into a styled track).
+        const track_rgba = painter.resolveColor(c.style.bg orelse theme.color(.border), true);
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
@@ -390,7 +392,7 @@ pub const ScrollBar = struct {
         const g = self.trackGeomFor(btn);
         if (g.track > 0) {
             const off = self.thumbStart(g);
-            const face = painter.fill(theme, .bg);
+            const face = if (c.style.hasColors()) painter.resolveColor(theme.color(.fg), true) else painter.fill(theme, .bg);
             const thumb_rect = if (is_vert) PixelRect{
                 .x = r.x,
                 .y = r.y +| btn +| off,

@@ -122,20 +122,13 @@ fn census(c: *Control, cw: u16, ch: u16, pw: u16, ph: u16) !Seen {
     return r;
 }
 
-/// Controls that cannot show a channel, with the reason: shape-only chrome (no text, so no content ink), the
-/// chip a Badge derives its text from, and containers whose content keeps its own ink (no cascade).
+/// Containers whose `fg` has no mark of their own to ink: the content they were handed keeps its ink (no cascade).
+/// A gap still has to show `bg` in both projections; the test fails when a listed control shows every channel.
 const Gap = struct { name: []const u8, why: []const u8 };
 const known_gaps = [_]Gap{
-    .{ .name = "Badge", .why = "the chip is its own `fill` colour with the text derived from it; no content ink to override" },
-    .{ .name = "Stepper", .why = "pixel rail is marker shapes (accent / border tokens) with no text; the cell strip does show fg" },
-    .{ .name = "ProgressBar", .why = "trough and bar are shapes drawn in border / accent tokens; there is no text" },
-    .{ .name = "Separator", .why = "a rule: one line in the border token, no content ink" },
-    .{ .name = "Slider", .why = "track and thumb are shapes in border / accent tokens; there is no text" },
-    .{ .name = "ScrollBar", .why = "pixel track and thumb are shapes in border / accent tokens; the cell glyphs do show fg" },
-    .{ .name = "ToolBar", .why = "container: its face is a bevel gradient to the bg token and its buttons keep their own ink" },
-    .{ .name = "Rebar", .why = "container: its buttons keep their own ink (no cascade); only bg and the pixel frame change" },
-    .{ .name = "SplitView", .why = "container: only the divider is its own, drawn in the border token; both panes are content" },
-    .{ .name = "Popup", .why = "container: its frame is the border bevel around app content, which keeps its own ink" },
+    .{ .name = "ToolBar", .why = "container: its buttons keep their own ink (no cascade); bg is the face" },
+    .{ .name = "Rebar", .why = "container: its bands keep their own ink (no cascade); bg is the face" },
+    .{ .name = "Popup", .why = "container: its content keeps its own ink (no cascade); bg is the face" },
 };
 
 var failures: usize = 0;
@@ -147,6 +140,10 @@ fn expectSeen(name: []const u8, r: Seen) !void {
         if (std.mem.eql(u8, g.name, name)) gap = true;
     }
     if (gap) {
+        if (!(r.cell_bg and r.px_bg)) {
+            std.debug.print("style census: {s} (container) must still show bg: {any}\n", .{ name, r });
+            failures += 1;
+        }
         if (all) {
             std.debug.print("style census: {s} now passes; remove it from known_gaps\n", .{name});
             failures += 1;
@@ -191,6 +188,7 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var tabs = TabControl.init(&tab_pages);
     try expectSeen("TabControl", try census(&tabs.control, 20, 4, 200, 80));
     var pb = ProgressBar.init("p");
+    pb.setValue(0.5);
     try expectSeen("ProgressBar", try census(&pb.control, 12, 1, 120, 24));
     var spin = Spinner.init();
     spin.label = "go";
@@ -322,4 +320,75 @@ test "style: a styled container does not restyle the content child it was handed
     var p1 = try pixelsOf(&sp2.control, 120, 24);
     defer p1.deinit(testing.allocator);
     try testing.expectEqualSlices(u32, p0.pixels, p1.pixels);
+}
+
+// The one rule (S4 follow-up): `style.fg` is the control's primary mark ink, `style.bg` its face / track.
+
+test "style: ProgressBar fg is the bar fill and bg the track (cells and pixels)" {
+    var pb = ProgressBar.init("p");
+    pb.setValue(0.5);
+    pb.control.style = probe;
+    var s = try cellsOf(&pb.control, 10, 1);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, s.at(0, 0).fg); // filled
+    try testing.expect(s.at(9, 0).fg != core.Color.red); // empty track keeps the border ink
+    try testing.expectEqual(core.Color.blue, s.at(9, 0).bg);
+    var ps = try pixelsOf(&pb.control, 100, 24);
+    defer ps.deinit(testing.allocator);
+    const red = ps.theme.resolveCell(.red, false);
+    const blue = ps.theme.resolveCell(.blue, true);
+    try testing.expectEqual(red, ps.get(20, 12)); // inside the fill
+    try testing.expectEqual(blue, ps.get(85, 12)); // inside the track
+}
+
+test "style: Badge bg is the chip and fg its text; no separate fill field" {
+    var b = Badge.init("3");
+    b.control.style = probe;
+    var s = try cellsOf(&b.control, 5, 1);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, s.at(1, 0).fg);
+    try testing.expectEqual(core.Color.blue, s.at(1, 0).bg);
+    var ps = try pixelsOf(&b.control, 48, 24);
+    defer ps.deinit(testing.allocator);
+    try testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(30, 20)); // the pill
+    try testing.expect(has(ps.pixels[0 .. 48 * 24], ps.theme.resolveCell(.red, false))); // the text
+}
+
+test "style: Slider, ScrollBar and Separator ink their mark; Stepper keeps its done/current cue above fg" {
+    var slider = try Slider.initRange(0, 10, 1, 4);
+    slider.control.style = probe;
+    var ss = try cellsOf(&slider.control, 12, 1);
+    defer ss.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, ss.at(2, 0).fg); // filled part
+    var sep = Separator.init(.horizontal);
+    sep.control.style = probe;
+    var sp = try cellsOf(&sep.control, 4, 1);
+    defer sp.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, sp.at(1, 0).fg);
+    var st = Stepper.init(3, 0);
+    st.control.style = probe;
+    var sc = try cellsOf(&st.control, 20, 1);
+    defer sc.deinit(testing.allocator);
+    try testing.expectEqual(sc.theme.color(.accent), sc.at(0, 0).fg); // current: the cue wins
+    try testing.expectEqual(core.Color.red, sc.at(4, 0).fg); // pending: fg
+}
+
+test "style: ToolBar bg is a flat face; SplitView fg is the divider" {
+    var tb_btn = Button.init("go", &.{});
+    var toolbar = ToolBar.init(&.{&tb_btn.control});
+    toolbar.control.style = .{ .bg = .blue };
+    var ps = try pixelsOf(&toolbar.control, 140, 28);
+    defer ps.deinit(testing.allocator);
+    try testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(130, 14));
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var split = SplitView.init(&a.control, &b.control);
+    split.control.style = .{ .fg = .red };
+    var sc = try cellsOf(&split.control, 12, 3);
+    defer sc.deinit(testing.allocator);
+    var red_div = false;
+    for (sc.cells) |cl| {
+        if (cl.fg == .red and cl.len > 0 and cl.glyph()[0] != ' ') red_div = true;
+    }
+    try testing.expect(red_div);
 }
