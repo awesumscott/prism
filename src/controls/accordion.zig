@@ -94,10 +94,10 @@ pub const Accordion = struct {
             sec.header_ctrl = .{
                 .vtable = &header_vtable,
                 // role = .region: each section is a collapsible region; name = section title so the
-                // semantic projection identifies it ("region \"Alpha\" *checked" when expanded).
+                // semantic projection identifies it (a disclosure: `expanded`, never `checked`).
                 .role = .region,
                 .name = sec.title,
-                .sem_state = .{ .checked = sec.expanded, .expanded = sec.expanded }, // kept current by `toggle`: the projection reads it
+                .sem_state = .{ .expanded = sec.expanded }, // kept current by `toggle`: the projection reads it
                 .mnemonics = true,
                 .actions = &section_actions,
                 .on_keystroke = headerOnKeystroke,
@@ -115,10 +115,7 @@ pub const Accordion = struct {
             for (self.sections) |*s| s.expanded = false;
         }
         sec.expanded = next;
-        for (self.sections) |*s| {
-            s.header_ctrl.sem_state.checked = s.expanded;
-            s.header_ctrl.sem_state.expanded = s.expanded;
-        }
+        for (self.sections) |*s| s.header_ctrl.sem_state.expanded = s.expanded;
         self.control.invalidate(.measure);
     }
 
@@ -482,17 +479,16 @@ test "Accordion: section header semantic face — role=region, name=title, toggl
     try testing.expectEqual(core.Verb.toggle, hdr.actions[0].verb);
 }
 
-test "Accordion: header sem_state.checked = expanded (set at init, kept by toggle)" {
+test "Accordion: header sem_state.expanded = expanded, never checked (set at init, kept by toggle)" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = try Accordion.init(&secs, false);
-    // Before toggle: collapsed → checked = false, with no layout pass at all
-    try testing.expect(!secs[0].header_ctrl.sem_state.checked);
-    // Toggle: expanded → checked = true, again without a layout pass
+    try testing.expectEqual(@as(?bool, false), secs[0].header_ctrl.sem_state.expanded);
     acc.toggle(0);
-    try testing.expect(secs[0].header_ctrl.sem_state.checked);
-    acc.toggle(0);
+    try testing.expectEqual(@as(?bool, true), secs[0].header_ctrl.sem_state.expanded);
     try testing.expect(!secs[0].header_ctrl.sem_state.checked);
+    acc.toggle(0);
+    try testing.expectEqual(@as(?bool, false), secs[0].header_ctrl.sem_state.expanded);
 }
 
 test "Accordion: sectionToggleHandler expands section via invokeAction" {
