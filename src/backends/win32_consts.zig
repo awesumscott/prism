@@ -61,6 +61,7 @@ pub const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_GETOBJECT: u32 = 0x003D; // UI Automation / MSAA: lParam is the object id (`UiaRootObjectId`)
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUIT: u32 = 0x0012;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_DPICHANGED: u32 = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
 pub const WM_COMMAND: u32 = 0x0111;

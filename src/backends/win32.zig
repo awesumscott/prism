@@ -266,6 +266,35 @@ extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT,
 fn labelStyle(style: DWORD, wrap: bool) DWORD {
     return (style & ~w32.SS_TYPEMASK) | (if (wrap) w32.SS_LEFT else w32.SS_LEFTNOWORDWRAP);
 }
+/// The caption USER32 gets for a control of `kind`: the label as every projection shows it, through `mnemonic.toNative`. A class
+/// that parses prefixes (STATIC, BUTTON in every style) reads `&` itself, so a marked label goes as the canonical form (USER32
+/// underlines the character prism matched) and an unmarked one with every `&` doubled (shown literally); no style flag changes.
+/// Kinds that take no label are returned as is. Text without an `&` is the text itself, any length; one over
+/// `mnemonic.display_cap` bytes with an `&` is doubled whole when unmarked and cut at the cap when marked.
+const NativeText = struct {
+    s: []const u8,
+    owned: ?[]u8 = null,
+
+    fn deinit(self: NativeText) void {
+        if (self.owned) |o| std.heap.page_allocator.free(o);
+    }
+};
+
+fn nativeCaptionKind(kind: prism.WidgetKind) bool {
+    return switch (kind) {
+        .label, .button, .checkbox, .radio, .group => true,
+        else => false,
+    };
+}
+
+fn nativeText(buf: *[prism.mnemonic.native_cap]u8, kind: prism.WidgetKind, marked: bool, raw: []const u8) NativeText {
+    if (!nativeCaptionKind(kind) or std.mem.findScalar(u8, raw, '&') == null) return .{ .s = raw };
+    if (raw.len > prism.mnemonic.display_cap and !marked) {
+        if (std.mem.replaceOwned(u8, std.heap.page_allocator, raw, "&", "&&")) |o| return .{ .s = o, .owned = o } else |_| {}
+    }
+    return .{ .s = prism.mnemonic.toNative(buf, raw, marked) };
+}
+
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes (LF from the model; converted here), far past
 // the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
 // allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
@@ -1893,7 +1922,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                                 const disabled = (dis.itemState & w32.ODS_DISABLED) != 0;
                                 const colors = themedButtonColors(th, pressed, disabled);
                                 // Retrieve the label from the control's current widget descriptor.
-                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| nw.text else "";
+                                // DrawTextW parses `&` itself, so the label goes in the same canonical form as a plain button's.
+                                var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+                                const lbl: []const u8 = if (e.control.nativeWidget()) |nw| prism.mnemonic.toNative(&native_buf, nw.text, e.control.mnemonics) else "";
                                 paintThemedButton(dis.hDC, dis.rcItem, colors, focused, lbl);
                                 return 1; // non-zero return = we handled it
                             }
@@ -2058,11 +2089,14 @@ fn populateStrings(hwnd: HWND, add_msg: UINT, items: []const []const u8) void {
     }
 }
 
-/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab).
-fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
+/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32 (an invalid-UTF-8 title is an empty tab). The strip parses
+/// `&` like USER32 does (measured: the "M5 record" test; a tab's width follows the stripped text), so a title goes through
+/// `mnemonic.toNative` with the TabControl's flag; Alt+letter routes through prism's router (`Window.mnemonic`).
+fn insertTabs(hwnd: HWND, titles: []const []const u8, marked: bool) void {
     var buf: [512]u16 = undefined;
     for (titles, 0..) |title, i| {
-        var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&buf, title) };
+        var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+        var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&buf, prism.mnemonic.toNative(&native_buf, title, marked)) };
         _ = SendMessageW(hwnd, w32.TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
     }
 }
@@ -2097,6 +2131,7 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContex
     _ = sb.truncatedIn(total, lx, chrome, cut[0..m]);
     var buf: [512]u16 = undefined;
     for (panes[0..m], 0..) |pane, i| {
+        // msctls_statusbar32 draws `&` literally (measured: the "M5 record" test), and a pane is literal text: sent as is.
         if (toWide(&buf, pane)) |wide| {
             _ = SendMessageW(hwnd, w32.SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
         } else |_| {}
@@ -2808,8 +2843,10 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
 /// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
 /// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONSW (gives comctl32 the struct size). Best-effort:
 /// overlong labels are truncated to 255 UTF-16 code units; invalid UTF-8 gives an empty caption.
+/// ToolbarWindow32 parses `&` (no TBSTYLE_NOPREFIX): each label goes through `mnemonic.toNative` with its button's flag (`buttons[i]`
+/// parallel to `labels`; a button past the slice is literal), so USER32 shows what the cell and pixel looks show.
 /// Returns the count of buttons actually added (≤ labels.len, capped at MAX_TB_REALIZE_BUTTONS).
-fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
+fn populateToolbar(hwnd: HWND, labels: []const []const u8, buttons: []const *prism.Control, base_id: i32) usize {
     // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONSW).
     _ = SendMessageW(hwnd, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
     var btns: [MAX_TB_REALIZE_BUTTONS]TBBUTTON = undefined;
@@ -2818,9 +2855,11 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     // Use a static buffer per button; TB_ADDBUTTONSW reads the pointers synchronously (safe on-stack).
     var label_bufs: [MAX_TB_REALIZE_BUTTONS][256]u16 = undefined;
     const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
-    for (labels[0..cap]) |label| {
+    for (labels[0..cap], 0..) |label, li| {
         if (label.len == 0) continue; // skip blanks (composite children with no widget text)
-        _ = wide_mod.toWideOrEmpty(&label_bufs[n], label); // truncated to fit, NUL-terminated; invalid UTF-8 => empty caption
+        var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+        const marked = li < buttons.len and buttons[li].mnemonics;
+        _ = wide_mod.toWideOrEmpty(&label_bufs[n], prism.mnemonic.toNative(&native_buf, label, marked)); // truncated to fit, NUL-terminated; invalid UTF-8 => empty caption
         btns[n] = TBBUTTON{
             .idCommand = base_id + @as(i32, @intCast(n)),
             .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
@@ -3044,11 +3083,14 @@ const MenuBuild = struct {
     opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
     n_accels: usize = 0,
     accels: [MAX_ACCELS]ACCEL = undefined,
+    /// The letters the bar owns: every top-level label's mnemonic and every leaf's (see `keys.MenuMnemonics`).
+    mnemonics: keys.MenuMnemonics = .{},
 
     /// Record an Alt-mnemonic accelerator (`&Open` ⇒ Alt-O) for a leaf command id, if the label has a
     /// mnemonic and the table isn't full + the VK is representable. Best-effort (overflow / non-letter
     /// mnemonics are silently skipped — the menu still navigates natively).
     fn recordAccel(self: *MenuBuild, label: []const u8, cmd_id: u16) void {
+        self.mnemonics.add(label); // owned by the menu even when the accelerator table is full
         if (self.n_accels >= MAX_ACCELS) return;
         const m = menu_mod.mnemonicOf(label) orelse return; // ASCII-lowercased mnemonic char, or none
         // The VK code for a letter/digit is its ASCII UPPERCASE form (VK_A == 'A' == 0x41, VK_0 == '0').
@@ -3150,6 +3192,11 @@ pub const Window = struct {
     haccel: HACCEL = null,
     accels: [MAX_ACCELS]ACCEL = undefined,
     n_accels: usize = 0,
+    /// The Alt+letter set the menu owns; the access-key router never takes one of these (`mnemonic`).
+    menu_mnemonics: keys.MenuMnemonics = .{},
+    /// An Alt+letter was taken by the router: the Alt key's release is swallowed too, or DefWindowProc would take it as a lone Alt
+    /// and start the system menu loop.
+    alt_taken: bool = false,
     // Popup-family shell CACHE (the shared OWNED WS_POPUP window), keyed by the entry control's pointer so a re-opened entry
     // reuses its shell. Not the open-state: that is the `overlay` layer's membership, and `surfaces` is what this window
     // projects from it. A shell's heap `PopupShellData` is freed at teardown (`deinit`).
@@ -3306,6 +3353,7 @@ pub const Window = struct {
         const bar = CreateMenu() orelse return error.CreateMenuFailed;
         errdefer _ = DestroyMenu(bar); // destroys every popup already appended to it
         try appendMenuItems(&build, bar, items);
+        for (items) |it| if (!it.isSeparator()) build.mnemonics.add(it.label); // the bar's own letters open its menus (system Alt handling)
         if (SetMenu(self.hwnd, bar) == 0) return error.SetMenuFailed;
         // Committed: the old bar is no longer attached, so it (and its popups) go now; the tables and accelerators swap in.
         const old = self.hmenu;
@@ -3317,6 +3365,7 @@ pub const Window = struct {
         self.menu_opens = build.opens;
         self.n_accels = build.n_accels;
         self.accels = build.accels;
+        self.menu_mnemonics = build.mnemonics;
         if (self.haccel) |h| _ = DestroyAcceleratorTable(h);
         self.haccel = null;
         self.buildAccelTable(); // make Alt-<letter> for each command mnemonic fire its WM_COMMAND
@@ -3531,7 +3580,10 @@ pub const Window = struct {
             // `sync` would never repair it.
             const caption_crlf: ?edit_plan.Crlf = if (spec.kind() == .textarea) textareaCrlf(spec.text) else null;
             defer if (caption_crlf) |cr| cr.deinit(std.heap.page_allocator);
-            const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else spec.editText(), std.heap.page_allocator);
+            var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+            const caption = nativeText(&native_buf, spec.kind(), c.mnemonics, spec.editText());
+            defer caption.deinit();
+            const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else caption.s, std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
             // A group box paints its frame and caption over its members' rect: WS_EX_TRANSPARENT, so what it overlays is not clipped away
             // and it answers HTTRANSPARENT, and it stays above them in z-order (see `realize_plan.clipsSiblings`).
@@ -3598,7 +3650,7 @@ pub const Window = struct {
                         _ = SendMessageW(child, w32.LB_SETCURSEL, list_plan.indexToWParam(list_plan.selectionToPush(lb.selected, lb.items.len)), 0);
                     },
                     .tab => |tb| {
-                        insertTabs(child, tb.items);
+                        insertTabs(child, tb.items, c.mnemonics);
                         // Restore the selected tab: rebuildBody() recreates the strip per page switch and a fresh SysTabControl32 defaults
                         // to tab 0, so without this a click on the falsely-selected tab fires no TCN_SELCHANGE and wedges the switch.
                         // Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
@@ -3691,7 +3743,7 @@ pub const Window = struct {
                     // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
                     const tb_base_id: i32 = @intCast(self.n_widgets + 1);
                     const tb_children = c.vtable.children(c);
-                    _ = populateToolbar(child, spec.items(), tb_base_id);
+                    _ = populateToolbar(child, spec.items(), tb_children, tb_base_id);
                     // Record one WidgetEntry per child (same HWND; the id is tb_base_id + child_index so
                     // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
                     var ci: usize = 0;
@@ -4217,7 +4269,10 @@ pub const Window = struct {
                         }
                     }
                     const push = e.kind != .edit or editNeedsPush(e.hwnd, .edit, spec.editText());
-                    if (!push) {} else if (wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator)) |w| {
+                    var native_buf: [prism.mnemonic.native_cap]u8 = undefined;
+                    const caption = nativeText(&native_buf, e.kind, e.control.mnemonics, spec.editText());
+                    defer caption.deinit();
+                    if (!push) {} else if (wide_mod.Wide.init(&buf, caption.s, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
                         defer g_edit_echo.leave();
@@ -5953,6 +6008,76 @@ pub const Window = struct {
         }
     };
 
+    /// `keys.dispatchMnemonic`'s context: Alt+`ch` aimed at this window. The menu's letters are the system's (false: the bar and its
+    /// accelerators handle them); else the access-key router runs over the root of the surface the keyboard is in (a popup shell's
+    /// content, or the main tree), moving focus with `SetFocus` on a control's own HWND. True when a control took it.
+    pub fn mnemonic(self: *Window, ch: u8) bool {
+        if (self.menu_mnemonics.has(ch)) return false;
+        const ring = self.focus_ring orelse return false;
+        const root = self.mnemonicScope() orelse return false;
+        const host = prism.mnemonic_router.Host{ .ctx = self, .focus = mnemonicFocus, .focused = mnemonicFocused };
+        if (!prism.mnemonic_router.route(root, ring, ch, host)) return false;
+        self.followTabSelection();
+        self.sync();
+        return true;
+    }
+
+    /// A tab stub's chord selects its page in the MODEL; the strip is the OS's and only tells the model (`TCN_SELCHANGE`), so a
+    /// model-side change is pushed here the way a click would arrive: the strip moves, then the page content swaps.
+    fn followTabSelection(self: *Window) void {
+        var i: usize = 0;
+        while (i < self.n_widgets) : (i += 1) {
+            const e = self.widgets[i];
+            if (e.kind != .tab or e.role != .owns_hwnd) continue;
+            const spec = e.control.nativeWidget() orelse continue;
+            const want = spec.payload.tab.selected orelse continue;
+            if (SendMessageW(e.hwnd, w32.TCM_GETCURSEL, 0, 0) == @as(isize, @intCast(want))) continue;
+            _ = SendMessageW(e.hwnd, w32.TCM_SETCURSEL, want, 0);
+            self.onTabSelChange(e.hwnd);
+            return; // a page swap may rebuild the entries this loop walks
+        }
+    }
+
+    /// The tree an access key is routed over: the popup shell holding the keyboard, else the main root.
+    fn mnemonicScope(self: *Window) ?*prism.Control {
+        const fg = GetFocus();
+        if (fg != null) {
+            const top = GetAncestor(fg, w32.GA_ROOT);
+            for (self.popup_shells[0..self.n_popup_shells]) |sh| if (sh.hwnd == top and sh.data.popup != null) return sh.control;
+        }
+        return self.root;
+    }
+
+    fn mnemonicFocused(ctx: ?*anyopaque) ?*prism.Control {
+        const self: *Window = @ptrCast(@alignCast(ctx.?));
+        if (self.widgetByHwnd(GetFocus())) |e| return e.control;
+        return if (self.focus_ring) |ring| ring.focused() else null;
+    }
+
+    /// Whether the control's own HWND is a keyboard stop a caption's access key can move to.
+    fn takesNativeFocus(kind: prism.WidgetKind) bool {
+        return switch (kind) {
+            .button, .checkbox, .radio, .edit, .textarea, .combo, .listbox, .tab, .tree, .table, .slider, .numericupdown => true,
+            else => false,
+        };
+    }
+
+    fn mnemonicFocus(ctx: ?*anyopaque, c: *prism.Control) bool {
+        const self: *Window = @ptrCast(@alignCast(ctx.?));
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.control != c or e.hwnd == null or e.role != .owns_hwnd or e.owner_draw or !takesNativeFocus(e.kind)) continue;
+            if (IsWindowEnabled(e.hwnd) == 0 or IsWindowVisible(e.hwnd) == 0) return false;
+            _ = SetFocus(e.hwnd);
+            return GetFocus() == e.hwnd;
+        }
+        // Not a native stop: a control the ring owns (a cell composite inside an owner-draw island): the ring focuses it and the
+        // island's HWND takes the keyboard so its keys arrive.
+        const ring = self.focus_ring orelse return false;
+        if (!ring.focus(c)) return false;
+        if (self.islandHostOf(c)) |isl| _ = SetFocus(isl.hwnd);
+        return true;
+    }
+
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
     /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
     /// WM_COMMAND before normal translate/dispatch.
@@ -5974,6 +6099,16 @@ pub const Window = struct {
             // pages ITSELF; only when focus is on neither (a prompt EDIT, a button) fall back to the first follow-tail textarea (the
             // one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
             if (keys.dispatch(KeyPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, msg.lParam, msg.hwnd == self.hwnd) == .swallow) continue;
+            // Alt+letter / digit: the access-key router, before the accelerator table and the system's own Alt handling. The menu's
+            // letters are declined inside `mnemonic`, so the bar's Alt+F and its leaf accelerators keep working.
+            if (keys.dispatchMnemonic(self, msg.message, msg.wParam, currentMods()) == .swallow) {
+                self.alt_taken = true;
+                continue;
+            }
+            if (self.alt_taken and (msg.message == w32.WM_SYSKEYUP or msg.message == w32.WM_KEYUP) and msg.wParam == w32.VK_MENU) {
+                self.alt_taken = false; // the Alt that carried the taken chord ends here, not as a lone Alt that would open the system menu
+                continue;
+            }
             if (keys.dispatchChildChord(ChordPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, currentMods()) == .swallow) continue;
             if (msg.message == w32.WM_KEYDOWN and msg.wParam == w32.VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
@@ -6409,7 +6544,7 @@ test "TB_ADDBUTTONSW: a populated toolbar's button text reads back as UTF-16 (01
     defer _ = DestroyWindow(parent);
     const toolbar = verifyChild(parent, cls_toolbar, w32.TBSTYLE_FLAT | w32.TBSTYLE_LIST, 1, 200, 30);
     try testing.expect(toolbar != null);
-    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, 100));
+    try testing.expectEqual(@as(usize, 2), populateToolbar(toolbar, &.{ "Open", "\xff" }, &.{}, 100));
     var text: [16]u16 = undefined;
     const len = SendMessageW(toolbar, w32.TB_GETBUTTONTEXTW, 100, @bitCast(@intFromPtr(&text)));
     try testing.expectEqual(@as(LRESULT, 4), len);
@@ -7067,6 +7202,7 @@ test "the Menu key on a TableView inside an owner-draw island: the request names
 
 extern "user32" fn WindowFromPoint(POINT) callconv(.winapi) HWND;
 extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsWindowEnabled(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetUpdateRect(HWND, ?*RECT, BOOL) callconv(.winapi) BOOL;
 extern "user32" fn ValidateRect(HWND, ?*const RECT) callconv(.winapi) BOOL;
 
@@ -10604,5 +10740,346 @@ test "WS_GROUP follows the group key: two radio groups realized back to back eac
         try testing.expect(h != null);
         const style: u64 = @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE));
         try testing.expectEqual(wt.grp, style & w32.WS_GROUP != 0);
+    }
+}
+
+// -- M5 (01M9V871M): native mnemonics: canonical text to USER32 and Alt+letter from the pump --
+
+fn vText(h: HWND, buf: []u8) []const u8 {
+    var w: [64]u16 = undefined;
+    const n: usize = @intCast(GetWindowTextW(h, &w, w.len));
+    var i: usize = 0;
+    while (i < n and i < buf.len) : (i += 1) buf[i] = @intCast(w[i]);
+    return buf[0..i];
+}
+
+test "M5: a native BUTTON, checkbox, radio, group and STATIC hold the canonical text: marked '&x' as is, '&&' kept, and an unmarked label's '&' doubled so USER32 shows it literally" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var marked = prism.Button.init("&Save", &.{});
+    var literal = prism.Button.init("R&D", &.{});
+    literal.control.mnemonics = false;
+    var amp = prism.Button.init("Fish && Chips", &.{});
+    var cb = prism.Checkbox.init("E&xit now", false);
+    var radio = prism.RadioButton.init("&Large", 0, &sig);
+    var cap = prism.TextBlock.init("A&B"); // a TextBlock is literal by default: STATIC would strip, so the '&' is doubled
+    var opted = prism.TextBlock.init("&Name");
+    opted.control.mnemonics = true;
+    var inner = prism.TextBlock.init("x");
+    var gb = prism.GroupBox.init("&Size", &inner.control);
+    var kids = [_]*prism.Control{ &marked.control, &literal.control, &amp.control, &cb.control, &radio.control, &cap.control, &opted.control, &gb.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify m5 text", 400, 600);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("&Save", vText(verifyLabelHwnd(&w, &marked.control), &buf));
+    try testing.expectEqualStrings("R&&D", vText(verifyLabelHwnd(&w, &literal.control), &buf));
+    try testing.expectEqualStrings("Fish && Chips", vText(verifyLabelHwnd(&w, &amp.control), &buf));
+    try testing.expectEqualStrings("E&xit now", vText(verifyLabelHwnd(&w, &cb.control), &buf));
+    try testing.expectEqualStrings("&Large", vText(verifyLabelHwnd(&w, &radio.control), &buf));
+    try testing.expectEqualStrings("A&&B", vText(verifyLabelHwnd(&w, &cap.control), &buf));
+    try testing.expectEqualStrings("&Name", vText(verifyLabelHwnd(&w, &opted.control), &buf));
+    try testing.expectEqualStrings("&Size", vText(verifyLabelHwnd(&w, &gb.control), &buf));
+    // A sync push keeps the same form (a text change re-pushed through the same path).
+    opted.control.mnemonics = false;
+    opted.control.needs_render = true;
+    w.sync();
+    try testing.expectEqualStrings("&&Name", vText(verifyLabelHwnd(&w, &opted.control), &buf));
+}
+
+test "M5: a native tab strip holds the canonical text (it parses '&' like USER32), a status bar pane is sent as is (it does not)" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "&One", .content = &a.control }, .{ .title = "T&&wo", .content = &b.control } };
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify m5 tabs", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    const th = vWidget(&w, .tab);
+    try testing.expect(th != null);
+    var text: [32]u16 = undefined;
+    var item = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = @ptrCast(&text), .cchTextMax = text.len };
+    const TCM_GETITEMW: UINT = 0x133C;
+    try testing.expect(SendMessageW(th, TCM_GETITEMW, 0, @bitCast(@intFromPtr(&item))) != 0);
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("&One"), std.mem.sliceTo(&text, 0));
+    try testing.expect(SendMessageW(th, TCM_GETITEMW, 1, @bitCast(@intFromPtr(&item))) != 0);
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("T&&wo"), std.mem.sliceTo(&text, 0));
+    // A status bar pane: literal, so not doubled.
+    var panes = [_][]const u8{"R&D done"};
+    var sbar = prism.StatusBar.init(&panes);
+    var w2 = try Window.open("verify m5 status", 400, 200);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&sbar.control);
+    const sh = vWidget(&w2, .statusbar);
+    try testing.expect(sh != null);
+    var got: [32]u16 = undefined;
+    const SB_GETTEXTW: UINT = 0x040D;
+    const n: usize = @as(usize, @intCast(SendMessageW(sh, SB_GETTEXTW, 0, @bitCast(@intFromPtr(&got))))) & 0xFFFF;
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("R&D done"), got[0..n]);
+}
+
+extern "user32" fn PostThreadMessageW(DWORD, UINT, WPARAM, LPARAM) callconv(.winapi) BOOL;
+
+const VAltSend = struct {
+    var skipped = std.atomic.Value(bool).init(false);
+    /// The pumping thread: the pump is ended with WM_QUIT (the window stays up, so one test can send several chords).
+    var tid: DWORD = 0;
+    var vk: usize = 0;
+    /// Press Escape after the chord (to leave a menu it opened) before closing.
+    var then_escape = false;
+
+    fn run(hwnd: HWND) void {
+        Sleep(400);
+        if (GetForegroundWindow() != hwnd) {
+            skipped.store(true, .release);
+            _ = PostThreadMessageW(tid, w32.WM_QUIT, 0, 0);
+            return;
+        }
+        const seq = [_]INPUT_KEYBD{ vKey(w32.VK_MENU, false), vKey(vk, false), vKey(vk, true), vKey(w32.VK_MENU, true) };
+        _ = SendInput(seq.len, &seq, @sizeOf(INPUT_KEYBD));
+        Sleep(500);
+        if (then_escape) {
+            const esc = [_]INPUT_KEYBD{ vKey(0x1B, false), vKey(0x1B, true) };
+            _ = SendInput(esc.len, &esc, @sizeOf(INPUT_KEYBD));
+            Sleep(300);
+        }
+        _ = PostThreadMessageW(tid, w32.WM_QUIT, 0, 0);
+    }
+};
+
+/// Put `focus` (null: the window itself) in the foreground and focus, send Alt+`vk` through the OS queue into the real pump. When the
+/// window cannot be made foreground (a locked desktop, an interop-launched exe the OS refuses) nothing can be typed: the chord is
+/// delivered to `Window.mnemonic` directly instead (the router, `SetFocus` and the model, not the pump's keyboard leg) and the
+/// fallback is printed, so a run says which leg it covered.
+fn vRealAlt(w: *Window, focus: HWND, vk: usize, then_escape: bool) !bool {
+    keybd_event(0x87, 0, 0, 0);
+    keybd_event(0x87, 0, 2, 0);
+    _ = SetForegroundWindow(w.hwnd);
+    _ = SetFocus(if (focus != null) focus else w.hwnd);
+    vPump(100);
+    if (GetForegroundWindow() != w.hwnd) {
+        std.debug.print("NOTE: the window could not be made foreground; Alt+letter delivered to Window.mnemonic directly, the pump's key leg unverified\n", .{});
+        _ = w.mnemonic(keys.mnemonicChar(vk).?);
+        return false;
+    }
+    VAltSend.vk = vk;
+    VAltSend.then_escape = then_escape;
+    VAltSend.skipped.store(false, .release);
+    VAltSend.tid = GetCurrentThreadId();
+    const th = try std.Thread.spawn(.{}, VAltSend.run, .{w.hwnd});
+    w.pumpUntilClosed();
+    th.join();
+    if (VAltSend.skipped.load(.acquire)) {
+        std.debug.print("SKIP: the window lost the foreground before the keys were due; nothing was sent\n", .{});
+        return error.SkipZigTest;
+    }
+    return true;
+}
+
+test "M5 real Alt+letter: clicks the marked button, moves focus from a caption to the next field, selects a tab, and a Window.mnemonic call the menu owns is declined" {
+    v_btn_clicks = 0;
+    var btn = prism.Button.init("&Save", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var caption = prism.TextBlock.init("&Name");
+    caption.control.mnemonics = true;
+    var field = prism.TextInput.init();
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    const pages = [_]prism.TabPage{ .{ .title = "&One", .content = &a.control }, .{ .title = "T&wo", .content = &b.control } };
+    var tc = prism.TabControl.init(&pages);
+    var kids = [_]*prism.Control{ &btn.control, &caption.control, &field.control, &tc.control };
+    var stack = prism.StackPanel.init(&kids);
+    var ring_items = [_]*prism.Control{ &btn.control, &field.control, &tc.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 real alt", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.setFocusRing(&ring);
+    const bh = vWidget(&w, .button);
+    const eh = vWidget(&w, .edit);
+    const th = vWidget(&w, .tab);
+    try testing.expect(bh != null and eh != null and th != null);
+
+    _ = try vRealAlt(&w, eh, 0x53, false); // Alt+S
+    try testing.expectEqual(@as(u32, 1), v_btn_clicks);
+    try testing.expect(GetFocus() == bh);
+
+    _ = SetFocus(bh);
+    _ = try vRealAlt(&w, bh, 0x4E, false); // Alt+N: the caption's chord focuses the next control that takes focus
+    try testing.expect(GetFocus() == eh);
+
+    try testing.expectEqual(@as(usize, 0), @as(usize, @intCast(SendMessageW(th, w32.TCM_GETCURSEL, 0, 0))));
+    _ = try vRealAlt(&w, eh, 0x57, false); // Alt+W: the second tab
+    try testing.expectEqual(@as(usize, 1), @as(usize, @intCast(SendMessageW(th, w32.TCM_GETCURSEL, 0, 0))));
+    try testing.expect(GetFocus() == th);
+}
+
+var v_menu_opened: u32 = 0;
+fn vMenuOpened(_: ?*anyopaque) void {
+    v_menu_opened += 1;
+}
+
+test "M5 real Alt+letter: a letter the menu bar owns opens the menu and is not taken by a control that also marks it" {
+    v_btn_clicks = 0;
+    v_menu_opened = 0;
+    var btn = prism.Button.init("&File", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
+    var ring_items = [_]*prism.Control{&btn.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 menu", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&btn.control);
+    w.setFocusRing(&ring);
+    const kids = [_]prism.menu.MenuItem{.{ .label = "Open", .action = vMenuNoop }};
+    const bar = [_]prism.menu.MenuItem{.{ .label = "&File", .children = &kids, .on_open = vMenuOpened }};
+    try w.setMenu(&bar);
+    try testing.expect(w.menu_mnemonics.has('f'));
+    try testing.expect(!w.mnemonic('f')); // declined without touching the button
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks);
+    const real = try vRealAlt(&w, vWidget(&w, .button), 0x46, true); // Alt+F, then Escape out of the menu it opened
+    try testing.expectEqual(@as(u32, 0), v_btn_clicks);
+    if (real) try testing.expect(v_menu_opened >= 1); // only a typed Alt+F reaches the system's menu loop
+}
+
+test "M5 real Alt+letter: a GroupBox caption's chord lands on the group's stop, as Tab would (G4's WS_GROUP run)" {
+    var sig = @import("prism").Signal(usize).init(1);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("&Size", &stack.control);
+    var other = prism.Button.init("Other", &.{});
+    var all = [_]*prism.Control{ &gb.control, &other.control };
+    var outer = prism.StackPanel.init(&all);
+    var ring_items = [_]*prism.Control{ &r0.control, &r1.control, &other.control };
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify m5 group", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&outer.control);
+    w.setFocusRing(&ring);
+    const stop = ring.stopOf(&r0.control).?;
+    const want = verifyLabelHwnd(&w, stop);
+    try testing.expect(want != null);
+    _ = try vRealAlt(&w, verifyLabelHwnd(&w, &other.control), 0x53, false); // Alt+S
+    try testing.expect(GetFocus() == want);
+}
+
+/// Width of item `i` of a toolbar (`TB_GETITEMRECT`) or a tab strip (`TCM_GETITEMRECT`).
+fn vItemWidth(h: HWND, msg: UINT, i: usize) i32 {
+    var r: RECT = undefined;
+    _ = SendMessageW(h, msg, i, @bitCast(@intFromPtr(&r)));
+    return r.right - r.left;
+}
+
+test "M5 record: ToolbarWindow32 parses '&' (a marked button is as wide as the stripped text), so does the tab strip, the status bar does not, a fresh window's UI state shows accelerators" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const TB_GETITEMRECT: UINT = 0x041D;
+    const TCM_GETITEMRECT: UINT = 0x130A;
+    const WM_QUERYUISTATE: UINT = 0x0129;
+    // Toolbar: three buttons, raw text. "&Open" (parsed: 4 glyphs) against "Open" and against "&&&&&&Open" (a literal '&&&&&&' would be wide).
+    const names = [_][]const u8{ "WWWW", "&WWWW", "&&&&&&&&WWWW" };
+    var tw: [3]i32 = undefined;
+    for (names, 0..) |nm, i| { // one toolbar per name: a toolbar sizes every button to its widest text
+        const tb = verifyChild(parent, cls_toolbar, w32.TBSTYLE_LIST | w32.TBSTYLE_FLAT, 10 + i, 380, 40);
+        try testing.expect(tb != null);
+        _ = SendMessageW(tb, w32.TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+        var buf: [32]u16 = undefined;
+        _ = wide_mod.toWideOrEmpty(&buf, nm);
+        var btn = [1]TBBUTTON{.{ .idCommand = 100, .iString = @bitCast(@intFromPtr(&buf)) }};
+        _ = SendMessageW(tb, w32.TB_ADDBUTTONSW, 1, @bitCast(@intFromPtr(&btn)));
+        tw[i] = vItemWidth(tb, TB_GETITEMRECT, 0);
+    }
+    const t0 = tw[0];
+    const t1 = tw[1];
+    const t2 = tw[2];
+    std.debug.print("RECORD toolbar widths: WWWW={d} &WWWW={d} &&&&&&&&WWWW={d}\n", .{ t0, t1, t2 });
+    try testing.expectEqual(t0, t1); // '&' consumed as a prefix
+    try testing.expect(t2 > t0); // '&&&&&&' is three literal '&'
+    // Tab strip: the same three titles.
+    const tab = verifyChild(parent, cls_tab, 0, 2, 380, 120);
+    try testing.expect(tab != null);
+    for (names, 0..) |nm, i| { // raw text, straight to the strip
+        var tb16: [64]u16 = undefined;
+        var it = TCITEMW{ .mask = w32.TCIF_TEXT, .pszText = toWideOrEmptyMut(&tb16, nm) };
+        _ = SendMessageW(tab, w32.TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&it)));
+    }
+    const s0 = vItemWidth(tab, TCM_GETITEMRECT, 0);
+    const s1 = vItemWidth(tab, TCM_GETITEMRECT, 1);
+    const s2 = vItemWidth(tab, TCM_GETITEMRECT, 2);
+    std.debug.print("RECORD tab widths: WWWW={d} &WWWW={d} &&&&&&&&WWWW={d}\n", .{ s0, s1, s2 });
+    try testing.expect(s1 == s0 and s2 > s0);
+    // The status bar: one part holding the raw text.
+    var ink_sb: [3]i32 = undefined;
+    for ([_][]const u8{ "WWWW", "&WWWW", "&&&&&&&&&&&&WWWW" }, 0..) |txt, i| {
+        const sb = verifyChild(parent, cls_status, 0, 30 + i, 380, 24);
+        defer _ = DestroyWindow(sb); // one bar at a time: stacked bars would paint over each other's capture
+        var parts = [1]i32{-1};
+        _ = SendMessageW(sb, w32.SB_SETPARTS, 1, @bitCast(@intFromPtr(&parts)));
+        var buf: [16]u16 = undefined;
+        _ = wide_mod.toWideOrEmpty(&buf, txt);
+        _ = SendMessageW(sb, w32.SB_SETTEXTW, 0, @bitCast(@intFromPtr(&buf)));
+        vPump(150);
+        verifyForcePaint(sb);
+        const sp = (try vInkSpan(sb, .{ .left = 3, .top = 4, .right = 200, .bottom = 20 })) orelse {
+            ink_sb[i] = -1;
+            continue;
+        };
+        ink_sb[i] = sp.max_x - sp.min_x;
+    }
+    std.debug.print("RECORD status bar ink span: WWWW={d} &WWWW={d} &&&&&&&&&&&&WWWW={d}\n", .{ ink_sb[0], ink_sb[1], ink_sb[2] });
+    // A capture that painted nothing (-1: a headless paint that did not land) proves nothing; one that did shows the bar parses '&' too.
+    if (ink_sb[0] > 0 and ink_sb[1] > 0 and ink_sb[2] > 0) try testing.expect(ink_sb[1] > ink_sb[0] and ink_sb[2] > ink_sb[1]); // each '&' is a drawn glyph
+    // UI state of a realized button.
+    const b = verifyChild(parent, cls_button, w32.BS_PUSHBUTTON, 3, 80, 24);
+    const ui: usize = @bitCast(SendMessageW(b, WM_QUERYUISTATE, 0, 0));
+    std.debug.print("RECORD WM_QUERYUISTATE(button)=0x{x} (UISF_HIDEACCEL=0x2)\n", .{ui});
+    try testing.expect(ui & 0x2 == 0);
+}
+
+test "M5: a native toolbar button holds the canonical text: marked '&x' as is, '&&' kept, a cleared flag doubles" {
+    var open = prism.Button.init("&Open", &.{});
+    var amp = prism.Button.init("Q&&A", &.{});
+    var lit = prism.Button.init("R&D", &.{});
+    lit.control.mnemonics = false;
+    var kids = [_]*prism.Control{ &open.control, &amp.control, &lit.control };
+    var bar = prism.ToolBar.init(&kids);
+    var w = try Window.open("verify m5 toolbar", 400, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&bar.control);
+    const th = vWidget(&w, .toolbar);
+    try testing.expect(th != null);
+    const want = [_][]const u8{ "&Open", "Q&&A", "R&&D" };
+    for (want, 0..) |wt, i| {
+        var text: [32]u16 = undefined;
+        var id: usize = 0;
+        for (w.widgets[0..w.n_widgets], 0..) |e, k| if (e.hwnd == th and e.control == kids[i]) {
+            id = k + 1;
+        };
+        try testing.expect(id != 0);
+        const len: usize = @intCast(SendMessageW(th, w32.TB_GETBUTTONTEXTW, id, @bitCast(@intFromPtr(&text))));
+        var narrow: [32]u8 = undefined;
+        for (text[0..len], 0..) |c, j| narrow[j] = @intCast(c);
+        try testing.expectEqualStrings(wt, narrow[0..len]);
     }
 }
