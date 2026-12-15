@@ -75,6 +75,7 @@ pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's meas
 
 // ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────
 pub const Theme = core.Theme; // appearance contract: semantic role/token → rendering tokens
+pub const Palette = core.Palette; // the eight colour tokens a `Themed` scope replaces
 pub const ColorToken = core.ColorToken; // the narrow color-token vocabulary (focus→accent, danger, border…)
 pub const Density = core.Density; // pad/gap defaults a theme sets (minimal by default)
 pub const Scheme = core.Scheme; // light | dark: what a host reports beside its colours

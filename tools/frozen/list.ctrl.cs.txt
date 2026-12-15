@@ -6,7 +6,7 @@ namespace Prism.Controls;
 
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN list entry — `init(alloc, items)`
 // needs an allocator (like TreeView/TableView), which no ArgKind expresses.
-public sealed class List : Control, IIndexInvoked, IRowContext
+public sealed class List : RowControl, IIndexInvoked, IRowContext
 {
     private UIntSignal? _bound;
     private Action<List, uint>? _confirmed;

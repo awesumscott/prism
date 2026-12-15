@@ -59,11 +59,6 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_mask(Handle, (byte)(value ? 1 : 0))); }
     }
 
-    public Color Foreground
-    {
-        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_fg(Handle, (byte)value)); }
-    }
-
     /// <summary>OUTBOUND: the control WRITES this signal on every edit. Named `BindOutput`, not bare
     /// `Bind` (N5, 01M1TAHM6C), matching the mechanical generator's uniform `Bind&lt;Suffix&gt;` rule.</summary>
     public void BindOutput(StringSignal signal)

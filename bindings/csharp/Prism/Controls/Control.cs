@@ -36,6 +36,34 @@ public abstract class Control
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_role(Handle, (byte)value)); }
     }
 
+    /// <summary>The control's ink (label, value text, marks). <see cref="Color.Default"/> unsets it. Applies to this control
+    /// and the parts it builds, never to the content it holds.</summary>
+    public Color Foreground
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_fg(Handle, (byte)value)); }
+    }
+
+    /// <summary>The control's surface colour. <see cref="Color.Default"/> unsets it.</summary>
+    public Color Background
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_bg(Handle, (byte)value)); }
+    }
+
+    /// <summary>The frame affordance. <see cref="Prism.Elevation.Default"/> unsets it (the control type's own default).</summary>
+    public Elevation Elevation
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_elevation(Handle, (byte)value)); }
+    }
+
+    /// <summary>Whether this control's label is <c>&amp;</c>-marked text: the marker is stripped, the character after it
+    /// is underlined and Alt+that character activates the control (<c>&amp;&amp;</c> is a literal ampersand). On by default
+    /// for the labelled kinds (Button, Checkbox, RadioButton, GroupBox, Expander, Accordion, TabControl, and the buttons of a ToolBar); a
+    /// TextBlock used as a caption sets it. Set it to <c>false</c> for a label that is user data.</summary>
+    public bool Mnemonics
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_mnemonics(Handle, (byte)(value ? 1 : 0))); }
+    }
+
     public unsafe string Name
     {
         set

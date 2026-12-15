@@ -303,6 +303,19 @@ typedef void (*prism_cell_fn)(PrismControl* control, uint32_t row, uint32_t col,
  * row. `control` is the TABLEVIEW's handle. */
 typedef void (*prism_row_context_fn)(PrismControl* control, uint32_t row, uint16_t x, uint16_t y, void* user);
 #define PRISM_ROW_NONE 0xFFFFFFFFu  /* prism_row_context_fn's `row` when no row was asked about */
+/* ABI 5.3 (A1): a style as three bytes, 0 meaning unset in each (fg/bg a prism_color, elevation a prism_elevation). The row-style
+ * callback's out parameter; it arrives zeroed. */
+enum prism_elevation { PRISM_ELEVATION_DEFAULT = 0, PRISM_ELEVATION_FLAT = 1, PRISM_ELEVATION_RAISED = 2, PRISM_ELEVATION_RECESSED = 3 };
+typedef struct PrismStyle { uint8_t fg; uint8_t bg; uint8_t elevation; uint8_t _pad; } PrismStyle;
+/* prism_control_on_row_style's hook, for a List, TableView or TreeView: `row` is the List's row index, the TableView's DATA row
+ * (right under a sort) or the TreeView's VISIBLE row. Fill *out (a byte that is not a colour or elevation reads as unset); it is
+ * laid over the control's own style. Called while the control draws: be quick, never touch the tree. */
+typedef void (*prism_row_style_fn)(PrismControl* control, uint32_t row, PrismStyle* out, void* user);
+/* The writer a prism_copy_fn fills; valid only inside that call. */
+typedef struct PrismCopyOut PrismCopyOut;
+typedef void (*prism_copy_fn)(PrismControl* control, PrismCopyOut* out, void* user);
+/* After a copy that offered text: 0 ok (a native clipboard confirmed), 1 sent (OSC 52, the browser: nothing can confirm), 2 unsupported, 3 failed. */
+typedef void (*prism_copied_fn)(PrismControl* control, uint8_t result, void* user);
 /* ABI minor 5: Repl's on_eval -- the ONE callback in this ABI that RETURNS data. `in`/`in_len` carry the
  * submitted command; the callback writes its result (if any) into the caller-provided `out`/`out_cap`
  * (a tree-owned scratch buffer, PRISM_EVAL_OUT_CAP bytes) and sets `*out_len` to the bytes written
@@ -363,7 +376,13 @@ uint32_t prism_abi_version(void);
 #define PRISM_ABI_MINOR 3u  /* major 5: (3, 01M9VDHAT) prism_list_on_context(c, fn) -- List's context request, the twin of
                                 prism_tableview_on_context with the same prism_row_context_fn (`row` the row index or PRISM_ROW_NONE); a
                                 menu opened from its callback follows the request's source like the table's and tree's. One new symbol,
-                                nothing existing touched; an ABI-5.2 caller links and runs unchanged. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+                                nothing existing touched; an ABI-5.2 caller links and runs unchanged. Also at 3 (A1, 01M9V871N), all additive:
+                                the style override on every kind (prism_control_set_fg / _set_bg / _set_elevation, enum prism_elevation) with its
+                                part targets (prism_tableview_set_column_style / _set_header_style, prism_tabcontrol_set_selected_tab_style,
+                                prism_control_on_row_style with prism_row_style_fn), prism_themed_new / _new_colors (a theme scope), prism_control_set_mnemonics
+                                (and the `&` label rule, c-abi.md §9k), and the list copy surface (prism_control_set_copy / _on_copy / prism_copy_put /
+                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1). The four per-kind set_fg exports stay and
+                                write the same field. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
                                 consumed = 1 as "the arrow was used" must now read 0 as "the host may use it". Also at 2: prism_contextmenu_open no longer
@@ -480,6 +499,21 @@ int32_t prism_control_get_user(PrismControl* c, void** out_user);
 int32_t prism_control_set_role(PrismControl* c, uint8_t role);
 int32_t prism_control_set_name(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t prism_control_set_id(PrismControl* c, const uint8_t* ptr, size_t len);
+/* Style override (ABI 5.3), valid on every kind: ink, surface and frame affordance; 0 unsets, a byte that is not a prism_color /
+ * prism_elevation is PRISM_ERR_ARG. It applies to this control and the parts it builds, never to the content it holds (c-abi.md §9k).
+ * prism_control_set_mnemonics: whether the label is &-marked text (`&&` is a literal &); a labelled kind starts on (§9k). */
+int32_t prism_control_set_fg(PrismControl* c, uint8_t color);
+int32_t prism_control_set_bg(PrismControl* c, uint8_t color);
+int32_t prism_control_set_elevation(PrismControl* c, uint8_t elevation);
+int32_t prism_control_set_mnemonics(PrismControl* c, uint8_t on);
+/* Row style and copy, for a List, TableView or TreeView (PRISM_ERR_KIND on any other kind; c-abi.md §9k). NULL clears a hook. */
+int32_t prism_control_on_row_style(PrismControl* c, prism_row_style_fn fn);
+int32_t prism_control_set_copy(PrismControl* c, uint8_t mode);   /* 0 the built-in selection text, 1 off (the key goes on); replaces an on_copy writer */
+int32_t prism_control_on_copy(PrismControl* c, prism_copy_fn fn);   /* the app writes the text with prism_copy_put; NULL restores the built-in text */
+int32_t prism_copy_put(PrismCopyOut* out, const uint8_t* ptr, size_t len);   /* append UTF-8; only inside a prism_copy_fn (else PRISM_ERR_STATE) */
+int32_t prism_control_on_copied(PrismControl* c, prism_copied_fn fn);
+/* TabControl: the selected tab's fg inks its label (0 = the accent), bg fills it. */
+int32_t prism_tabcontrol_set_selected_tab_style(PrismControl* c, uint8_t fg, uint8_t bg);
 int32_t prism_control_set_state(PrismControl* c, uint8_t state_bits);   /* DISABLED|CHECKED|SELECTED, repaints; HOVERED is the pointer router's: ignored here; other bits ARG */
 int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tombstone);
 /* Register an action: verb tag + gating cap + the C callback (receives control + user). `fn` MAY be NULL:
@@ -892,6 +926,10 @@ int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
  * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
  * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
 int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
+/* Part styles (A1): column `col`'s data cells and the header row take fg/bg (prism_color, 0 = unset). PRISM_ERR_ARG for a
+ * column past the last or a byte that is not a colour. Row style over both: prism_control_on_row_style. */
+int32_t       prism_tableview_set_column_style(PrismControl* c, uint32_t col, uint8_t fg, uint8_t bg);
+int32_t       prism_tableview_set_header_style(PrismControl* c, uint8_t fg, uint8_t bg);
 int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; PRISM_ERR_ARG if out of range */
 int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column; PRISM_ERR_ARG if out of range */
 /* Route one key through the control's own on_keystroke: Up/Down move the row cursor, Left/Right the column
@@ -928,6 +966,12 @@ PrismControl* prism_contextmenu_open_submenu(PrismControl* c, const uint16_t* ca
  * nothing is open. Closing the topmost (key-owning) menu itself is plain prism_tree_overlay_pop. */
 int32_t       prism_contextmenu_close_submenu(PrismControl* c);
 
+/* A scope over one child (c-abi.md §9k): everything under it draws with the palette, an outer theme's non-colour
+ * fields kept, and a control's own style still wins inside. `theme` is a prism_theme preset (its eight colours);
+ * _new_colors takes `colors[8]` as prism_color values in prism_color_token order (bg, fg, accent, danger, hover,
+ * border, bevel_light, bevel_dark), n must be PRISM_PIXEL_COLORS (8). A garbage tag or colour is NULL + PRISM_ERR_ARG. */
+PrismControl* prism_themed_new(PrismTree* t, PrismControl* child, uint8_t theme);
+PrismControl* prism_themed_new_colors(PrismTree* t, PrismControl* child, const uint8_t* colors, size_t n);
 /* ── physical keys (c-abi.md §9e, ABI minor 3) -- GENERATED from prism.Key; ordinals are append-only ─── */
 /* prism_tree_key_edge's `key`, and the `keycode` of PRISM_CHORD (a keystroke, prism_tree_key). Names the key by its US-layout legend (the W3C UI Events `code` set), never
  * the character it types. An ordinal outside this set is PRISM_ERR_ARG. */

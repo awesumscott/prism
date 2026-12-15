@@ -10,7 +10,7 @@ public sealed record TreeNode(string Label, TreeNode[]? Children = null, bool Ex
 // HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN treeview entry — `[]TreeNode` is
 // recursive and `init` needs an allocator, neither of which any ArgKind expresses. See
 // tools/frozen/treeview.zig.txt's header comment for the flatten/rebuild shape.
-public sealed class TreeView : Control, IRowContext
+public sealed class TreeView : RowControl, IRowContext
 {
     private Action<TreeView, int?, ushort, ushort>? _context;
 
