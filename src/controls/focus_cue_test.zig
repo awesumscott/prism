@@ -175,6 +175,6 @@ test "focus cue: ColorPicker (the selection ring marks the swatch focused or not
 test "focus cue: closable Tag, plain and with an fg override (an unstyled tag already inks accent; the cue is a reverse and a ring) (01M9V1JDR)" {
     var t = Tag.initClosable("zig", .{ .verb = .invoke });
     try expectCue(&t.control, 12, 1, 120, 24);
-    t.fg = .green;
+    t.control.style.fg = .green;
     try expectCue(&t.control, 12, 1, 120, 24);
 }

@@ -158,7 +158,7 @@ test "Themed: pixel paint reads every token from the scope (ink, bevel); outside
     // native root (so the walk recurses) > Themed > native Border > native Checkbox
     var cb = Checkbox.init("c", true);
     var inner_bd = Border.init(&cb.control);
-    inner_bd.elevation = .raised;
+    inner_bd.control.style.elevation = .raised;
     var th = Themed.init(&inner_bd.control, &scope);
     var root = Border.init(&th.control);
     var ps = try pixelsUnder(&root.control, 200, 80);
@@ -170,7 +170,7 @@ test "Themed: pixel paint reads every token from the scope (ink, bevel); outside
     // the same tree with no scope: neither scope colour appears (the window theme's green / cyan bevel)
     var cb2 = Checkbox.init("c", true);
     var bd2 = Border.init(&cb2.control);
-    bd2.elevation = .raised;
+    bd2.control.style.elevation = .raised;
     var root2 = Border.init(&bd2.control);
     var ps2 = try pixelsUnder(&root2.control, 200, 80);
     defer ps2.deinit(testing.allocator);

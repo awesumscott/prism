@@ -21,9 +21,9 @@ pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl
 }
 pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    const b = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
     const col = std.enums.fromInt(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    b.fg = col;
+    node.control().style.fg = if (col == .default) null else col; // wire byte 0 (`default`) is the unset override
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
