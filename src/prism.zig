@@ -206,6 +206,7 @@ pub const MAX_REBAR_BANDS = controls.MAX_REBAR_BANDS; // the most toolbars a Reb
 pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ win32 msctls_statusbar32)
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
+pub const mnemonic = @import("core/mnemonic.zig"); // prism.mnemonic.display / .toNative / .Mnemonic
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
 pub const SplitView = controls.SplitView; // two-pane layout with a draggable 1-cell divider
 pub const SplitViewOrientation = controls.SplitViewOrientation; // .horizontal (side-by-side) / .vertical (stacked)

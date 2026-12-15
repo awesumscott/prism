@@ -229,7 +229,7 @@ pub const RadioButton = struct {
         }
 
         // 3) Proportional label to the right (box + control_gap), vertically centered.
-        pixel_surface.paintIndicatorLabel(painter, lay, self.label, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, false, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
         painter.focusCue(c, theme, r, m);

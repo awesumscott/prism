@@ -98,6 +98,7 @@ pub const layout = @import("layout.zig");
 pub const LayoutContext = layout.LayoutContext;
 
 test {
+    _ = @import("mnemonic.zig");
     _ = @import("surface.zig");
     _ = geometry;
     _ = time;

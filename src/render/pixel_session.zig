@@ -97,6 +97,7 @@ pub const PixelSession = struct {
     /// The cell grid tiling the pixel buffer: blank in the native look, the render target in the cell look.
     cells: ?core.Surface = null,
     host_focused: bool = true,
+    mnemonic_cues: bool = true,
     /// The control the host's composition was handed to (`preedit`); null when none is in progress. Compared by
     /// address only unless it is still in the focus ring, so a control that was freed is never touched.
     preedit_owner: ?*Control = null,
@@ -343,6 +344,14 @@ pub const PixelSession = struct {
                 .atlas => ps_mod.font8x16_metrics,
             },
         };
+    }
+
+    /// Show or hide the underline under a marked label's mnemonic character (default on). Off, labels still
+    /// draw stripped. A repaint of the whole tree follows.
+    pub fn setMnemonicCues(self: *PixelSession, on: bool) void {
+        if (self.mnemonic_cues == on) return;
+        self.mnemonic_cues = on;
+        self.root.invalidate(.visual);
     }
 
     /// Switch the backend policy at runtime: a re-arrange in the new look, repainted whole.
@@ -665,6 +674,7 @@ pub const PixelSession = struct {
             .cell_metrics = self.gridMetrics(),
             .backend_policy = self.policy,
             .host_focused = self.host_focused,
+            .mnemonic_cues = self.mnemonic_cues,
         };
     }
 
@@ -715,6 +725,7 @@ pub const PixelSession = struct {
         @memset(cells.cells, .{});
         cells.theme = &self.theme;
         cells.host_focused = self.host_focused;
+        cells.mnemonic_cues = self.mnemonic_cues;
         self.root.render(cells);
         if (self.cfg.overlay) |layer| layer.render(cells, self.gate.sched.ctx);
         var ps = self.surface();
