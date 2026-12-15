@@ -313,7 +313,7 @@ pub const SplitView = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
 
-        const border_col = s.theme.color(.border);
+        const border_col = c.style.fg orelse s.theme.color(.border); // the divider: `style.fg`
         const tier = glyphs.current();
 
         // The divider: `g.divider` columns (horizontal split) or rows (vertical), across the full other axis.
@@ -367,9 +367,11 @@ pub const SplitView = struct {
         // The sash is a raised bevel: lit top/left, shadow bottom/right (a 3-D grip). Width = a few px around
         // the divider line so it reads as a draggable handle (the cell divider is 1 cell; pixel gives a grip).
         const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
-        const edge_tl = bv.light;
-        const edge_br = bv.dark;
-        const face = painter.ink(theme, .border);
+        // `style.fg` is the divider: the sash face and a flat edge in that ink (the bevel would hide the face at 2px).
+        const fg_ink: ?pixel_surface.Rgba = if (c.style.fg) |f| painter.resolveColor(f, false) else null;
+        const edge_tl = fg_ink orelse bv.light;
+        const edge_br = fg_ink orelse bv.dark;
+        const face = fg_ink orelse painter.ink(theme, .border);
         if (self.divider == 0) return; // adjacent panes (gapless tiler): no sash to paint
 
         // Exactly the sash the layout reserved and the pointer hits: the paint, the gap and the hit zone agree.

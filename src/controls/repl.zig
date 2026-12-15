@@ -453,7 +453,7 @@ pub fn ReplTyped(
             const self: *const Self = @fieldParentPtr("control", c);
             // Propagate focus state so the Console renders the caret correctly.
             @constCast(&self.console.control).focused = c.focused;
-            self.console.control.render(s);
+            self.console.control.renderAs(s, c.style); // the console is a part: the Repl's style reaches it
         }
 
         /// The embedded Console owns the input line, so the caret is its.
@@ -487,7 +487,7 @@ pub fn ReplTyped(
             if (!c.paintEngages(theme)) return; // cell-only theme: leave the CellAdapter fallback
             const console_ctrl = @constCast(&self.console.control);
             console_ctrl.focused = c.focused;
-            self.console.control.paint(painter_opaque, rect, theme);
+            self.console.control.paintAs(painter_opaque, rect, theme, c.style);
         }
     };
 }

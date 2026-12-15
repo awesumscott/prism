@@ -5,8 +5,8 @@
 //! Every visual control in `controls.zig` is probed. Not probed: the layout-only panels (StackPanel, Grid, Canvas, DockPanel,
 //! WrapPanel, UniformGrid, TileBox; StackPanel's bg is covered by the no-cascade test), Mount and Themed (draw nothing),
 //! RemotePane and WindowLeaf (opaque / reconstructed content with no theme-coloured cells of their own).
-//! `known_gaps` lists the controls that do not yet show a channel; the test FAILS when a listed control
-//! passes, so a fix has to delete its entry. The no-cascade half: a styled container leaves the content
+//! `known_gaps` lists the controls that cannot show a channel, each with the reason; the test FAILS when a
+//! listed control passes, so an entry cannot go stale. The no-cascade half: a styled container leaves the content
 //! child it was handed untouched, in both projections.
 
 const std = @import("std");
@@ -122,30 +122,13 @@ fn census(c: *Control, cw: u16, ch: u16, pw: u16, ph: u16) !Seen {
     return r;
 }
 
-/// Controls known not to show a channel yet: the name and the channels observed missing (measured by this
-/// census, not root-caused control by control; the S2 migration and the part targets close them).
-/// Tag and Stepper: the pixel paint inks from other tokens (border / accent), not `fg`; Badge: a fixed chip
-/// colour in both projections.
+/// Containers whose `fg` has no mark of their own to ink: the content they were handed keeps its ink (no cascade).
+/// A gap still has to show `bg` in both projections; the test fails when a listed control shows every channel.
 const Gap = struct { name: []const u8, why: []const u8 };
 const known_gaps = [_]Gap{
-    .{ .name = "Badge", .why = "fixed chip colour" },
-    .{ .name = "Stepper", .why = "pixel ink from border/accent" },
-    .{ .name = "ProgressBar", .why = "cell and pixel fill/frame ink not fg" },
-    .{ .name = "Spinner", .why = "pixel glyph ink not fg" },
-    .{ .name = "Separator", .why = "line ink from border, not fg" },
-    .{ .name = "Slider", .why = "track/thumb ink not fg" },
-    .{ .name = "ScrollBar", .why = "pixel track/thumb ink not fg" },
-    .{ .name = "Image", .why = "alt text cell ink and pixel bg not styled" },
-    .{ .name = "ToolBar", .why = "container: children keep their own ink; pixel neither channel" },
-    .{ .name = "Rebar", .why = "container: children keep their own ink; cell fg not shown" },
-    .{ .name = "SplitView", .why = "divider ink from border, not fg" },
-    .{ .name = "Accordion", .why = "header ink not fg" },
-    .{ .name = "Avatar", .why = "initials ink not fg" },
-    .{ .name = "Tooltip", .why = "cell text ink not fg" },
-    .{ .name = "Popup", .why = "frame ink from border, not fg" },
-    .{ .name = "ContextMenu", .why = "item ink not fg" },
-    .{ .name = "CompletionPopup", .why = "cell candidate ink not fg" },
-    .{ .name = "Repl", .why = "cell output ink left default, not fg" },
+    .{ .name = "ToolBar", .why = "container: its buttons keep their own ink (no cascade); bg is the face" },
+    .{ .name = "Rebar", .why = "container: its bands keep their own ink (no cascade); bg is the face" },
+    .{ .name = "Popup", .why = "container: its content keeps its own ink (no cascade); bg is the face" },
 };
 
 var failures: usize = 0;
@@ -157,6 +140,10 @@ fn expectSeen(name: []const u8, r: Seen) !void {
         if (std.mem.eql(u8, g.name, name)) gap = true;
     }
     if (gap) {
+        if (!(r.cell_bg and r.px_bg)) {
+            std.debug.print("style census: {s} (container) must still show bg: {any}\n", .{ name, r });
+            failures += 1;
+        }
         if (all) {
             std.debug.print("style census: {s} now passes; remove it from known_gaps\n", .{name});
             failures += 1;
@@ -201,9 +188,11 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var tabs = TabControl.init(&tab_pages);
     try expectSeen("TabControl", try census(&tabs.control, 20, 4, 200, 80));
     var pb = ProgressBar.init("p");
+    pb.setValue(0.5);
     try expectSeen("ProgressBar", try census(&pb.control, 12, 1, 120, 24));
     var spin = Spinner.init();
-    try expectSeen("Spinner", try census(&spin.control, 4, 1, 40, 24));
+    spin.label = "go";
+    try expectSeen("Spinner", try census(&spin.control, 8, 1, 80, 24));
     var sep = Separator.init(.horizontal);
     try expectSeen("Separator", try census(&sep.control, 8, 1, 80, 8));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -239,7 +228,7 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var nud = try NumericUpDown.initRange(0, 10, 1, 3);
     try expectSeen("NumericUpDown", try census(&nud.control, 8, 1, 100, 24));
     var img = Image.initSized("alt", 4, 2);
-    try expectSeen("Image", try census(&img.control, 6, 2, 60, 40));
+    try expectSeen("Image", try census(&img.control, 14, 4, 140, 70));
     var ex = Expander.init("title", &inner.control);
     try expectSeen("Expander", try census(&ex.control, 14, 3, 140, 70));
     var tb_btn = Button.init("go", &.{});
@@ -268,13 +257,13 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var cpick = ColorPicker.init(.red);
     try expectSeen("ColorPicker", try census(&cpick.control, 24, 6, 240, 140));
     var tip = Tooltip.init("tip");
-    try expectSeen("Tooltip", try census(&tip.control, 8, 1, 80, 24));
+    try expectSeen("Tooltip", try census(&tip.control, 8, 3, 80, 70));
     var pop = Popup.init(&inner.control);
     try expectSeen("Popup", try census(&pop.control, 10, 3, 100, 70));
-    var cmenu = ContextMenu.init(&.{.{ .menu_item = .{ .label = "Item" } }});
-    try expectSeen("ContextMenu", try census(&cmenu.control, 12, 3, 120, 70));
+    var cmenu = ContextMenu.init(&.{ .{ .menu_item = .{ .label = "Item" } }, .{ .menu_item = .{ .label = "Next" } } });
+    try expectSeen("ContextMenu", try census(&cmenu.control, 12, 4, 120, 90));
     var cpop = CompletionPopup.init(&.{ "alpha", "beta" });
-    try expectSeen("CompletionPopup", try census(&cpop.control, 10, 3, 100, 70));
+    try expectSeen("CompletionPopup", try census(&cpop.control, 10, 4, 100, 90));
     var rich = RichText.init(&.{.{ .text = "rich" }});
     try expectSeen("RichText", try census(&rich.control, 8, 1, 80, 24));
     var con = Console.init();
@@ -331,4 +320,75 @@ test "style: a styled container does not restyle the content child it was handed
     var p1 = try pixelsOf(&sp2.control, 120, 24);
     defer p1.deinit(testing.allocator);
     try testing.expectEqualSlices(u32, p0.pixels, p1.pixels);
+}
+
+// The one rule (S4 follow-up): `style.fg` is the control's primary mark ink, `style.bg` its face / track.
+
+test "style: ProgressBar fg is the bar fill and bg the track (cells and pixels)" {
+    var pb = ProgressBar.init("p");
+    pb.setValue(0.5);
+    pb.control.style = probe;
+    var s = try cellsOf(&pb.control, 10, 1);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, s.at(0, 0).fg); // filled
+    try testing.expect(s.at(9, 0).fg != core.Color.red); // empty track keeps the border ink
+    try testing.expectEqual(core.Color.blue, s.at(9, 0).bg);
+    var ps = try pixelsOf(&pb.control, 100, 24);
+    defer ps.deinit(testing.allocator);
+    const red = ps.theme.resolveCell(.red, false);
+    const blue = ps.theme.resolveCell(.blue, true);
+    try testing.expectEqual(red, ps.get(20, 12)); // inside the fill
+    try testing.expectEqual(blue, ps.get(85, 12)); // inside the track
+}
+
+test "style: Badge bg is the chip and fg its text; no separate fill field" {
+    var b = Badge.init("3");
+    b.control.style = probe;
+    var s = try cellsOf(&b.control, 5, 1);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, s.at(1, 0).fg);
+    try testing.expectEqual(core.Color.blue, s.at(1, 0).bg);
+    var ps = try pixelsOf(&b.control, 48, 24);
+    defer ps.deinit(testing.allocator);
+    try testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(30, 20)); // the pill
+    try testing.expect(has(ps.pixels[0 .. 48 * 24], ps.theme.resolveCell(.red, false))); // the text
+}
+
+test "style: Slider, ScrollBar and Separator ink their mark; Stepper keeps its done/current cue above fg" {
+    var slider = try Slider.initRange(0, 10, 1, 4);
+    slider.control.style = probe;
+    var ss = try cellsOf(&slider.control, 12, 1);
+    defer ss.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, ss.at(2, 0).fg); // filled part
+    var sep = Separator.init(.horizontal);
+    sep.control.style = probe;
+    var sp = try cellsOf(&sep.control, 4, 1);
+    defer sp.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.red, sp.at(1, 0).fg);
+    var st = Stepper.init(3, 0);
+    st.control.style = probe;
+    var sc = try cellsOf(&st.control, 20, 1);
+    defer sc.deinit(testing.allocator);
+    try testing.expectEqual(sc.theme.color(.accent), sc.at(0, 0).fg); // current: the cue wins
+    try testing.expectEqual(core.Color.red, sc.at(4, 0).fg); // pending: fg
+}
+
+test "style: ToolBar bg is a flat face; SplitView fg is the divider" {
+    var tb_btn = Button.init("go", &.{});
+    var toolbar = ToolBar.init(&.{&tb_btn.control});
+    toolbar.control.style = .{ .bg = .blue };
+    var ps = try pixelsOf(&toolbar.control, 140, 28);
+    defer ps.deinit(testing.allocator);
+    try testing.expectEqual(ps.theme.resolveCell(.blue, true), ps.get(130, 14));
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var split = SplitView.init(&a.control, &b.control);
+    split.control.style = .{ .fg = .red };
+    var sc = try cellsOf(&split.control, 12, 3);
+    defer sc.deinit(testing.allocator);
+    var red_div = false;
+    for (sc.cells) |cl| {
+        if (cl.fg == .red and cl.len > 0 and cl.glyph()[0] != ' ') red_div = true;
+    }
+    try testing.expect(red_div);
 }

@@ -89,8 +89,6 @@ pub const ColorPicker = struct {
     control: Control,
     /// Index of the selected swatch in PALETTE. Private: written only by `setIndex`; read the colour with `selected()`.
     index: Index = PALETTE.len - 1,
-    /// Per-instance foreground for the marker/bracket. null ⇒ theme fg.
-    fg: ?Color = null,
     /// Optional on_change callback. Fires when selection changes.
     on_change: ?*const fn (*Control, Color, ctx: ?*anyopaque) void = null,
 
@@ -185,7 +183,7 @@ pub const ColorPicker = struct {
         const sel_idx = self.selectedIndex();
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
 
         // Row 0: bracket markers — "[" before selected, "]" after; "  " for others
         if (r.h >= 1) {

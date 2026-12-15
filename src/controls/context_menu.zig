@@ -998,7 +998,7 @@ pub const ContextMenu = struct {
         const r = pc.r;
 
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
-        const inner = painter.raisedPanel(r, theme, m, .raised);
+        const inner = painter.raisedPanel(r, theme, m, c.style.elevationOr(.raised));
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
         const dark = bevel.dark; // calculated shadow (the separator rule's two walls)

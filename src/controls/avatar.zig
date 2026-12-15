@@ -78,7 +78,7 @@ pub const Avatar = struct {
         // Fill color: caller override or the theme's accent (the "colored chip" identity).
         const fill: Color = self.fill orelse s.theme.color(.accent);
         // Inverted: text inks the surface background color so it reads as "light text on dark chip".
-        const text_col: Color = s.theme.color(.bg);
+        const text_col: Color = c.style.fg orelse s.theme.color(.bg);
 
         var x = render.drawText(s, r.x, r.y, end, "[", fill);
         // The initials sit on the fill (bg ink over the chip colour); an unfilled cell would hide them.
@@ -104,7 +104,7 @@ pub const Avatar = struct {
         // The face fill: the per-instance override wins, else the theme accent (the "colored chip" identity).
         const fill_color: Color = self.fill orelse theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
-        const text_rgba = painter.ink(theme, .bg); // inverted: initials in bg color
+        const text_rgba = if (c.style.fg) |f| painter.resolveColor(f, false) else painter.ink(theme, .bg); // inverted: initials in bg color unless the style names an ink
         _ = m; // bevel metrics unused — disc has no bevel frame
 
         // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.

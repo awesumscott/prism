@@ -51,8 +51,6 @@ pub const TimePicker = struct {
     minute: Bound(u8) = Bound(u8).init(0),
     /// Which field is currently active for key input. Reset to `.hour` whenever focus arrives.
     active: Field = .hour,
-    /// Per-instance foreground override.
-    fg: ?Color = null,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
 
@@ -186,7 +184,7 @@ pub const TimePicker = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -226,12 +224,12 @@ pub const TimePicker = struct {
 
         // Sunken value field (left) + the stacked spin buttons (right), NumericUpDown's own affordance.
         const split = painter.spinSplit(r);
-        const inner = painter.sunkenField(split.field, theme, m, .recessed);
+        const inner = painter.sunkenField(split.field, theme, m, c.style.elevationOr(.recessed));
         const bg_rgba = painter.fill(theme, .bg);
         painter.spinAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted time text, active sub-field accent-inked when focused.
-        const base: Color = theme.contentInk(self.fg, false);
+        const base: Color = theme.ink(.{});
         const accent = theme.color(.accent);
         const focused = c.focusLit(painter.ps.host_focused);
         const h_col: Color = if (focused and self.active == .hour) accent else base;

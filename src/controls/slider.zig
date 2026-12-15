@@ -250,7 +250,7 @@ pub const Slider = struct {
         const track_w: u16 = @intCast(g.track_w);
         const thumb = self.thumbCol(track_w);
 
-        const accent = s.theme.color(.accent);
+        const accent = c.style.fg orelse s.theme.color(.accent); // the filled part and the thumb
         const border = s.theme.color(.border);
         const bracket_col: Color = if (c.focusLit(s.host_focused)) accent else border;
 
@@ -288,9 +288,11 @@ pub const Slider = struct {
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
-        const track_rgba = painter.fill(theme, .border);
-        const accent_rgba = painter.fill(theme, .accent);
-        const face_rgba = painter.fill(theme, .bg);
+        // `style.bg` is the track, `style.fg` the filled part and the thumb. The thumb face is the theme bg, unless
+        // the style names a colour: it would then vanish into the track, so it takes that mark ink instead.
+        const track_rgba = painter.resolveColor(c.style.bg orelse theme.color(.border), true);
+        const accent_rgba = painter.resolveColor(c.style.fg orelse theme.color(.accent), true);
+        const face_rgba = if (c.style.hasColors()) painter.resolveColor(theme.color(.fg), true) else painter.fill(theme, .bg);
 
         // 1) The groove: a recessed horizontal track centered vertically, spanning the full width.
         //    Height = a band thick enough to leave an interior past the bevel walls (so the accent fill

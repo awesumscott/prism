@@ -172,7 +172,7 @@ pub const Accordion = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Accordion = @fieldParentPtr("control", c);
         for (self.sections) |*sec| {
-            sec.header_ctrl.render(s);
+            sec.header_ctrl.renderAs(s, c.style); // a part: the accordion's style reaches its headers, not its content
             if (sec.expanded) {
                 const hdr = sec.header_ctrl.rect;
                 const content_y = hdr.y +| hdr.h;
@@ -212,7 +212,7 @@ pub const Accordion = struct {
         if (!self.control.paintEngages(theme)) return;
         _ = rect; // the frames are placed from each section's arranged header/content rects
 
-        const bevel = painter.bevelPairPx(theme, .raised);
+        const bevel = painter.bevelPairPx(theme, c.style.elevationOr(.raised));
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         const bottom = c.rect.y +| c.rect.h;
@@ -253,14 +253,19 @@ pub const Accordion = struct {
     /// +/- expand marker (composed from `fillRect` bars: a horizontal bar always, plus a vertical bar when
     /// collapsed → "+"; just the horizontal → "-") and the section title inked fg (accent when focused).
     /// Engages on the a pixel theme. No-op fallback when not engaged.
-    fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+    fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, base_theme: *const Theme) void {
         const sec = sectionFromHeaderConst(c);
         const painter = PixelPainter.from(painter_opaque);
         // Gate on the pixel theme alone: the pixel dispatcher only reaches a header's `paint` when the
         // Accordion opted into native rendering, and a cell-only theme (`pixel == null`) must no-op (the
         // self-red-team crash case). We do NOT deref the section's `_accordion` back-pointer here — that
         // pointer can dangle when an Accordion is constructed by value (it is null until a `children()` walk seats it).
-        const m = if (theme.pixel) |px| px else return;
+        const m = if (base_theme.pixel) |px| px else return;
+        // The header is a part of the accordion: the accordion's style (read through the seated back-pointer)
+        // reaches it, as `renderAs` does in the cell projection.
+        const owner: core.Style = if (sec._accordion) |a| a.control.style else .{};
+        const themed = owner.themed(base_theme);
+        const theme = &themed;
 
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         if (r.w == 0 or r.h == 0) return;
@@ -268,7 +273,7 @@ pub const Accordion = struct {
         // Raised header strip.
         const bg_rgba = painter.fill(theme, .bg);
         painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
+        const bevel = painter.bevelPairPx(theme, owner.elevationOr(.raised));
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);

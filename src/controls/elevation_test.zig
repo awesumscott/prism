@@ -25,6 +25,18 @@ const TextArea = @import("text_area.zig").TextArea;
 const ComboBox = @import("combo_box.zig").ComboBox;
 const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
 const Console = @import("console.zig").Console;
+const List = @import("list.zig").List;
+const TableView = @import("table_view.zig").TableView;
+const Column = @import("table_view.zig").Column;
+const TreeView = @import("tree_view.zig").TreeView;
+const TreeNode = @import("tree_view.zig").TreeNode;
+const StatusBar = @import("status_bar.zig").StatusBar;
+const CompletionPopup = @import("completion_popup.zig").CompletionPopup;
+const DatePicker = @import("date_picker.zig").DatePicker;
+const TimePicker = @import("time_picker.zig").TimePicker;
+const Tooltip = @import("tooltip.zig").Tooltip;
+const Popup = @import("popup.zig").Popup;
+const ContextMenu = @import("context_menu.zig").ContextMenu;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 const theme = blk: {
@@ -223,5 +235,63 @@ test "style.elevation: ComboBox and NumericUpDown value field" {
         defer flat.deinit(testing.allocator);
         try testing.expectEqual(edge, flat.get(0, 0));
         try testing.expectEqual(edge, flat.get(0, H - 1));
+    }
+}
+
+test "style.elevation: List, TableView, TreeView, StatusBar and CompletionPopup sunken field (S4)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var list = try List.init(aa, &.{ "one", "two" });
+    const cols = [_]Column{.{ .title = "a", .width = 6 }};
+    const trow = [_][]const u8{"x"};
+    var table = try TableView.init(aa, &cols, &.{&trow});
+    var roots = [_]TreeNode{.{ .label = "root" }};
+    var tree = try TreeView.init(aa, &roots);
+    var sb = StatusBar.init(&.{"ready"});
+    var cpop = CompletionPopup.init(&.{ "alpha", "beta" });
+    inline for (.{ &list.control, &table.control, &tree.control, &sb.control, &cpop.control }) |c| {
+        try expectFieldElevation(c, W - 1, H - 1);
+    }
+}
+
+test "style.elevation: DatePicker and TimePicker value field (S4)" {
+    var dp = try DatePicker.init(2026, 12, 14);
+    var tp = TimePicker.init(9, 30);
+    inline for (.{ &dp.control, &tp.control }) |c| {
+        var def = try paintOf(c);
+        defer def.deinit(testing.allocator);
+        try testing.expectEqual(shadow(), def.get(0, 0));
+        c.style.elevation = .raised;
+        var raised = try paintOf(c);
+        defer raised.deinit(testing.allocator);
+        try testing.expectEqual(lit, raised.get(0, 0));
+        c.style.elevation = .flat;
+        var flat = try paintOf(c);
+        defer flat.deinit(testing.allocator);
+        try testing.expectEqual(edge, flat.get(0, 0));
+    }
+}
+
+test "style.elevation: Tooltip, Popup and ContextMenu raised panel (S4)" {
+    var inner = TextBlock.init("x");
+    var tip = Tooltip.init("tip");
+    var pop = Popup.init(&inner.control);
+    var cmenu = ContextMenu.init(&.{.{ .menu_item = .{ .label = "Item" } }});
+    inline for (.{ &tip.control, &pop.control, &cmenu.control }) |c| {
+        var def = try paintOf(c);
+        defer def.deinit(testing.allocator);
+        try testing.expectEqual(lit, def.get(0, 0)); // default raised
+        try testing.expectEqual(shadow(), def.get(W - 1, H - 1));
+        c.style.elevation = .recessed;
+        var rec = try paintOf(c);
+        defer rec.deinit(testing.allocator);
+        try testing.expectEqual(shadow(), rec.get(0, 0));
+        try testing.expectEqual(lit, rec.get(W - 1, H - 1));
+        c.style.elevation = .flat;
+        var flat = try paintOf(c);
+        defer flat.deinit(testing.allocator);
+        try testing.expectEqual(edge, flat.get(0, 0));
+        try testing.expectEqual(edge, flat.get(W - 1, H - 1));
     }
 }

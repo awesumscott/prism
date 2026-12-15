@@ -38,8 +38,6 @@ pub const Pagination = struct {
     /// The page index (0-based, clamped to `[0, idx.count - 1]`) and the page count (always >= 1; written
     /// only by `init` and `setPageCount`), local or read through a bound signal (`bindPage`).
     idx: ClampedIndex,
-    /// Per-instance foreground override. null ⇒ `s.theme.color(.fg)`.
-    fg: ?Color = null,
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
     on_change: ?*const fn (*Control, page: usize, ctx: ?*anyopaque) void = null,
 
@@ -191,7 +189,7 @@ pub const Pagination = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
 
-        const base_fg: Color = s.theme.contentInk(self.fg, false);
+        const base_fg: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const end = r.x +| r.w;
         const cur = self.currentPage();
@@ -245,7 +243,7 @@ pub const Pagination = struct {
 
         const pad = @as(u32, m.fieldInset());
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));
-        const base: Color = theme.contentInk(self.fg, false);
+        const base: Color = theme.ink(.{});
         const base_rgba = painter.resolveColor(base, false);
         const accent_cell: Color = theme.color(.accent);
         const accent_rgba = painter.resolveColor(accent_cell, false);

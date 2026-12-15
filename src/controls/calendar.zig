@@ -101,8 +101,6 @@ pub const Calendar = struct {
     /// the control's own (`day.local`) or read through a bound `Signal(u8)` (`day.sig`). Read it with
     /// `currentDay()`; write it with `setDay`.
     day: Bound(u8) = Bound(u8).init(1),
-    /// Per-instance foreground override. null ⇒ theme fg.
-    fg: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -202,7 +200,7 @@ pub const Calendar = struct {
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
 
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -274,7 +272,7 @@ pub const Calendar = struct {
         }
 
         // 3) Day cells, one grid row below the header. The selected day inks an accent-filled highlight.
-        const base: Color = theme.contentInk(self.fg, false);
+        const base: Color = theme.ink(.{});
         const base_rgba = painter.resolveColor(base, false);
         const accent_rgba = painter.fill(theme, .accent);
         const sel_text = painter.ink(theme, .bg);

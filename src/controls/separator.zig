@@ -66,7 +66,7 @@ pub const Separator = struct {
         const self: *const Separator = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const col = s.theme.color(.border);
+        const col = c.style.fg orelse s.theme.color(.border); // `style.fg` is the rule
         const tier = glyphs.current();
         switch (self.orientation) {
             .horizontal => {
@@ -109,7 +109,7 @@ pub const Separator = struct {
         // The etched groove walls: a shadow (dark) line traced by a lit (light) line — the engraved look.
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
-        const dark = bevel.dark; // calculated shadow groove wall
+        const dark = if (c.style.fg) |f| painter.resolveColor(f, true) else bevel.dark; // calculated shadow groove wall; `style.fg` is the rule
         switch (self.orientation) {
             .horizontal => {
                 // Center the 2px groove in the band; dark line on top, lit line just below it.
