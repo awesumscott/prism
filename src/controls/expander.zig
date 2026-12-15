@@ -32,8 +32,6 @@ pub const Expander = struct {
     content: *Control,
     /// Whether the content is currently visible (expanded).
     expanded: bool = false,
-    /// Per-instance foreground for the header text. null ⇒ theme fg/accent.
-    fg: ?Color = null,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
     /// The header height measure resolved (`nativeControlH`); arrange and paint read it, so the header is the
@@ -139,7 +137,7 @@ pub const Expander = struct {
         if (r.w == 0 or r.h == 0) return;
 
         // Header row: the tier's disclosure arrow (▸/▾ unicode, ►/▼ cp437, > / v ascii7), a space, the title.
-        const hdr_col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
+        const hdr_col: Color = s.theme.ink(.{ .lit = c.focusLit(s.host_focused) });
         disclosure.drawHeader(s, r, self.expanded, self.title, c.mnemonics, hdr_col);
 
         // Content (only when expanded and there's room below the header)
@@ -182,8 +180,7 @@ pub const Expander = struct {
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         const bg_rgba = painter.fill(theme, .bg);
-        const hdr_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
-        const hdr_rgba = painter.resolveColor(hdr_color, false);
+        const hdr_rgba = painter.contentInk(theme, .{ .lit = c.focusLit(painter.ps.host_focused) });
         const marker_rgba = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);

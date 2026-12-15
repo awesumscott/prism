@@ -34,10 +34,8 @@ pub const Card = struct {
     child: *Control,
     /// Optional title shown in the first interior row (empty string = no title row).
     title: []const u8 = "",
-    /// Per-instance border/title color. null ⇒ use the theme's border/fg tokens.
-    fg: ?Color = null,
-    /// Bevel affordance. Default `.raised` — cards are designed to "pop" from the background.
-    elevation: core.Elevation = .raised,
+    // Frame and title colour: `control.style.fg` (null ⇒ the theme's border / fg). Bevel: `control.style.elevation`
+    // (null ⇒ `.raised`, cards are designed to "pop" from the background).
     // Frame inset in layout units, resolved in measure, reused in arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
@@ -102,8 +100,8 @@ pub const Card = struct {
         // inks in ONE uniform color - the `border` token (the `.flat` identity). A top/left-lit vs
         // bottom/right-shadowed box reads as a bug in ASCII and the shadow edge vanished on a black bg.
         // Elevation light/dark is reserved for a future pixel-native renderer.
-        const edge: Color = self.fg orelse s.theme.color(.border);
-        const title_col: Color = s.theme.contentInk(self.fg, false);
+        const edge: Color = c.style.fg orelse s.theme.color(.border);
+        const title_col: Color = s.theme.ink(.{});
         frame_glyphs.drawFrame(s, r, currentGlyphs(), edge, .default);
 
         // Optional title row (one row below the top border)
@@ -146,18 +144,17 @@ pub const Card = struct {
 
         // 2) The frame. An explicit fg override forces a single-color frame; otherwise the theme resolves
         //    lit/shadow for the card's elevation (default `.raised` ⇒ convex; `.flat` ⇒ the plain border).
-        if (self.fg) |fg| {
+        if (c.style.fg) |fg| {
             const edge = painter.resolveColor(fg, false);
             painter.bevelFrame(r, edge, edge, m.bevel_width);
         } else {
-            const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated
+            const bv = painter.bevelPairPx(theme, c.style.elevationOr(.raised)); // lit from bevel_light, shadow calculated
             painter.bevelFrame(r, bv.light, bv.dark, m.bevel_width);
         }
 
         // 3) The optional title, inked just inside the top-left of the face (in fg, or the override).
         if (self.title.len != 0) {
-            const title_col = theme.contentInk(self.fg, false);
-            const title_rgba = painter.resolveColor(title_col, false);
+            const title_rgba = painter.contentInk(theme, .{});
             const pad = @as(u32, m.fieldInset());
             painter.drawText(r.x +| pad, r.y +| pad, self.title, title_rgba, face);
         }
@@ -217,7 +214,7 @@ test "Card: render draws corners and title in ascii7" {
     var tb = TextBlock.init("body");
     var card = Card.init("Hi", &tb.control);
     // Flat elevation for predictable corner color
-    card.elevation = .flat;
+    card.control.style.elevation = .flat;
     _ = card.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     card.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
     var s = try Surface.init(testing.allocator, 20, 10);

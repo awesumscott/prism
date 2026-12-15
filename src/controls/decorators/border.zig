@@ -29,13 +29,11 @@ pub const Border = struct {
 
     control: Control,
     child: *Control,
-    fg: Color = .default,
-    /// Bevel affordance (Enix's theming.md's elevation), read by the NATIVE paint only. `.flat` (the default) draws
-    /// the etched groove; `.raised`/`.recessed` draw a bevel with the top/left edge lit and the bottom/right shadowed
-    /// (inverted for recessed). The cell frame ignores it: it inks in ONE color (the `border` token), because a
-    /// two-tone box reads as a bug in ASCII. An explicit `fg` override still wins in both (a single-color frame).
-    /// Per-control by design (the red-team verdict): only bevel-drawers carry it.
-    elevation: core.Elevation = .flat,
+    // Frame colour: `control.style.fg` (null ⇒ the `border` token); a set one forces a single-colour frame in both
+    // projections. Bevel: `control.style.elevation`, read by the NATIVE paint only. `.flat` (the default) draws
+    // the etched groove; `.raised`/`.recessed` draw a bevel with the top/left edge lit and the bottom/right shadowed
+    // (inverted for recessed). The cell frame ignores it: it inks in ONE color (the `border` token), because a
+    // two-tone box reads as a bug in ASCII.
     /// Line weight. A GUI backend reads it as a numeric stroke width; on the terminal it selects single
     /// (`1`, the `┌─│` box) vs double (`≥2`, the `╔═║` box). The fallback is 7-bit ASCII `+ - |`, which
     /// has no box-drawing, so single/double collapse there. (Box-drawing also exists in CP437/8-bit
@@ -87,8 +85,7 @@ pub const Border = struct {
         // `border` token (visible borders are the ruled identity). Cell/ASCII projection: the whole frame inks in
         // ONE uniform color, whatever `elevation` says — a top/left-lit vs bottom/right-shadowed box reads as a bug
         // in ASCII, and the shadow edges vanished on a black bg (bevel_dark==bg). Elevation is native-paint only.
-        const explicit = self.fg != .default;
-        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
+        const edge: Color = c.style.fg orelse s.theme.color(.border);
         frame_glyphs.drawFrame(s, r, g, edge, .default);
         self.child.render(s);
     }
@@ -110,7 +107,6 @@ pub const Border = struct {
     /// clipped inside this frame's rect. So a native Border around a cell TextBlock paints the frame AND the
     /// text shows in the interior (the S1-gap S6/S9 flagged, closed by the mixed-subtree recursion).
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
-        const self: *const Border = @fieldParentPtr("control", c);
         // cell-only theme / opt-out / zero-area ⇒ CellAdapter fallback owns it.
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
         const painter = pc.painter;
@@ -118,12 +114,13 @@ pub const Border = struct {
         const r = pc.r;
         // An explicit per-instance fg override forces a single-color frame (the escape hatch) — paint it as a
         // uniform bevel (both edges the override) so the override still wins in the native projection too.
-        if (self.fg != .default) {
-            const edge = painter.resolveColor(self.fg, false);
+        if (c.style.fg) |fg| {
+            const edge = painter.resolveColor(fg, false);
             painter.bevelFrame(r, edge, edge, m.bevel_width);
             return;
         }
-        switch (self.elevation) {
+        const elevation = c.style.elevationOr(.flat);
+        switch (elevation) {
             .flat => {
                 // Etched groove: the engraved single-line frame (EDGE_ETCHED). Lit = the lit bevel token,
                 // shadow = the shadow token, so the groove reads as engraved against the bg.
@@ -133,7 +130,7 @@ pub const Border = struct {
             .raised, .recessed => {
                 // The theme resolves which token is lit vs shadow for this elevation; bevelFrame places arg1
                 // on top/left, arg2 on bottom/right — so one call reads convex (raised) or concave (recessed).
-                const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated; .recessed swaps
+                const bv = painter.bevelPairPx(theme, elevation); // lit from bevel_light, shadow calculated; .recessed swaps
                 painter.bevelFrame(r, bv.light, bv.dark, m.bevel_width);
             },
         }
@@ -227,7 +224,7 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
     defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
-    bd.elevation = .raised; // elevation no longer recolors the cell frame
+    bd.control.style.elevation = .raised; // elevation no longer recolors the cell frame
     var s = try renderBox(&bd, testing.allocator); // default theme: border=green
     defer s.deinit(testing.allocator);
     const right = s.w - 1;
@@ -241,7 +238,7 @@ test "Border: cell frame is uniform — all edges ink the `border` token, elevat
     try testing.expectEqual(border, s.at(1, bottom).fg); // bottom edge
     try testing.expectEqual(border, s.at(right, 1).fg); // right edge
     // .recessed yields the IDENTICAL frame (elevation doesn't recolor the cell projection).
-    bd.elevation = .recessed;
+    bd.control.style.elevation = .recessed;
     var s2 = try renderBox(&bd, testing.allocator);
     defer s2.deinit(testing.allocator);
     try testing.expectEqual(border, s2.at(0, 0).fg); // ┌ tl unchanged
@@ -253,7 +250,7 @@ test "Border: theme swap drives the frame — each preset inks its own `border` 
     defer restore.restore();
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
-    bd.elevation = .raised;
+    bd.control.style.elevation = .raised;
     const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
     // Two presets with DISTINCT `border` tokens: the cell frame carries each preset's border, proving the
@@ -337,7 +334,7 @@ test "Border native paint: .raised draws a convex bevel — lit top/left, shadow
     var ps = try PixelSurface.init(testing.allocator, 32, 24);
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control);
-    bd.elevation = .raised;
+    bd.control.style.elevation = .raised;
     paintBorderNative(&bd, &ps, 32, 24);
     try testing.expectEqual(pxt.rgbaOf(.cyan, false), ps.get(0, 0)); // top/left lit (bevel_light)
     try testing.expectEqual(pixel_surface.shade(pxt.rgbaOf(.cyan, false), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow

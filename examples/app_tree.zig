@@ -103,7 +103,7 @@ pub const App = struct {
         self.stack_kids = .{ &self.title.control, &self.grid.control };
         self.stack = prism.StackPanel.init(&self.stack_kids);
         self.border = prism.Border.init(&self.stack.control);
-        self.border.fg = .blue;
+        self.border.control.style.fg = .blue;
 
         self.focus_items = .{ &self.btn_save.control, &self.btn_del.control, &self.cb_wrap.control };
     }

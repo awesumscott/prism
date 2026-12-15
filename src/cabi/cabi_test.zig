@@ -918,6 +918,23 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
 }
 
+test "cabi: prism_border_set_fg / prism_radiobutton_set_fg write the control's style.fg; 0 unsets" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const child = generated.prism_textblock_new(t, "y", 1).?;
+    const border = generated.prism_border_new(t, child).?;
+    const group = cabi.prism_signal_u32_new(t, 0).?;
+    const radio = generated.prism_radiobutton_new(t, "A", 1, 0, group).?;
+    inline for (.{ border, radio }, .{ &generated.prism_border_set_fg, &generated.prism_radiobutton_set_fg }) |h, set| {
+        const ctl = cabi.nodeOf(h).?.control();
+        try testing.expectEqual(PRISM_OK, set(h, @backingInt(prism.Color.blue)));
+        try testing.expectEqual(@as(?prism.Color, .blue), ctl.style.fg);
+        try testing.expectEqual(PRISM_OK, set(h, 0));
+        try testing.expectEqual(@as(?prism.Color, null), ctl.style.fg);
+    }
+}
+
 test "cabi: prism_signal_str_get reads back the current value" {
     var tree = ts.tree();
     defer tree.deinit();

@@ -23,7 +23,6 @@ const CapSet = core.CapSet;
 pub const Button = struct {
     control: Control,
     label: []const u8,
-    fg: ?Color = null,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
     /// Optional prism `Theme` override for the native-widget draw path. When set, a native backend that
     /// supports owner-draw (win32 BS_OWNERDRAW + WM_DRAWITEM) paints the button using this theme's color
@@ -88,17 +87,16 @@ pub const Button = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         // Theme-resolved: focus cue → the theme's accent (diff-visible); otherwise the theme's fg —
-        // unless this button carries an explicit per-instance `fg` override (set).
-        const base: Color = s.theme.contentInk(self.fg, false);
-        // Precedence: focus (accent) wins, then pointer-hover (the theme's hover token), then base
-        // fg/override. `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
-        const col: Color = if (c.focusLit(s.host_focused)) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
+        // unless this button carries a `style.fg` (which arrives as the theme's `fg`).
+        // Precedence (`Theme.ink`): focus (accent) wins, then pointer-hover (the theme's hover token), then fg.
+        // `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
+        const col: Color = s.theme.ink(.{ .lit = c.focusLit(s.host_focused), .hovered = c.sem_state.hovered });
         // The bracket chrome carries the bevel (a one-row button has no box frame). On the cell/ASCII
         // projection both brackets ink in ONE uniform color (`theme.bevelCell`) — a left/right bracket in
         // different colours only reads as a bug, and the old `trail = bevel_dark` vanished on a black bg.
         // An explicit `fg` override forces both to it (the escape hatch). The label always inks `col`
         // (fg/accent) — content, not a bevel edge. (Elevation light/dark is reserved for a pixel renderer.)
-        const edge: Color = self.fg orelse s.theme.bevelCell();
+        const edge: Color = c.style.fg orelse s.theme.bevelCell();
         var x = render.drawText(s, r.x, r.y, end, "[ ", edge);
         x = render.drawLabel(s, x, r.y, end, self.label, c.mnemonics, col);
         _ = render.drawText(s, x, r.y, end, " ]", edge);
@@ -125,7 +123,7 @@ pub const Button = struct {
         const r = pc.r;
 
         const pressed = c.sem_state.checked; // a momentary "armed/pressed" affordance rides `checked`
-        const elevation: core.Elevation = if (pressed) .recessed else .raised;
+        const elevation: core.Elevation = if (pressed) .recessed else c.style.elevationOr(.raised);
         // S3 `Theme.bevel(elevation)` ALREADY resolves which token reads as lit vs shadowed for this
         // elevation (`.recessed` swaps bevel_light/bevel_dark). So `bv.light` is the color to place on the
         // TOP/LEFT edges and `bv.dark` on BOTTOM/RIGHT — for BOTH elevations — via the plain `bevelFrame`
@@ -145,7 +143,8 @@ pub const Button = struct {
         //    flips the ramp so the face reads concave. Drawn first so the bevel + label sit on top.
         const bg_rgba = painter.fill(theme, .bg);
         // Hover tints the LIT stop (the face's bright end) toward the theme's `hover` role; pressed wins.
-        const lit_stop = pixel_surface.hoverFace(c, painter, theme, m, light, pressed);
+        // An explicit `style.bg` is the face colour itself: no sheen toward the lit token, so both stops are it.
+        const lit_stop = pixel_surface.hoverFace(c, painter, theme, m, if (c.style.bg != null) bg_rgba else light, pressed);
         const face_top = if (pressed) bg_rgba else lit_stop;
         const face_bot = if (pressed) lit_stop else bg_rgba;
         painter.gradientFill(r, face_top, face_bot, .vertical);
@@ -159,8 +158,7 @@ pub const Button = struct {
         //    matching the cell render's precedence). Text via the painter's font metrics: a
         //    self-contained path needing no caller-owned atlas. (Swapping in `drawTextProportional` for the
         //    proportional look is a later refinement once a Button carries/derives an atlas — see S8/adoption.)
-        const label_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
-        const label_rgba = painter.resolveColor(label_color, false);
+        const label_rgba = painter.contentInk(theme, .{ .lit = c.focusLit(painter.ps.host_focused) });
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.labelWidth(self.label, c.mnemonics));
         // Center within the inner face (inset by the bevel + the theme's control padding). A press nudges
@@ -283,7 +281,7 @@ test "Button: cell bevel is uniform — both brackets ink bevel_light (the ']'-i
 
 test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
     var b = Button.init("Go", &.{});
-    b.fg = .red; // explicit override (set) wins over the theme's fg
+    b.control.style.fg = .red; // explicit override (set) wins over the theme's fg
     var s = try Surface.init(testing.allocator, 6, 1);
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);

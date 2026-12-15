@@ -398,7 +398,7 @@ pub const GalleryView = struct {
         }
         self.outer = prism.StackPanel.init(self.outer_kids[0..self.outer_n]);
         self.border = prism.Border.init(&self.outer.control);
-        self.border.fg = .blue;
+        self.border.control.style.fg = .blue;
 
         // focus ring
         self.focus_n = 0;

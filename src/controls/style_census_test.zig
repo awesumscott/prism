@@ -128,10 +128,8 @@ fn census(c: *Control, cw: u16, ch: u16, pw: u16, ph: u16) !Seen {
 /// colour in both projections.
 const Gap = struct { name: []const u8, why: []const u8 };
 const known_gaps = [_]Gap{
-    .{ .name = "Tag", .why = "pixel ink from border/accent" },
     .{ .name = "Badge", .why = "fixed chip colour" },
     .{ .name = "Stepper", .why = "pixel ink from border/accent" },
-    .{ .name = "Button", .why = "pixel face ignores style.bg" },
     .{ .name = "ProgressBar", .why = "cell and pixel fill/frame ink not fg" },
     .{ .name = "Spinner", .why = "pixel glyph ink not fg" },
     .{ .name = "Separator", .why = "line ink from border, not fg" },
@@ -152,7 +150,6 @@ const known_gaps = [_]Gap{
     .{ .name = "CompletionPopup", .why = "cell candidate ink not fg" },
     .{ .name = "RichText", .why = "runs carry their own colours; unstyled cell ink left default" },
     .{ .name = "Repl", .why = "cell output ink left default, not fg" },
-    .{ .name = "Border", .why = "frame ink from border, not fg" },
 };
 
 var failures: usize = 0;
