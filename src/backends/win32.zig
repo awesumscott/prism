@@ -3114,7 +3114,7 @@ pub const Window = struct {
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
-    prev_radio: bool = false, // realize-walk state: was the previous HWND-creating widget a radio? (WS_GROUP)
+    prev_radio: ?*const anyopaque = null, // realize-walk state: the previous HWND-creating widget's radio group key, null for a non-radio (WS_GROUP)
     /// Tab-page index being realized during `realizeTabPages` (−1 = not inside a tab-page subtree). When
     /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
     /// show/hide page groups instead of destroying + recreating the whole widget set.
@@ -3364,7 +3364,7 @@ pub const Window = struct {
         self.teardownRealization();
         self.root = root;
         self.pointer = .{ .synth_context = false }; // a replaced tree's controls are not ours to deliver a leave into
-        self.prev_radio = false;
+        self.prev_radio = null;
         _ = SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
         // LayoutContext carries a pointer to `self.measure_ctx`, so each window measures with its
@@ -3469,7 +3469,7 @@ pub const Window = struct {
 
     /// Project `c` and its subtree into native children of `parent` (the top-level window, a popup shell, a rebar or a scroll host).
     fn realize(self: *Window, parent: HWND, c: *prism.Control) RealizeError!void {
-        // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
+        // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
         if (c.nativeWidget()) |spec| {
@@ -3492,9 +3492,9 @@ pub const Window = struct {
             try self.reserve(realize_plan.slotsNeeded(spec.kind(), if (spec.kind() == .toolbar) c.vtable.children(c) else &.{}, spec.items()));
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
-            // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
-            // one. This groups by ADJACENCY in realize order, so two logical groups realized as neighbours would merge; the robust fix is driving
-            // each radio's BM_SETCHECK from its group Signal in `sync()` (every radio `.subscribe()`d to the group; init does not auto-subscribe).
+            // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on a radio whose group key differs from the previous
+            // HWND-creating widget's (`prev_radio`, null for a non-radio) and on the first NON-radio after a run. A run is therefore one
+            // group key, so two groups realized as neighbours are two runs.
             var style = mapped[1];
             // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
             // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
@@ -3519,9 +3519,10 @@ pub const Window = struct {
                 style = (style & ~WS_STYLE_MASK) | w32.WS_CHILD | w32.WS_VISIBLE | w32.BS_OWNERDRAW;
             }
             if (spec.kind() == .radio) {
-                if (self.prev_radio) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
+                const key = (if (c.vtable.radioGroup) |f| f(c) else null);
+                if (key != null and self.prev_radio == key) style &= ~w32.WS_GROUP; // a continuing radio is NOT a group boundary
                 // a run-opening radio keeps the WS_GROUP already in its mapped style
-            } else if (self.prev_radio) {
+            } else if (self.prev_radio != null) {
                 style |= w32.WS_GROUP; // first control after a radio run closes the group
             }
             // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer. Invalid
@@ -3532,8 +3533,11 @@ pub const Window = struct {
             defer if (caption_crlf) |cr| cr.deinit(std.heap.page_allocator);
             const text_w = try wide_mod.Wide.initOrEmpty(&buf, if (caption_crlf) |cr| cr.s else spec.editText(), std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
+            // A group box paints its frame and caption over its members' rect: WS_EX_TRANSPARENT, so what it overlays is not clipped away
+            // and it answers HTTRANSPARENT, and it stays above them in z-order (see `realize_plan.clipsSiblings`).
+            const ex_style: DWORD = if (spec.kind() == .group) w32.WS_EX_TRANSPARENT else 0;
             const child = CreateWindowExW(
-                0,
+                ex_style,
                 mapped[0],
                 text_w.z.ptr,
                 style,
@@ -3667,7 +3671,7 @@ pub const Window = struct {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
                         self.record(.{ .control = c, .hwnd = child, .kind = spec.kind(), .tab_page = self.realize_tab_page });
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                 } else if (spec.kind() == .toolbar) {
                     // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
@@ -3700,7 +3704,7 @@ pub const Window = struct {
                         if (!realize_plan.toolbarButton(tb_child, label)) continue;
                         self.record(.{ .control = tb_child, .hwnd = child, .kind = .toolbar, .role = .{ .shares_hwnd_with = bar_idx }, .tab_page = self.realize_tab_page });
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
@@ -3724,7 +3728,7 @@ pub const Window = struct {
                         insertRebarBand(child, bar_hwnd, if (ci < spec.items().len) spec.items()[ci] else "", dpi);
                     }
                     self.tagHosted(n_before, .rebar);
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     return; // children already realized above; skip the standard recursion
                 } else if (spec.kind() == .scrollviewer) {
                     // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
@@ -3756,7 +3760,7 @@ pub const Window = struct {
                     if (svp.scroll_x != 0 or svp.scroll_y != 0 or shape == .self_scrolling) {
                         self.repositionScrollChildren(child, svp.scroll_x, svp.scroll_y);
                     }
-                    self.prev_radio = false;
+                    self.prev_radio = null;
                     return; // children already realized above; skip the standard trailing recursion
                 } else {
                     {
@@ -3783,7 +3787,7 @@ pub const Window = struct {
                         });
                     }
                     if (spec.kind() == .listbox) self.hookListPaging(child);
-                    self.prev_radio = (spec.kind() == .radio); // track for the next widget's WS_GROUP decision
+                    self.prev_radio = if (spec.kind() == .radio) (if (c.vtable.radioGroup) |f| f(c) else null) else null; // the next widget's WS_GROUP decision reads it
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
@@ -3814,7 +3818,7 @@ pub const Window = struct {
     }
 
     /// Put `hwnd` at the bottom of its parent's z-order. A later-created child is created BELOW the earlier ones (verified on
-    /// Windows 2026-12-03: the first-created child is `GetWindow(parent, GW_CHILD)`), so a tab or group box realized before
+    /// Windows 2026-12-03: the first-created child is `GetWindow(parent, GW_CHILD)`), so a tab realized before
     /// its page widgets sits ABOVE them, and its `WS_CLIPSIBLINGS` (which clips only siblings above it) excluded nothing: its
     /// paint, and every hot-track repaint of a tab, covered them. Called once its subtree is realized, so the widgets inside
     /// its rect are above it and its own paint is clipped around them. Z-order is paint order only here; prism's focus
@@ -10400,4 +10404,205 @@ test "uia: a hosted radio group is a Group holding the radios, which carry posit
     try testing.expectEqualStrings("", after[1].nameStr());
     try testing.expectEqual(@as(i32, 50013), after[2].ctype);
     try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // positions stay group-wide without a host
+}
+
+// -- G4 (01M9VJ860): the group box stays ABOVE its members; WS_GROUP follows the group key --
+
+/// The client area of `h` as the OS paints it for the top-level window (`PrintWindow`, full content), `0x00RRGGBB` per pixel, top-down.
+fn vCaptureClient(alloc: std.mem.Allocator, h: HWND, w_out: *i32) ![]u32 {
+    var cr: RECT = undefined;
+    _ = GetClientRect(h, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return error.EmptyClient;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, w32.DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    if (PrintWindow(h, mem, w32.PW_CLIENTONLY | w32.PW_RENDERFULLCONTENT) == 0) return error.PrintWindowFailed;
+    const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    w_out.* = cw;
+    return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
+}
+
+/// Pixels in `r` (client px) that are dark ink (text, glyphs, frame lines), not the face or a white page.
+fn vDarkInk(px: []const u32, stride: i32, r: prism.Rect) usize {
+    var n: usize = 0;
+    var y: i32 = r.y;
+    while (y < r.y + @as(i32, r.h)) : (y += 1) {
+        var x: i32 = r.x;
+        while (x < r.x + @as(i32, r.w)) : (x += 1) {
+            const p = px[@intCast(y * stride + x)];
+            const sum = ((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF);
+            if (sum < 3 * 120) n += 1;
+        }
+    }
+    return n;
+}
+
+/// Repaint `h` now, as a hot-track hover or a theme change would.
+fn vRepaint(h: HWND) void {
+    _ = RedrawWindow(h, null, null, w32.RDW_INVALIDATE | w32.RDW_ERASE | w32.RDW_UPDATENOW);
+}
+
+/// NVDA's `findGroupboxObject`, restated: walk `GW_HWNDPREV` from `ctl` for a visible BUTTON with the group box style whose
+/// window rect contains `ctl`'s. Returns its window text length (the title) through `title_out`.
+fn vFindGroupbox(ctl: HWND, title_out: []u8) ?HWND {
+    var h = GetWindow(ctl, w32.GW_HWNDPREV);
+    var cr: RECT = undefined;
+    _ = GetWindowRect(ctl, &cr);
+    while (h != null) : (h = GetWindow(h, w32.GW_HWNDPREV)) {
+        var cls: [16]u16 = undefined;
+        const n = GetClassNameW(h, &cls, cls.len);
+        if (n != 6 or !std.mem.eql(u16, cls[0..6], std.unicode.utf8ToUtf16LeStringLiteral("Button"))) continue;
+        const style: u64 = @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE));
+        if (style & 0xF != w32.BS_GROUPBOX or style & w32.WS_VISIBLE == 0) continue;
+        var gr: RECT = undefined;
+        _ = GetWindowRect(h, &gr);
+        if (gr.left > cr.left or gr.top > cr.top or gr.right < cr.right or gr.bottom < cr.bottom) continue;
+        var tw: [64]u16 = undefined;
+        const tn: usize = @intCast(GetWindowTextW(h, &tw, tw.len));
+        var i: usize = 0;
+        while (i < tn and i < title_out.len) : (i += 1) title_out[i] = @intCast(tw[i]);
+        if (tn < title_out.len) title_out[tn] = 0;
+        return h;
+    }
+    return null;
+}
+
+test "group box z-order: from each radio inside a GroupBox the GW_HWNDPREV walk finds the group box, whose title is the caption (G4, NVDA's lookup)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("Size", &stack.control);
+    var w = try Window.open("verify group order", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&gb.control);
+    const gh = verifyLabelHwnd(&w, &gb.control);
+    try testing.expect(gh != null);
+    for ([_]*prism.Control{ &r0.control, &r1.control }) |rc| {
+        const rh = verifyLabelHwnd(&w, rc);
+        try testing.expect(rh != null);
+        var title: [16]u8 = @splat(0);
+        const found = vFindGroupbox(rh, &title);
+        try testing.expect(found != null);
+        try testing.expect(found.? == gh);
+        try testing.expectEqualStrings("Size", std.mem.sliceTo(&title, 0));
+    }
+}
+
+test "group box paint: radios and a TabControl inside a GroupBox show their pixels; the tab stays below its pages (G4, the 01M8X8EN2 probe turned over)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rk = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rk);
+    var rbox = prism.GroupBox.init("Size", &rstack.control);
+    var page = prism.TextBlock.init("page label");
+    const pages = [_]prism.TabPage{.{ .title = "One", .content = &page.control }};
+    var tc = prism.TabControl.init(&pages);
+    var tbox = prism.GroupBox.init("Tabs", &tc.control);
+    var ck = [_]*prism.Control{ &rbox.control, &tbox.control };
+    var root = prism.StackPanel.init(&ck);
+    var w = try Window.open("verify group paint", 500, 500);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&root.control);
+    w.sync();
+    vPump(100);
+    const rb = verifyLabelHwnd(&w, &rbox.control);
+    const tb = verifyLabelHwnd(&w, &tbox.control);
+    const tab_h = verifyLabelHwnd(&w, &tc.control);
+    const page_h = verifyLabelHwnd(&w, &page.control);
+    try testing.expect(rb != null and tb != null and tab_h != null and page_h != null);
+    // The group is above its children; the tab is still below its pages.
+    try testing.expect(verifyAbove(w.hwnd, tb, tab_h));
+    try testing.expect(verifyAbove(w.hwnd, page_h, tab_h));
+    // Repaint the boxes (and the tab, as a hot-track hover does) THEN read what is on the window.
+    vRepaint(rb);
+    vRepaint(tb);
+    vRepaint(tab_h);
+    vPump(50);
+    var stride: i32 = 0;
+    const px = try vCaptureClient(testing.allocator, w.hwnd, &stride);
+    defer testing.allocator.free(px);
+    try testing.expect(vDarkInk(px, stride, r0.control.rect) > 0);
+    try testing.expect(vDarkInk(px, stride, r1.control.rect) > 0);
+    var strip = tc.control.rect; // the strip alone: the page's label sits in the rest of the tab's rect
+    strip.h = @min(strip.h, tc.strip_h);
+    try testing.expect(vDarkInk(px, stride, strip) > 0); // the strip's "One"
+    try testing.expect(vDarkInk(px, stride, page.control.rect) > 0); // and its page
+}
+
+test "group box hit test: the group box answers HTTRANSPARENT and a point inside a radio reaches the radio (G4)" {
+    var sig = @import("prism").Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var kids = [_]*prism.Control{ &r0.control, &r1.control };
+    var stack = prism.StackPanel.init(&kids);
+    var gb = prism.GroupBox.init("Size", &stack.control);
+    var w = try Window.open("verify group hit", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&gb.control);
+    vPump(100);
+    const gh = verifyLabelHwnd(&w, &gb.control);
+    const rh = verifyLabelHwnd(&w, &r1.control);
+    try testing.expect(gh != null and rh != null);
+    var rr: RECT = undefined;
+    _ = GetWindowRect(rh, &rr);
+    const pt = POINT{ .x = rr.left + 4, .y = @divTrunc(rr.top + rr.bottom, 2) };
+    const lp: LPARAM = @bitCast((@as(isize, pt.y) << 16) | (@as(isize, pt.x) & 0xFFFF));
+    try testing.expectEqual(@as(LRESULT, w32.HTTRANSPARENT), SendMessageW(gh, w32.WM_NCHITTEST, 0, lp));
+    // The screen hit test is only meaningful while our window is what the desktop shows at the point: on a locked desktop the lock
+    // screen answers instead, and the HTTRANSPARENT answer above is the whole measurement.
+    const hit = WindowFromPoint(pt);
+    if (hit != null and GetAncestor(hit, w32.GA_ROOT) == w.hwnd) try testing.expect(hit == rh);
+}
+
+test "WS_GROUP follows the group key: two radio groups realized back to back each open a run, and a non-radio after a run closes it (G4)" {
+    var sa = @import("prism").Signal(usize).init(0);
+    var sb = @import("prism").Signal(usize).init(0);
+    var a0 = prism.RadioButton.init("A0", 0, &sa);
+    var a1 = prism.RadioButton.init("A1", 1, &sa);
+    var b0 = prism.RadioButton.init("B0", 0, &sb);
+    var b1 = prism.RadioButton.init("B1", 1, &sb);
+    var after = prism.TextBlock.init("after");
+    var kids = [_]*prism.Control{ &a0.control, &a1.control, &b0.control, &b1.control, &after.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify ws_group", 400, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const want = [_]struct { c: *prism.Control, grp: bool }{
+        .{ .c = &a0.control, .grp = true },
+        .{ .c = &a1.control, .grp = false },
+        .{ .c = &b0.control, .grp = true },
+        .{ .c = &b1.control, .grp = false },
+        .{ .c = &after.control, .grp = true },
+    };
+    for (want) |wt| {
+        const h = verifyLabelHwnd(&w, wt.c);
+        try testing.expect(h != null);
+        const style: u64 = @bitCast(GetWindowLongPtrW(h, w32.GWL_STYLE));
+        try testing.expectEqual(wt.grp, style & w32.WS_GROUP != 0);
+    }
 }

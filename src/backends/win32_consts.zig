@@ -76,6 +76,9 @@ pub const WM_MENUSELECT: u32 = 0x011F; // (winuser.h = 287) — the menu cursor 
 pub const SW_SHOWNA: i32 = 8; // ShowWindow: show WITHOUT activating — a non-activating overlay surface (§3a item 3)
 pub const WM_MOUSEACTIVATE: u32 = 0x0021; // asked before a click activates a window; MA_NOACTIVATE refuses
 pub const MA_NOACTIVATE: isize = 3; // "don't activate, and do deliver the click"
+pub const WS_EX_TRANSPARENT: u32 = 0x00000020; // painted AFTER the siblings beneath it, which are not clipped out of its paint (winuser.h)
+pub const HTTRANSPARENT: isize = -1; // WM_NCHITTEST answer: the hit falls through to the window beneath
+pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WS_EX_NOACTIVATE: u32 = 0x08000000; // the window never takes foreground activation (winuser.h)
 pub const WM_APP: u32 = 0x8000;
 pub const WM_ACTIVATE: u32 = 0x0006; // an owned popup shell losing/gaining activation (dismiss-on-focus-loss)
@@ -314,6 +317,7 @@ pub const TB_GETBUTTONTEXTW: u32 = WM_USER + 75; // commctrl.h
 pub const RB_GETBANDCOUNT: u32 = WM_USER + 12; // 0x040C (probe-only; verified against commctrl.h)
 pub const GW_HWNDNEXT: u32 = 2;
 pub const GW_CHILD: u32 = 5; // the TOPMOST child
+pub const GW_HWNDPREV: u32 = 3; // the sibling ABOVE (earlier in z-order): the walk a screen reader's group box lookup makes
 pub const LVM_GETSUBITEMRECT: u32 = LVM_FIRST + 56; // 0x1038 — RECT.left = LVIR_*, RECT.top = the subitem
 pub const PM_REMOVE: u32 = 1;
 pub const GWL_EXSTYLE: i32 = -20;

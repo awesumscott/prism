@@ -56,12 +56,14 @@ pub fn descendsIntoChildren(kind: WidgetKind) bool {
 /// hover, so without the flag the labels vanish until each is hovered (01M8X8EN2). The clip excludes only
 /// siblings ABOVE it in z-order, and a later-created child is created BELOW the earlier ones, so the flag
 /// alone does nothing for pages created after their tab: `Window.realize` also sinks every kind this
-/// answers true for to the bottom once its subtree exists (`sinkBelowSiblings`). A group box's children
-/// likewise overlay its rect. The switch has NO `else`: a new kind forces the decision.
+/// answers true for to the bottom once its subtree exists (`sinkBelowSiblings`). A `.group` answers false: a group box
+/// overlays its members too, but it must stay ABOVE them in z-order (a screen reader finds a control's group box by walking
+/// `GW_HWNDPREV` from it; 01M9VJ860), so it is created `WS_EX_TRANSPARENT` instead (siblings beneath it are not clipped out of
+/// its paint, and it answers `HTTRANSPARENT`) and is never sunk. The switch has NO `else`: a new kind forces the decision.
 pub fn clipsSiblings(kind: WidgetKind) bool {
     return switch (kind) {
-        .tab, .group => true,
-        .table, .tree, .listbox, .combo, .statusbar, .completion_list => false,
+        .tab => true,
+        .table, .group, .tree, .listbox, .combo, .statusbar, .completion_list => false,
         .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => false,
         .scrollviewer, .rebar, .toolbar => false,
         .context_menu, .flyout_popup, .tooltip => false,
@@ -126,10 +128,10 @@ const testing = std.testing;
 
 test "clipsSiblings: exactly the kinds whose rect is overlapped by sibling widgets" {
     try testing.expect(clipsSiblings(.tab));
-    try testing.expect(clipsSiblings(.group));
+    try testing.expect(!clipsSiblings(.group)); // the group box stays above its members (01M9VJ860)
     inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
-        if (k != .tab and k != .group) try testing.expect(!clipsSiblings(k));
+        if (k != .tab) try testing.expect(!clipsSiblings(k));
     }
 }
 
