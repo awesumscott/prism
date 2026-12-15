@@ -1469,35 +1469,38 @@ const FakeHost = struct {
     }
 };
 
-test "uia: a pattern object held across a change refuses once its node is a tomb or no longer offers the pattern, and nothing runs" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest; // runs in the win32-verify binary; a host build has no UI Automation to link
-    var dummy: u8 = 0;
-    const isl = Island.create(null, .{ .ctx = &dummy, .build = FakeHost.build, .act = FakeHost.doit, .focus = FakeHost.focus, .listening = FakeHost.none }) orelse return error.OutOfMemory;
-    defer isl.unref();
-    defer isl.disconnect();
-    FakeHost.mode = .live;
-    FakeHost.acted = 0;
-    const prov = Provider.create(isl, 0x1001) orelse return error.OutOfMemory;
-    defer _ = prov.unref();
-    const pat = newPattern(prov, .toggle) orelse return error.NoPattern;
-    defer _ = patRelease(pat);
-    // live: the call acts
-    try testing.expectEqual(com.S_OK, toggleToggle(pat));
-    try testing.expectEqual(@as(u32, 1), FakeHost.acted);
-    // the node becomes a tomb: refused, nothing runs
-    FakeHost.mode = .tomb;
-    isl.dirty = true;
-    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleToggle(pat));
-    var st: i32 = 0;
-    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleState(pat, &st));
-    // the node is the same key but a plain group now: the toggle is gone, the call is denied
-    FakeHost.mode = .plain_group;
-    isl.dirty = true;
-    try testing.expectEqual(com.E_ACCESSDENIED, toggleToggle(pat));
-    try testing.expectEqual(@as(u32, 1), FakeHost.acted);
-    // and back: the same object works again (the node is live and offers toggle)
-    FakeHost.mode = .live;
-    isl.dirty = true;
-    try testing.expectEqual(com.S_OK, toggleToggle(pat));
-    try testing.expectEqual(@as(u32, 2), FakeHost.acted);
-}
+/// Windows-only provider tests: they need the UI Automation externs, so only the win32-verify binary references
+/// this container (`win32.zig`'s test block); a host build of this file never compiles them.
+pub const windows_only_tests = struct {
+    test "uia: a pattern object held across a change refuses once its node is a tomb or no longer offers the pattern, and nothing runs" {
+        var dummy: u8 = 0;
+        const isl = Island.create(null, .{ .ctx = &dummy, .build = FakeHost.build, .act = FakeHost.doit, .focus = FakeHost.focus, .listening = FakeHost.none }) orelse return error.OutOfMemory;
+        defer isl.unref();
+        defer isl.disconnect();
+        FakeHost.mode = .live;
+        FakeHost.acted = 0;
+        const prov = Provider.create(isl, 0x1001) orelse return error.OutOfMemory;
+        defer _ = prov.unref();
+        const pat = newPattern(prov, .toggle) orelse return error.NoPattern;
+        defer _ = patRelease(pat);
+        // live: the call acts
+        try testing.expectEqual(com.S_OK, toggleToggle(pat));
+        try testing.expectEqual(@as(u32, 1), FakeHost.acted);
+        // the node becomes a tomb: refused, nothing runs
+        FakeHost.mode = .tomb;
+        isl.dirty = true;
+        try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleToggle(pat));
+        var st: i32 = 0;
+        try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleState(pat, &st));
+        // the node is the same key but a plain group now: the toggle is gone, the call is denied
+        FakeHost.mode = .plain_group;
+        isl.dirty = true;
+        try testing.expectEqual(com.E_ACCESSDENIED, toggleToggle(pat));
+        try testing.expectEqual(@as(u32, 1), FakeHost.acted);
+        // and back: the same object works again (the node is live and offers toggle)
+        FakeHost.mode = .live;
+        isl.dirty = true;
+        try testing.expectEqual(com.S_OK, toggleToggle(pat));
+        try testing.expectEqual(@as(u32, 2), FakeHost.acted);
+    }
+};

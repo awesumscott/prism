@@ -11813,6 +11813,7 @@ test "uia: ElementFromHandle on a prism island walks its children with their nam
 
 test {
     _ = @import("win32_uia.zig"); // the provider unit tests over a fake island (they need the Windows externs, so only this binary builds them)
+    _ = uia.windows_only_tests;
 }
 
 /// What the MTA-thread test's wrapped `Host.build` saw: the thread each UI Automation read reached the island on.
