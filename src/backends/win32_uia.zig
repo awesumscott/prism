@@ -193,14 +193,14 @@ const Provider = struct {
         const t = self.island.current() orelse return null;
         if (self.key == 0) {
             const r = t.first_root orelse return null;
-            return .{ .t = t, .e = .{ .node = r } };
+            return .{ .t = t, .e = r };
         }
         const e = map.resolve(t, self.key) orelse return null;
         return .{ .t = t, .e = e };
     }
 
     fn keyOf(t: *const Table, e: Element) u64 {
-        if (t.first_root) |r| if (e == .node and e.node == r) return 0;
+        if (t.first_root) |r| if (e == r) return 0;
         return map.elementKey(t, e);
     }
 
@@ -279,6 +279,8 @@ const prop_is_content_element = 30017;
 const prop_is_password = 30019;
 const prop_is_offscreen = 30022;
 const prop_framework_id = 30024;
+const prop_position_in_set = 30152;
+const prop_size_of_set = 30153;
 
 fn stringProperty(s: []const u8) com.VARIANT {
     if (s.len == 0) return .{};
@@ -304,6 +306,9 @@ fn propertyValue(this: *anyopaque, id: i32, out: *com.VARIANT) callconv(.winapi)
         prop_is_offscreen => com.VARIANT.boolean(props.is_offscreen),
         prop_is_control_element, prop_is_content_element => com.VARIANT.boolean(true),
         prop_framework_id => stringProperty("Prism"),
+        // a radio's place in its group (across parents); nothing for a node in no set
+        prop_position_in_set => if (props.size_of_set == 0) .{} else com.VARIANT.int(@intCast(props.position_in_set)),
+        prop_size_of_set => if (props.size_of_set == 0) .{} else com.VARIANT.int(@intCast(props.size_of_set)),
         else => .{}, // not supported here: UI Automation asks the host provider or the default
     };
     return com.S_OK;
@@ -351,7 +356,7 @@ fn navigate(this: *anyopaque, dir_raw: u32, out: *?*com.IRawElementProviderFragm
             var sibs: std.ArrayList(Element) = .empty;
             defer sibs.deinit(gpa);
             map.childrenOf(gpa, v.t, map.parentOf(v.t, v.e), &sibs) catch return com.E_OUTOFMEMORY;
-            for (sibs.items, 0..) |s, i| if (s.eql(v.e)) {
+            for (sibs.items, 0..) |s, i| if (s == v.e) {
                 if (dir == .next_sibling) {
                     if (i + 1 < sibs.items.len) out.* = p.fragmentFor(v.t, sibs.items[i + 1]);
                 } else if (i > 0) out.* = p.fragmentFor(v.t, sibs.items[i - 1]);
@@ -435,7 +440,7 @@ fn providerFromPoint(this: *anyopaque, sx: f64, sy: f64, out: *?*com.IRawElement
     _ = ScreenToClient(p.island.hwnd, &pt);
     // The root's rect is the grid; a point in the partial edge cell is still the island's.
     const hit = hitTest(v.t, root, pt.x, pt.y) orelse return com.S_OK;
-    out.* = p.fragmentFor(v.t, .{ .node = hit });
+    out.* = p.fragmentFor(v.t, hit);
     return com.S_OK;
 }
 
@@ -444,7 +449,7 @@ fn focusedProvider(this: *anyopaque, out: *?*com.IRawElementProviderFragment) ca
     out.* = null;
     const v = p.view() orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
     const f = v.t.focused() orelse return com.S_OK;
-    out.* = p.fragmentFor(v.t, .{ .node = f });
+    out.* = p.fragmentFor(v.t, f);
     return com.S_OK;
 }
 

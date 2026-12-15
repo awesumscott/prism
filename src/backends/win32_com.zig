@@ -226,7 +226,9 @@ pub const IUIAutomationElement = extern struct {
     vtbl: *const Vtbl,
     pub const Vtbl = extern struct {
         base: IUnknownVtbl,
-        _p1: [18]Slot, // SetFocus .. get_CurrentProcessId
+        _p1a: [7]Slot, // SetFocus .. BuildUpdatedCache
+        GetCurrentPropertyValue: *const fn (*anyopaque, i32, *VARIANT) callconv(.winapi) HRESULT,
+        _p1b: [10]Slot, // GetCurrentPropertyValueEx .. get_CurrentProcessId
         get_CurrentControlType: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
         _p2: [1]Slot,
         get_CurrentName: *const fn (*anyopaque, *?[*:0]u16) callconv(.winapi) HRESULT,
@@ -293,7 +295,7 @@ comptime {
     std.debug.assert(slot(V, "get_ControlViewWalker") == 15);
     // IUIAutomationElement: ControlType 22, Name 24, AccessKey 26, HasKeyboardFocus 27, IsEnabled 29, AutomationId 30,
     // IsPassword 36, IsOffscreen 39, BoundingRectangle 44.
-    std.debug.assert(slot(E, "get_CurrentControlType") == 22 and slot(E, "get_CurrentName") == 24 and slot(E, "get_CurrentAccessKey") == 26);
+    std.debug.assert(slot(E, "GetCurrentPropertyValue") == 11 and slot(E, "get_CurrentControlType") == 22 and slot(E, "get_CurrentName") == 24 and slot(E, "get_CurrentAccessKey") == 26);
     std.debug.assert(slot(E, "get_CurrentHasKeyboardFocus") == 27 and slot(E, "get_CurrentIsEnabled") == 29 and slot(E, "get_CurrentAutomationId") == 30);
     std.debug.assert(slot(E, "get_CurrentIsPassword") == 36 and slot(E, "get_CurrentIsOffscreen") == 39 and slot(E, "get_CurrentBoundingRectangle") == 44);
     // IUIAutomationTreeWalker: Parent 4, FirstChild 5, LastChild 6, NextSibling 7, PreviousSibling 8.

@@ -10320,13 +10320,21 @@ test "uia: an element the island no longer holds, and one whose island is gone, 
     try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, el.?.vtbl.get_CurrentName(el.?, &b));
 }
 
-test "uia: the radios of one group are children of a Group element in the island, in order" {
+/// A UIA integer property of `el` (client side), or null when the element does not support it.
+fn uiaIntProperty(el: *com.IUIAutomationElement, id: i32) ?i32 {
+    var v = com.VARIANT{};
+    if (el.vtbl.GetCurrentPropertyValue(el, id, &v) != com.S_OK or v.vt != com.VT_I4) return null;
+    return v.data.l;
+}
+
+test "uia: a hosted radio group is a Group holding the radios, which carry position and size; an unhosted group has no Group" {
     var sig = @import("prism").Signal(usize).init(1);
     var r0 = prism.RadioButton.init("Small", 0, &sig);
     var r1 = prism.RadioButton.init("Large", 1, &sig);
     var kids = [_]*prism.Control{ &r0.control, &r1.control };
     var stack = prism.StackPanel.init(&kids);
-    var card = prism.Card.init("Size", &stack.control);
+    stack.control.name = "Size"; // the host: a named plain container holding exactly the group's radios
+    var card = prism.Card.init("Options", &stack.control);
     var w = try Window.open("verify uia radios", 520, 380);
     defer {
         w.close();
@@ -10334,6 +10342,10 @@ test "uia: the radios of one group are children of a Group element in the island
     }
     var outer = [_]*prism.Control{&card.control};
     var root = prism.StackPanel.init(&outer);
+    r0.control.parent = &stack.control;
+    r1.control.parent = &stack.control;
+    stack.control.parent = &card.control;
+    card.control.parent = &root.control;
     try w.present(&root.control);
     var ring_items = [_]*prism.Control{ &r0.control, &r1.control };
     var ring = prism.FocusRing.init(&ring_items);
@@ -10349,13 +10361,43 @@ test "uia: the radios of one group are children of a Group element in the island
     var seen: [8]UiaNode = undefined;
     var n: usize = 0;
     ui.walk(el.?, 0, &seen, &n);
-    // card, its panel, the synthesized Group, then the two radios under it (RadioButton 50013).
-    try testing.expectEqual(@as(usize, 5), n);
-    try testing.expectEqual(@as(i32, 50026), seen[2].ctype);
+    // card, the host Group named "Size" (the container itself), then the two radios under it (RadioButton 50013).
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqual(@as(i32, 50026), seen[1].ctype);
+    try testing.expectEqualStrings("Size", seen[1].nameStr());
+    try testing.expectEqual(@as(u32, 1), seen[1].depth);
+    try testing.expectEqual(@as(i32, 50013), seen[2].ctype);
+    try testing.expectEqualStrings("Small", seen[2].nameStr());
     try testing.expectEqual(@as(u32, 2), seen[2].depth);
-    try testing.expectEqual(@as(i32, 50013), seen[3].ctype);
-    try testing.expectEqualStrings("Small", seen[3].nameStr());
-    try testing.expectEqual(@as(u32, 3), seen[3].depth);
-    try testing.expectEqualStrings("Large", seen[4].nameStr());
-    try testing.expectEqual(@as(u32, 3), seen[4].depth);
+    try testing.expectEqualStrings("Large", seen[3].nameStr());
+    try testing.expectEqual(@as(u32, 2), seen[3].depth);
+
+    // position and size through UI Automation itself: walk to the radios by hand.
+    var host: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, el.?, &host));
+    defer com.release(host.?);
+    var first: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetFirstChildElement(ui.walker, host.?, &first));
+    defer com.release(first.?);
+    var second: ?*com.IUIAutomationElement = null;
+    try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetNextSiblingElement(ui.walker, first.?, &second));
+    defer com.release(second.?);
+    try testing.expectEqual(@as(?i32, 1), uiaIntProperty(first.?, 30152)); // PositionInSet
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // SizeOfSet
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(second.?, 30152));
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(second.?, 30153));
+    try testing.expectEqual(@as(i32, 0), uiaIntProperty(host.?, 30153) orelse 0); // the host is in no set (UI Automation defaults to 0)
+
+    // Unhosted: the container loses its name; the radios stay under it with no Group element of their own.
+    stack.control.name = "";
+    w.relayout();
+    w.sync();
+    vPump(50);
+    var after: [8]UiaNode = undefined;
+    var m: usize = 0;
+    ui.walk(el.?, 0, &after, &m);
+    try testing.expectEqual(@as(usize, 4), m); // the same nodes: the unnamed container is a plain element, not a host
+    try testing.expectEqualStrings("", after[1].nameStr());
+    try testing.expectEqual(@as(i32, 50013), after[2].ctype);
+    try testing.expectEqual(@as(?i32, 2), uiaIntProperty(first.?, 30153)); // positions stay group-wide without a host
 }

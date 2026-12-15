@@ -60,6 +60,13 @@ pub const Node = struct {
     /// The "one Tab stop, arrows inside" group the node belongs to (`FocusRing.groupKey`: a radio group's signal, a
     /// ToolBar's own address); 0 for none.
     group: u64 = 0,
+    /// This node is the host of a radio group (`FocusRing.groupHost`): a named plain container or a GroupBox holding exactly
+    /// the group's radios. Its `group` then carries the group's key. A host is an ordinary Group node, nothing is synthesized.
+    group_host: bool = false,
+    /// A radio's 1-based position in its group and the group's size (`FocusRing.radioPosition`: ring order, a disabled
+    /// member counted, across parents); 0, 0 for a node that is no radio group member.
+    group_pos: u32 = 0,
+    group_size: u32 = 0,
     accepts_text: bool = false,
     password: bool = false,
     /// A scroll bar laid out left to right.
@@ -82,6 +89,8 @@ fn finite(f: f32) f32 {
     return if (std.math.isFinite(f)) f else 0;
 }
 
+const HostKey = struct { host: *const Control, key: u64 };
+
 pub const SemanticNodeTable = struct {
     alloc: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
@@ -91,6 +100,8 @@ pub const SemanticNodeTable = struct {
     last_root: ?u32 = null,
     /// The focus ring's members (`FocusRing.items`), set only by `begin`, which makes the caller state the ring.
     ring_items: []const *Control = &.{},
+    /// The radio groups' hosts, resolved once per build by `begin` (`FocusRing.groupHost`): (host control, group key).
+    hosts: std.ArrayList(HostKey) = .empty,
     /// What a control's cell rect is multiplied by to reach surface pixels.
     cell_w: u32 = 1,
     cell_h: u32 = 1,
@@ -108,6 +119,7 @@ pub const SemanticNodeTable = struct {
         self.nodes.deinit(self.alloc);
         self.index.deinit(self.alloc);
         self.stack.deinit(self.alloc);
+        self.hosts.deinit(self.alloc);
         self.arena.deinit();
     }
 
@@ -125,6 +137,23 @@ pub const SemanticNodeTable = struct {
         self.failed = false;
         self.cur = null;
         self.layer_no = 0;
+        self.hosts.clearRetainingCapacity();
+        const r = ring orelse return;
+        for (r.items, 0..) |m, i| {
+            if (r.radioPosition(i) == null) continue;
+            const key = FocusRing.groupKey(m) orelse continue;
+            const k: u64 = @intFromPtr(key);
+            var seen = false;
+            for (self.hosts.items) |h| if (h.key == k) {
+                seen = true;
+                break;
+            };
+            if (seen) continue;
+            const host = r.groupHost(key) orelse continue;
+            self.hosts.append(self.alloc, .{ .host = host, .key = k }) catch {
+                self.failed = true;
+            };
+        }
     }
 
     /// Seal the table: false when the build ran out of memory.
@@ -273,6 +302,15 @@ pub const SemanticNodeTable = struct {
             node.ring = true;
             node.tab_stop = ring.isTabStop(i);
             if (FocusRing.groupKey(n)) |g| node.group = @intFromPtr(g);
+            if (ring.radioPosition(i)) |rp| {
+                node.group_pos = rp.pos;
+                node.group_size = rp.size;
+            }
+            break;
+        };
+        for (self.hosts.items) |h| if (h.host == n) {
+            node.group_host = true;
+            node.group = h.key;
             break;
         };
         const i = self.append(node) orelse return;
@@ -311,7 +349,7 @@ pub const SemanticNodeTable = struct {
 
 // ── diff ───────────────────────────────────────────────────────────────────────────────────────
 
-pub const Prop = enum { name, value, checked, expanded, selected, enabled, bounds };
+pub const Prop = enum { name, value, checked, expanded, selected, enabled, bounds, group };
 pub const StructureKind = enum { added, removed, moved, reordered };
 
 pub const Change = union(enum) {
@@ -369,6 +407,8 @@ pub fn diff(alloc: std.mem.Allocator, old: *const SemanticNodeTable, new: *const
         if (o.state.tree.selected != n.state.tree.selected) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .selected } });
         if (o.state.tree.disabled != n.state.tree.disabled) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .enabled } });
         if (!std.meta.eql(o.rect, n.rect)) try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .bounds } });
+        if (o.group_host != n.group_host or o.group_pos != n.group_pos or o.group_size != n.group_size)
+            try out.append(alloc, .{ .property = .{ .key = n.key, .prop = .group } });
     }
 
     for (new.nodes.items) |n| {
@@ -612,4 +652,70 @@ test "node_table: a radio group and a toolbar carry the Tab stop and the group k
     try testing.expect(!n0.tab_stop and n1.tab_stop and n0.ring and n1.ring);
     try testing.expectEqual(@as(u64, @intFromPtr(&tb.control)), nb.group);
     try testing.expectEqual(@as(?WidgetKind, .toolbar), t.get(t.find(@intFromPtr(&tb.control)).?).kind);
+}
+
+test "node_table: a GroupBox over three radios is the group host and the radios are 1..3 of 3; an unhosted group has positions and no host" {
+    const Signal = @import("../reactivity/signal.zig").Signal;
+    var sig = Signal(usize).init(1);
+    var r0 = controls.RadioButton.init("a", 0, &sig);
+    var r1 = controls.RadioButton.init("b", 1, &sig);
+    var r2 = controls.RadioButton.init("c", 2, &sig);
+    var kids = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    var sp = controls.StackPanel.init(&kids);
+    for (kids) |k| k.parent = &sp.control;
+    var gb = controls.GroupBox.init("Size", &sp.control);
+    sp.control.parent = &gb.control;
+    var t = SemanticNodeTable.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &gb.control, &kids);
+    const g = t.get(t.find(@intFromPtr(&gb.control)).?);
+    try testing.expect(g.group_host);
+    try testing.expectEqual(@as(u64, @intFromPtr(&sig)), g.group);
+    try testing.expectEqual(@as(u32, 0), g.group_size);
+    for (kids, 1..) |k, want| {
+        const n = t.get(t.find(@intFromPtr(k)).?);
+        try testing.expect(!n.group_host);
+        try testing.expectEqual(@as(u32, @intCast(want)), n.group_pos);
+        try testing.expectEqual(@as(u32, 3), n.group_size);
+    }
+    try testing.expect(!t.get(t.find(@intFromPtr(&sp.control)).?).group_host);
+
+    // no named container: no host, positions still present
+    gb.control.name = "";
+    var bare = controls.StackPanel.init(&kids);
+    for (kids) |k| k.parent = &bare.control;
+    try build(&t, &bare.control, &kids);
+    for (t.nodes.items) |n| try testing.expect(!n.group_host);
+    try testing.expectEqual(@as(u32, 2), t.get(t.find(@intFromPtr(&r1.control)).?).group_pos);
+    try testing.expectEqual(@as(u32, 3), t.get(t.find(@intFromPtr(&r1.control)).?).group_size);
+}
+
+test "node_table: diff reports a group change when a host appears or a set grows" {
+    const Signal = @import("../reactivity/signal.zig").Signal;
+    var sig = Signal(usize).init(1);
+    var r0 = controls.RadioButton.init("a", 0, &sig);
+    var r1 = controls.RadioButton.init("b", 1, &sig);
+    var two = [_]*Control{ &r0.control, &r1.control };
+    var sp = controls.StackPanel.init(&two);
+    for (two) |k| k.parent = &sp.control;
+    var a = SemanticNodeTable.init(testing.allocator);
+    defer a.deinit();
+    var b = SemanticNodeTable.init(testing.allocator);
+    defer b.deinit();
+    try build(&a, &sp.control, &two);
+    sp.control.name = "Size"; // the container is now the host
+    try build(&b, &sp.control, &two);
+    var out: std.ArrayList(Change) = .empty;
+    defer out.deinit(testing.allocator);
+    try diff(testing.allocator, &a, &b, &out);
+    var hits: usize = 0;
+    for (out.items) |c| if (c == .property and c.property.prop == .group and c.property.key == @intFromPtr(&sp.control)) {
+        hits += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), hits);
+    try testing.expectEqual(@as(usize, 0), blk: {
+        out.clearRetainingCapacity();
+        try diff(testing.allocator, &b, &b, &out);
+        break :blk out.items.len;
+    });
 }
