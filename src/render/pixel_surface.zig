@@ -1743,7 +1743,7 @@ fn paintNode(
         // A set `style.bg` fills the node's rect before its paint body draws (the body engages: `paintsNative`
         // requires it). A cell node needs no prefill: its `render` already put the bg in its cells
         // (`Surface.fillDefaultBg`), and the flush below would overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
-        if (node.style.bg) |bg| ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
+        if (node.style.bg) |bg| if (!node.vtable.paints_own_bg) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.initCut(ps, node_clip, node_outer);

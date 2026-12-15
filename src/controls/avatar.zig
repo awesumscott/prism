@@ -37,6 +37,7 @@ pub const Avatar = struct {
         .paint = paintFn,
         // widget = null — composite cell only
         .native = .owner_draw,
+        .paints_own_bg = true, // the disc takes `style.bg`; the corners keep the parent's background
     };
 
     pub fn init(initials: []const u8) Avatar {
@@ -112,7 +113,8 @@ pub const Avatar = struct {
         // fillCircle spans cx-radius..cx+radius inclusive (2r+1 px), so (side-1)/2 keeps the disc in the rect.
         const radius = (@min(r.w, r.h) -| 1) / 2;
         // First flood the bounding square with bg so corners outside the disc are cleared.
-        painter.fillRect(r, painter.fill(theme, .bg));
+        // (With a `style.bg` the disc is that colour and the corners keep what the parent painted: `paints_own_bg`.)
+        if (c.style.bg == null) painter.fillRect(r, painter.fill(theme, .bg));
         painter.fillCircle(cx, cy, radius, fill_rgba);
 
         // 2) The initials, centered within the disc, in the bg color.
@@ -294,6 +296,21 @@ test "Avatar native paint: style.bg is the disc and style.fg the initials (the c
         if (p == pxt.rgbaOf(.magenta, false)) ink = true;
     }
     try testing.expect(ink); // the initials are style.fg
+}
+
+test "Avatar through paintNode: a styled Avatar stays a round disc, corner = the parent's bg, centre = style.bg" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 48);
+    defer ps.deinit(testing.allocator);
+    var adapter = try pixel_surface.CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    const parent_bg: Rgba = 0xFF445566; // what the parent painted behind the avatar
+    for (ps.pixels[0 .. 48 * 48]) |*p| p.* = parent_bg;
+    var a = Avatar.init("JD");
+    a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
+    a.control.style = .{ .bg = .cyan };
+    pixel_surface.paintControl(&a.control, &ps, &pxt.native_theme, &adapter);
+    try testing.expectEqual(parent_bg, ps.get(1, 1)); // outside the disc: the surrounding background, not style.bg
+    try testing.expectEqual(pxt.rgbaOf(.cyan, true), ps.get(10, 35)); // inside it: style.bg
 }
 
 test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

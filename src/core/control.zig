@@ -617,6 +617,9 @@ pub const Control = struct {
         /// keeps the value for the node's children; the cell `render` of the same node builds the same value itself.
         /// null (default): children get the theme as given.
         scope_theme: ?*const fn (*const Control, outer: *const Theme) Theme = null,
+        /// The paint body draws its OWN `style.bg` face, in a shape that fills less than the rect (`Avatar`'s disc): `paintNode`
+        /// skips the rect prefill, so the corners keep the surrounding background and the shape takes `style.bg` itself.
+        paints_own_bg: bool = false,
         /// How the native (USER32) backend realizes this control: `.none` (default) for a LAYOUT-ONLY panel/decorator that only positions
         /// its children (nothing of its own; the backend descends into them); `.widget` for a control that maps to a native widget, carrying
         /// the fn that builds its `NativeWidget` descriptor; `.owner_draw` for a COMPOSITE that draws its own cells but has no native mapping,
