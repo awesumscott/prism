@@ -91,7 +91,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871T`](#01M9V871TJMP5EEBNQGRVN1075) U2: UIA providers for prism-drawn islands: COM plumbing, navigation, properties
 - [c] `01M9V871V` U3: UIA patterns and focus #prism
   Needs: U2. New work. Design §5.
-- [ ] `01M9V871W` U4: UIA events, popup shells, top-level composites, NVDA drive #prism
+- [c] `01M9V871W` U4: UIA events, popup shells, top-level composites, NVDA drive #prism
   Needs: U3. New work. Design §5.
 - [ ] `01M9V871X` N1: Per-target native split: realizes(kind), the island fallback, four new widget kinds #prism
   Needs: U2, W2. Signature change (`WidgetKind` grows). New work. Design §6.
