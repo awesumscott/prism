@@ -83,8 +83,7 @@ pub const LayoutContext = struct {
     /// Width of the label as drawn: `textWidth` of `mnemonic.display(raw, marked).text`, so a marked label
     /// measures without its `&`.
     pub fn labelWidth(self: LayoutContext, raw: []const u8, marked: bool) u16 {
-        var buf: [mnemonic.display_cap]u8 = undefined;
-        return self.textWidth(mnemonic.display(&buf, raw, marked).text);
+        return mnemonic.labelWidth(self, raw, marked); // spans: any length, no buffer
     }
 
     /// Row height for a bevel-framed control (button, badge, tag, text field, progress bar …).

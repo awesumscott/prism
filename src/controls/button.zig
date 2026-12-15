@@ -31,7 +31,19 @@ pub const Button = struct {
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
 
-    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .label = labelFn, .on_mnemonic = .{ .activate = mnemonicFn } };
+
+    /// The raw `&`-marked label (Control.mnemonics says whether it is read as marked).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const Button = @fieldParentPtr("control", c);
+        return self.label;
+    }
+
+    /// Alt+letter: invoke with the keyboard's caps, as Enter does.
+    fn mnemonicFn(c: *Control) void {
+        const self: *Button = @fieldParentPtr("control", c);
+        invokeAction(c, .invoke, self.invoke_caps) catch {};
+    }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
@@ -47,7 +59,7 @@ pub const Button = struct {
 
     pub fn init(label: []const u8, actions: []const Action) Button {
         return .{
-            .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_keystroke = onKeystroke },
+            .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_keystroke = onKeystroke, .mnemonics = true },
             .label = label,
         };
     }
@@ -65,7 +77,7 @@ pub const Button = struct {
         const self: *Button = @fieldParentPtr("control", c);
         // measure the chrome it actually draws ("[ " + label + " ]") through the context, so the unit
         // scales (cell: 2 + label + 2; pixel: the font advance of the whole string).
-        const w: u16 = @min(ctx.textWidth("[ ") +| ctx.textWidth(self.label) +| ctx.textWidth(" ]"), avail.w);
+        const w: u16 = @min(ctx.textWidth("[ ") +| ctx.labelWidth(self.label, c.mnemonics) +| ctx.textWidth(" ]"), avail.w);
         // Native: add bevel stroke + interior padding to the line height so the bevel frame doesn't
         // eat into the text area (the "sliver button" fix). Cell: line_height unchanged (bracket
         // chrome fits in one row). See LayoutContext.nativeControlH for the formula.
@@ -88,7 +100,7 @@ pub const Button = struct {
         // (fg/accent) — content, not a bevel edge. (Elevation light/dark is reserved for a pixel renderer.)
         const edge: Color = self.fg orelse s.theme.bevelCell();
         var x = render.drawText(s, r.x, r.y, end, "[ ", edge);
-        x = render.drawText(s, x, r.y, end, self.label, col);
+        x = render.drawLabel(s, x, r.y, end, self.label, c.mnemonics, col);
         _ = render.drawText(s, x, r.y, end, " ]", edge);
     }
 
@@ -150,7 +162,7 @@ pub const Button = struct {
         const label_color: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
         const label_rgba = painter.resolveColor(label_color, false);
         const ch = @as(u32, painter.ps.metrics.line_height);
-        const text_w = @as(u32, painter.ps.metrics.textWidth(self.label));
+        const text_w = @as(u32, painter.labelWidth(self.label, c.mnemonics));
         // Center within the inner face (inset by the bevel + the theme's control padding). A press nudges
         // the label down/right by 1px (the depressed-key affordance), as long as room remains.
         const pad = @as(u32, m.fieldInset());
@@ -162,7 +174,7 @@ pub const Button = struct {
         const tx = r.x +| pad +| off_x +| nudge;
         const ty = r.y +| pad +| off_y +| nudge;
         // Transparent: the face is a gradient, so a flat `bg` block behind the glyphs would show as a box.
-        painter.drawText(tx, ty, self.label, label_rgba, null);
+        painter.drawLabel(tx, ty, self.label, c.mnemonics, label_rgba, null);
 
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.

@@ -192,6 +192,7 @@ test {
     _ = @import("tier_glyphs_test.zig");
     _ = @import("focus_cue_test.zig");
     _ = @import("style_census_test.zig");
+    _ = @import("mnemonic_controls_test.zig");
     _ = @import("calendar.zig");
     _ = @import("date_picker.zig");
     _ = @import("time_picker.zig");

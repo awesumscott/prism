@@ -143,6 +143,7 @@ pub fn semanticView(node: *Control, view: ViewCtx, sink: anytype) void {
         else => @TypeOf(sink),
     };
     const wants_node = @hasDecl(SinkT, "at");
+    const long_name_cap = 16384;
     const Adapter = struct {
         s: @TypeOf(sink),
         view: ViewCtx, // carried in the visitor (Zig has no capturing closures)
@@ -154,7 +155,34 @@ pub fn semanticView(node: *Control, view: ViewCtx, sink: anytype) void {
             self.s.layer(keys);
             return false;
         }
+        /// The emitted name: `vtable.semanticName` if the control derives it fresh (Tooltip's `text`), else the plain `name`
+        /// field every other control still uses (`control.zig`'s doc); a control whose label is `&`-marked text
+        /// (`Control.mnemonics`) emits it stripped. A sink takes one contiguous slice (and copies it), so a stripped
+        /// name longer than `display_cap` is built in a larger scratch, up to `long_name_cap` bytes.
         fn open(self: *@This(), n: *const Control) bool {
+            const raw_name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
+            if (!mnemonic.Spans.applies(raw_name, n.mnemonics)) return self.openNamed(n, raw_name);
+            if (mnemonic.strippedLen(raw_name) <= mnemonic.display_cap) {
+                var buf: [mnemonic.display_cap]u8 = undefined;
+                return self.openNamed(n, mnemonic.display(&buf, raw_name, true).text);
+            }
+            return self.openLong(n, raw_name);
+        }
+        /// A stripped name over `display_cap` bytes: the smallest scratch class that holds it (the frame costs nothing
+        /// unless a name this long is met).
+        noinline fn openLong(self: *@This(), n: *const Control, raw_name: []const u8) bool {
+            const need = mnemonic.strippedLen(raw_name);
+            if (need <= 1024) {
+                var buf: [1024]u8 = undefined;
+                return self.openNamed(n, mnemonic.stripInto(&buf, raw_name));
+            } else if (need <= 4096) {
+                var buf: [4096]u8 = undefined;
+                return self.openNamed(n, mnemonic.stripInto(&buf, raw_name));
+            }
+            var buf: [long_name_cap]u8 = undefined;
+            return self.openNamed(n, mnemonic.stripInto(&buf, raw_name));
+        }
+        fn openNamed(self: *@This(), n: *const Control, name: []const u8) bool {
             // The node's LIVE EDITABLE value ("" if it has none) — DISTINCT from `n.name` (the static
             // author label/identity, which an edit never changes). Restricted to `.edit`-kind widgets
             // (TextInput's typed buffer) rather than every native widget: a Button/CellButton's `.text`
@@ -175,12 +203,6 @@ pub fn semanticView(node: *Control, view: ViewCtx, sink: anytype) void {
             // Stepper have no native-widget mapping at all). `null` ⇒ `.none`, so an unmigrated control
             // is unaffected.
             const typed: core.SemanticValue = if (n.vtable.semanticValue) |sv| sv(n) else .none;
-            // The emitted name: `vtable.semanticName` if the control derives it fresh (Tooltip's `text`),
-            // else the plain `name` field every other control still uses (`control.zig`'s doc).
-            const raw_name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
-            // A control whose label is `&`-marked text (`Control.mnemonics`) emits its name stripped; sinks copy it.
-            var name_buf: [mnemonic.display_cap]u8 = undefined;
-            const name: []const u8 = mnemonic.display(&name_buf, raw_name, n.mnemonics).text;
             // The stored flags copied WHOLE (a flag added to `TreeState` cannot be dropped here); only
             // `checked` has a live source that may differ from its stored copy.
             var tree = n.sem_state;

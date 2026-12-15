@@ -70,6 +70,87 @@ fn put(buf: ?[]u8, n: *usize, c: u8) error{NoSpace}!void {
     n.* += 1;
 }
 
+/// The label as drawn, as a sequence of slices of `raw` (no buffer, so no length cap): the marker `&` removed, `&&`
+/// collapsed (the second `&` is the span). The same scan as `parseMnemonic`: `mark` is true on the one-byte span that
+/// is the mnemonic character. A trailing lone `&` yields nothing. Copying the iterator restarts it, so it also serves
+/// as a `text.wrap` segment source.
+pub const Spans = struct {
+    raw: []const u8,
+    i: usize = 0,
+    seen: bool = false,
+
+    pub const Span = struct { text: []const u8, mark: bool = false };
+
+    pub fn init(raw: []const u8) Spans {
+        return .{ .raw = raw };
+    }
+
+    pub fn next(self: *Spans) ?Span {
+        while (self.i < self.raw.len) {
+            const i = self.i;
+            if (self.raw[i] != '&') {
+                const end = std.mem.findScalarPos(u8, self.raw, i, '&') orelse self.raw.len;
+                self.i = end;
+                return .{ .text = self.raw[i..end] };
+            }
+            if (i + 1 >= self.raw.len) {
+                self.i = i + 1; // trailing lone '&' is dropped
+                return null;
+            }
+            const x = self.raw[i + 1];
+            if (x == '&') {
+                self.i = i + 2;
+                return .{ .text = self.raw[i + 1 .. i + 2] };
+            }
+            if (!self.seen and std.ascii.isAlphanumeric(x)) {
+                self.seen = true;
+                self.i = i + 2;
+                return .{ .text = self.raw[i + 1 .. i + 2], .mark = true };
+            }
+            // a marker before a non-mnemonic character: dropped; the character stays with the run after it
+            const end = std.mem.findScalarPos(u8, self.raw, i + 2, '&') orelse self.raw.len;
+            self.i = end;
+            return .{ .text = self.raw[i + 1 .. end] };
+        }
+        return null;
+    }
+
+    /// Whether `raw` is read as `&`-marked text at all (`marked` and it holds an `&`); otherwise draw it as is.
+    pub fn applies(raw: []const u8, marked: bool) bool {
+        return marked and std.mem.findScalar(u8, raw, '&') != null;
+    }
+};
+
+/// Width of the label as drawn through `measurer.textWidth(bytes) u16`, without a buffer: the sum over its spans.
+pub fn labelWidth(measurer: anytype, raw: []const u8, marked: bool) u16 {
+    if (!Spans.applies(raw, marked)) return measurer.textWidth(raw);
+    var w: u16 = 0;
+    var it = Spans.init(raw);
+    while (it.next()) |sp| w +|= measurer.textWidth(sp.text);
+    return w;
+}
+
+/// Length of the label as drawn (the sum of its spans).
+pub fn strippedLen(raw: []const u8) usize {
+    var n: usize = 0;
+    var it = Spans.init(raw);
+    while (it.next()) |sp| n += sp.text.len;
+    return n;
+}
+
+/// The stripped label copied into `buf`, cut at a scalar boundary when it does not fit.
+pub fn stripInto(buf: []u8, raw: []const u8) []const u8 {
+    var n: usize = 0;
+    var it = Spans.init(raw);
+    while (it.next()) |sp| {
+        const k = @min(sp.text.len, buf.len - n);
+        @memcpy(buf[n..][0..k], sp.text[0..k]);
+        n += k;
+        if (k < sp.text.len) return unicode.cutScalar(buf[0..n], n -| 3);
+    }
+    return buf[0..n];
+}
+
 pub const display_cap = 256;
 
 /// The label as drawn. `marked` false, or no '&' in `raw`: `raw` itself, uncopied, any length. Otherwise parsed into
@@ -201,3 +282,22 @@ test "toNative: marked is canonical and round-trips; unmarked doubles every ampe
 }
 
 const testing = std.testing;
+
+test "Spans: the stripped label as slices of raw, agreeing with parseMnemonic" {
+    var pb: [64]u8 = undefined;
+    for ([_][]const u8{ "&File", "E&xit", "Save && &Exit", "&-mode &File", "Plain", "a & b", "a&", "&&", "&\u{e9}t\u{e9} &x" }) |raw| {
+        const want = try parseMnemonic(&pb, raw);
+        var out: [64]u8 = undefined;
+        var n: usize = 0;
+        var at: ?usize = null;
+        var it = Spans.init(raw);
+        while (it.next()) |sp| {
+            if (sp.mark) at = n;
+            @memcpy(out[n..][0..sp.text.len], sp.text);
+            n += sp.text.len;
+        }
+        try testing.expectEqualStrings(want.text, out[0..n]);
+        try testing.expectEqual(want.at, at);
+        try testing.expectEqual(want.text.len, strippedLen(raw));
+    }
+}

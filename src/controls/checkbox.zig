@@ -62,7 +62,19 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn };
+    pub const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semChecked = semCheckedFn, .label = labelFn, .on_mnemonic = .{ .activate = mnemonicFn } };
+
+    /// The raw `&`-marked label (Control.mnemonics says whether it is read as marked).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const Checkbox = @fieldParentPtr("control", c);
+        return self.label;
+    }
+
+    /// Alt+letter: toggle through the keyboard's caps, as Space does.
+    fn mnemonicFn(c: *Control) void {
+        const self: *Checkbox = @fieldParentPtr("control", c);
+        invokeAction(c, .toggle, self.invoke_caps) catch {};
+    }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
@@ -84,6 +96,7 @@ pub const Checkbox = struct {
                 .name = label,
                 .actions = &actions,
                 .on_keystroke = onKeystroke,
+                .mnemonics = true,
             },
             .label = label,
             ._checked = checked,
@@ -127,7 +140,7 @@ pub const Checkbox = struct {
         const m = self.currentMarks();
         // reserve the wider of the two marks so a toggle never reflows (handles uneven custom marks too)
         const box_w = @max(ctx.textWidth(m.off), ctx.textWidth(m.on));
-        const w: u16 = @min(ctx.textWidth(self.label) +| box_w, avail.w);
+        const w: u16 = @min(ctx.labelWidth(self.label, c.mnemonics) +| box_w, avail.w);
         // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so both the indicator
         // square and the text glyph have room. Cell: line_height unchanged.
         return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
@@ -157,11 +170,11 @@ pub const Checkbox = struct {
             x = render.drawText(s, x, r.y, end, "]", edge);
             // trailing space in col (part of the box prefix, separates from label)
             x = render.drawText(s, x, r.y, end, " ", col);
-            _ = render.drawText(s, x, r.y, end, self.label, col);
+            _ = render.drawLabel(s, x, r.y, end, self.label, c.mnemonics, col);
         } else {
             // Default / Unicode marks: render the whole box string in col (no bevel = no bracket split).
             const x = render.drawText(s, r.x, r.y, end, box, col);
-            _ = render.drawText(s, x, r.y, end, self.label, col);
+            _ = render.drawLabel(s, x, r.y, end, self.label, c.mnemonics, col);
         }
     }
 
@@ -198,7 +211,7 @@ pub const Checkbox = struct {
         }
 
         // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
-        pixel_surface.paintIndicatorLabel(painter, lay, self.label, false, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, c.mnemonics, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
         painter.focusCue(c, theme, r, m);

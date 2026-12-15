@@ -880,22 +880,28 @@ pub const PixelPainter = struct {
     /// `drawText` of a label that may carry `&` mnemonic markers (`marked`): the stripped text, with a 1 px line in
     /// `fg` along the bottom row of the line box under the mnemonic's glyph while `ps.mnemonic_cues`.
     pub fn drawLabel(self: *PixelPainter, x: u32, y: u32, raw: []const u8, marked: bool, fg: Rgba, bg: ?Rgba) void {
-        var buf: [mnemonic.display_cap]u8 = undefined;
-        const m = mnemonic.display(&buf, raw, marked);
-        self.drawText(x, y, m.text, fg, bg);
-        const at = m.at orelse return;
-        if (!self.ps.mnemonic_cues) return;
+        if (!mnemonic.Spans.applies(raw, marked)) return self.drawText(x, y, raw, fg, bg);
+        var it = mnemonic.Spans.init(raw);
+        var px = x;
+        while (it.next()) |sp| px +|= self.drawPiece(px, y, sp.text, sp.mark, fg, bg);
+    }
+
+    /// One span of a label: `drawText`, plus the 1 px mnemonic line under it when `mark` and `ps.mnemonic_cues`.
+    /// Returns its width, the advance to the next piece.
+    pub fn drawPiece(self: *PixelPainter, x: u32, y: u32, bytes: []const u8, mark: bool, fg: Rgba, bg: ?Rgba) u16 {
+        self.drawText(x, y, bytes, fg, bg);
         const font = self.ps.metrics;
-        const ux = x +| font.textWidth(m.text[0..at]);
-        const uw = font.textWidth(m.text[at .. at + 1]);
-        const uy = y +| (@as(u32, font.line_height) -| 1);
-        self.fillRect(.{ .x = ux, .y = uy, .w = uw, .h = 1 }, fg);
+        const w = font.textWidth(bytes);
+        if (mark and self.ps.mnemonic_cues) {
+            const uy = y +| (@as(u32, font.line_height) -| 1);
+            self.fillRect(.{ .x = x, .y = uy, .w = w, .h = 1 }, fg);
+        }
+        return w;
     }
 
     /// Width of the label as drawn (`mnemonic.display` text), in this painter's face.
     pub fn labelWidth(self: *const PixelPainter, raw: []const u8, marked: bool) u16 {
-        var buf: [mnemonic.display_cap]u8 = undefined;
-        return self.ps.metrics.textWidth(mnemonic.display(&buf, raw, marked).text);
+        return mnemonic.labelWidth(self.ps.metrics, raw, marked);
     }
 
     /// `drawText`, additionally clipped on the right at pixel column `right` (exclusive): the run is cut at that

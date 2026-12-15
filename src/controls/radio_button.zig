@@ -69,6 +69,8 @@ pub const RadioButton = struct {
         .semChecked = semCheckedFn,
         .radioGroup = radioGroupFn,
         .radioSelect = radioSelectFn,
+        .label = labelFn,
+        .on_mnemonic = .{ .activate = radioSelectFn },
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -78,6 +80,12 @@ pub const RadioButton = struct {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         const checked = self.isChecked();
         return .{ .text = self.label, .payload = .{ .radio = .{ .checked = checked } } };
+    }
+
+    /// The raw `&`-marked label (Control.mnemonics says whether it is read as marked).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const RadioButton = @fieldParentPtr("control", c);
+        return self.label;
     }
 
     fn radioGroupFn(c: *const Control) ?*const anyopaque {
@@ -116,6 +124,7 @@ pub const RadioButton = struct {
                 .name = label,
                 .actions = &actions,
                 .on_keystroke = onKeystroke,
+                .mnemonics = true,
             },
             .label = label,
             .index = index,
@@ -179,7 +188,7 @@ pub const RadioButton = struct {
         // (`ctx.pixel != null`; the software pixel context leaves `unit_w` at 1, so it is floored at one
         // space's width); zero in the cell render so cell layout is unchanged.
         const native_pad: u16 = if (ctx.pixel != null) @max(ctx.unit_w, ctx.textWidth(" ")) else 0;
-        const w: u16 = @min(prefix_w +| ctx.textWidth(self.label) +| native_pad, avail.w);
+        const w: u16 = @min(prefix_w +| ctx.labelWidth(self.label, c.mnemonics) +| native_pad, avail.w);
         // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so the round indicator
         // disc and the label text both fit vertically. Cell: line_height unchanged.
         return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
@@ -192,7 +201,7 @@ pub const RadioButton = struct {
         const col: Color = s.theme.contentInk(self.fg, c.focusLit(s.host_focused));
         var x = render.drawText(s, r.x, r.y, end, glyphs.set(if (self.isChecked()) .radio_on else .radio_off), col);
         x = render.drawText(s, x, r.y, end, " ", col);
-        _ = render.drawText(s, x, r.y, end, self.label, col);
+        _ = render.drawLabel(s, x, r.y, end, self.label, c.mnemonics, col);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
@@ -229,7 +238,7 @@ pub const RadioButton = struct {
         }
 
         // 3) Proportional label to the right (box + control_gap), vertically centered.
-        pixel_surface.paintIndicatorLabel(painter, lay, self.label, false, mark_rgba, bg_rgba);
+        pixel_surface.paintIndicatorLabel(painter, lay, self.label, c.mnemonics, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
         painter.focusCue(c, theme, r, m);

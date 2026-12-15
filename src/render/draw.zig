@@ -17,23 +17,22 @@ pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Col
 /// `drawText` of a label that may carry `&` mnemonic markers (`marked`): the stripped text, with the mnemonic's cell
 /// underlined (SGR 4 / a 1 px row through `CellAdapter`) while `s.mnemonic_cues`. Returns the next free column.
 pub fn drawLabel(s: *Surface, x0: u16, y: u16, end: u16, raw: []const u8, marked: bool, fg: Color) u16 {
-    var buf: [mnemonic.display_cap]u8 = undefined;
-    const m = mnemonic.display(&buf, raw, marked);
-    const at = m.at orelse return drawText(s, x0, y, end, m.text, fg);
-    if (!s.mnemonic_cues) return drawText(s, x0, y, end, m.text, fg);
-    var it = text.GraphemeIterator.init(m.text);
+    if (!mnemonic.Spans.applies(raw, marked)) return drawText(s, x0, y, end, raw, fg);
+    var it = mnemonic.Spans.init(raw);
     var x = x0;
-    var off: usize = 0;
+    while (it.next()) |sp| x = drawPiece(s, x, y, end, sp.text, sp.mark, fg);
+    return x;
+}
+
+/// One span of a label: `drawText` of `bytes`, the mnemonic's cell underlined when `mark` and `s.mnemonic_cues`.
+pub fn drawPiece(s: *Surface, x0: u16, y: u16, end: u16, bytes: []const u8, mark: bool, fg: Color) u16 {
+    if (!mark or !s.mnemonic_cues) return drawText(s, x0, y, end, bytes, fg);
+    var it = text.GraphemeIterator.init(bytes);
+    var x = x0;
     while (it.next()) |cl| {
-        const start = off;
-        off += cl.bytes.len;
         if (cl.width == 0) continue;
         if (x +| cl.width > end) break;
-        if (start == at) {
-            s.putUnderlined(x, y, cl.bytes, cl.width, fg, .default);
-        } else {
-            s.putCluster(x, y, cl.bytes, cl.width, fg, .default);
-        }
+        s.putUnderlined(x, y, cl.bytes, cl.width, fg, .default);
         x +|= cl.width;
     }
     return x;

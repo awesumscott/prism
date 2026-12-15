@@ -7,6 +7,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const wrap = @import("../text/text.zig").wrap;
+const mnemonic = @import("../core/mnemonic.zig");
 const rich_text = @import("rich_text.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -31,7 +32,14 @@ pub const TextBlock = struct {
     /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
     wrap: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .native = .{ .widget = widgetFn }, .paint = paintFn, .semanticName = semanticNameFn, .label = labelFn };
+
+    /// The raw text, as `&`-marked when the author opted in (`control.mnemonics`): a caption whose chord focuses the
+    /// next field (the default `on_mnemonic`).
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const TextBlock = @fieldParentPtr("control", c);
+        return currentText(self);
+    }
 
     /// The semantic name: the author's own `name` when one is set, else the text shown (the bound signal's
     /// current value, read fresh) — a TextBlock is a label named by its text, never a nameless node.
@@ -73,16 +81,65 @@ pub const TextBlock = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        if (avail.h == 0) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = 0 };
-        if (!self.wrap) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = ctx.line_height };
-        const e = wrap.extent(&[_][]const u8{currentText(self)}, avail.w, ctx);
+        const raw = currentText(self);
+        const spans = mnemonic.Spans.applies(raw, c.mnemonics); // opted in and marked: the stripped spans, any length
+        if (avail.h == 0) return .{ .w = @min(ctx.labelWidth(raw, c.mnemonics), avail.w), .h = 0 };
+        if (!self.wrap) return .{ .w = @min(ctx.labelWidth(raw, c.mnemonics), avail.w), .h = ctx.line_height };
+        const e = if (spans) wrap.extent(mnemonic.Spans.init(raw), avail.w, ctx) else wrap.extent(&[_][]const u8{raw}, avail.w, ctx);
         return .{ .w = @min(e.width, avail.w), .h = e.lines *| ctx.line_height };
     }
+
+    /// Calls `f.piece(span, bytes, adv)` for each span's part inside the global byte range `[a, b)` of the stripped label
+    /// (`RichText.eachPiece`'s walk over `mnemonic.Spans`), `adv` the advance within the line.
+    fn eachSpanPiece(raw: []const u8, a: usize, b: usize, measurer: anytype, f: anytype) void {
+        var it = mnemonic.Spans.init(raw);
+        var base: usize = 0;
+        var adv: u32 = 0;
+        while (it.next()) |sp| {
+            const lo = @max(a, base);
+            const hi = @min(b, base + sp.text.len);
+            if (lo < hi) {
+                const bytes = sp.text[lo - base .. hi - base];
+                f.piece(sp.mark, bytes, adv);
+                adv += measurer.textWidth(bytes);
+            }
+            base += sp.text.len;
+            if (base >= b) break;
+        }
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
-        var run: [1]rich_text.Run = undefined;
-        // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
-        run[0] = .{ .text = currentText(self), .fg = s.theme.contentInk(self.fg, false) };
+        const raw = currentText(self);
+        const ink = s.theme.contentInk(self.fg, false); // body text inks in the theme's fg unless `fg` is set
+        if (mnemonic.Spans.applies(raw, c.mnemonics)) { // the stripped spans, drawn without a copy, the mnemonic underlined
+            const r = c.rect;
+            if (r.w == 0 or r.h == 0) return;
+            if (!self.wrap) {
+                _ = render.drawLabel(s, r.x, r.y, r.x +| r.w, raw, true, ink);
+                return;
+            }
+            var sink = struct {
+                raw: []const u8,
+                s: *Surface,
+                r: Rect,
+                y: u16,
+                ink: Color,
+                pub fn line(k: *@This(), l: wrap.Line) bool {
+                    if (k.y >= k.r.y +| k.r.h) return false;
+                    eachSpanPiece(k.raw, l.start, l.end, wrap.Columns{}, k);
+                    k.y += 1;
+                    return true;
+                }
+                pub fn piece(k: *@This(), mark: bool, bytes: []const u8, adv: u32) void {
+                    if (adv >= k.r.w) return;
+                    _ = render.drawPiece(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, mark, k.ink);
+                }
+            }{ .raw = raw, .s = s, .r = r, .y = r.y, .ink = ink };
+            wrap.forEachLine(mnemonic.Spans.init(raw), r.w, wrap.Columns{}, &sink);
+            return;
+        }
+        const run = [1]rich_text.Run{.{ .text = raw, .fg = ink }};
         rich_text.RichText.renderRuns(&run, self.wrap, s, c.rect);
     }
 
@@ -96,7 +153,45 @@ pub const TextBlock = struct {
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
-        const run = [1]rich_text.Run{.{ .text = currentText(self), .fg = self.fg }};
+        const raw = currentText(self);
+        if (mnemonic.Spans.applies(raw, c.mnemonics)) { // placement as RichText.paintRuns, drawn span by span with the underline
+            const painter = pc.painter;
+            const r = pc.r;
+            const metrics = painter.ps.metrics;
+            const lh = @as(u32, metrics.line_height);
+            const fg = painter.resolveColor(theme.contentInk(self.fg, false), false);
+            const bg = painter.resolveColor(theme.color(.bg), true);
+            if (!self.wrap) {
+                const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
+                painter.drawLabel(r.x, ty, raw, true, fg, bg);
+                return;
+            }
+            const max_w: u16 = @intCast(@min(r.w, std.math.maxInt(u16)));
+            const block = @as(u32, wrap.extent(mnemonic.Spans.init(raw), max_w, metrics).lines) * lh;
+            var sink = struct {
+                raw: []const u8,
+                painter: *PixelPainter,
+                metrics: pixel_surface.FontMetrics,
+                x: u32,
+                y: u32,
+                bottom: u32,
+                lh: u32,
+                fg: pixel_surface.Rgba,
+                bg: pixel_surface.Rgba,
+                pub fn line(k: *@This(), l: wrap.Line) bool {
+                    if (k.y >= k.bottom) return false;
+                    eachSpanPiece(k.raw, l.start, l.end, k.metrics, k);
+                    k.y += k.lh;
+                    return true;
+                }
+                pub fn piece(k: *@This(), mark: bool, bytes: []const u8, adv: u32) void {
+                    _ = k.painter.drawPiece(k.x +| adv, k.y, bytes, mark, k.fg, k.bg);
+                }
+            }{ .raw = raw, .painter = painter, .metrics = metrics, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh, .fg = fg, .bg = bg };
+            wrap.forEachLine(mnemonic.Spans.init(raw), max_w, metrics, &sink);
+            return;
+        }
+        const run = [1]rich_text.Run{.{ .text = raw, .fg = self.fg }};
         rich_text.RichText.paintRuns(&run, self.wrap, pc.painter, theme, pc.r);
     }
 };
