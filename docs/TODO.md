@@ -23,7 +23,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 ## Arc: copy, mnemonics, no-cascade style, system theme, Win32 dark mode, UIA, native mappings (design 2026-12-14)  (01M9V8716)
 \# Build tasks, in dependency order
 
-- [ ] `01M9VVWG4` UIA Text pattern: wrapped rows as lines, Repl's input row in the document, ScrollIntoView #prism #a11y #win32
+- [c] `01M9VVWG4` UIA Text pattern: wrapped rows as lines, Repl's input row in the document, ScrollIntoView #prism #a11y #win32
   From 01M9VPQDG (2026-12-14): the Text pattern's Line unit is a hard newline line, so a soft-wrapped TextArea paragraph reads as one line to…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
