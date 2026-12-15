@@ -14,54 +14,6 @@
   Hands-on checks of prism's desktop window (docs/desktop-host.md, "What each tier can prove" > Hands-on). Record each one as seen or not…
 - [ ] `01M8QSBED` prism web host: screen-reader validation of the accessibility mirror (NVDA, VoiceOver, TalkBack) — the hands-on list no harness reaches #prism #wasm #semantic #scott-testing
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
-- [ ] `01M9V1JDT` Mnemonics everywhere: labelled controls interpret & like menus on every host (stripped text, underline, Alt+letter), fixing Win32's divergent & handling #prism #feature #design
-  Owner decision 2026-12-14: mnemonics everywhere. Today Win32 creates STATIC/BUTTON (label, button, checkbox, radio, group box;…
-- [ ] `01M9V1JDV` Style overrides: one shared fg/bg/elevation override on every control with one resolver (replaces 24 per-control fg fields and the contentInk+resolveColor two-step) #prism #api #design
-  Found 2026-12-14 (owner-requested controls review). Per-instance style overrides are per-control fields, inconsistently: 24 controls carry…
-- [c] <a id="01M9VC1N0Y20KTV87ED9DQWVNZ"></a>`01M9VC1N0` Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups #prism #a11y #wasm
-  Follow-up from 01M9VBGEE (2026-12-14): prism now treats a radio group as one Tab stop with arrows moving and selecting inside it (FocusRing…
-- [c] <a id="01M9VDHATAVMK3F6Z7G6PF8D3Q"></a>`01M9VDHAT` C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView) #prism #cabi
-  Found 2026-12-14 by the review-fix lane: List gained on_context(..., source, ctx) and requestContext(row, x, y, source) in Zig, but the C…
-- [c] <a id="01M9VDHZTYCVKAGQ9T03SHR1Q4"></a>`01M9VDHZT` paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region) #prism #bug
-  Found 2026-12-14 by the style review-fix lane (src/render/pixel_surface.zig paintNode). dispatch.paintsNative(node, theme) answers true…
-- [c] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
-  Needs: S1 (shares `pixel_surface.zig`, `surface.zig`). Signature change (`paintIndicatorLabel`). Fulfils 01M9V1JDT. Design §2 "API".
-- [c] <a id="01M9V871CYR90EW6R3H2B9CTFT"></a>`01M9V871CY` M2: The control mnemonic face, the router, and the Alt-chord step in every key router #prism
-  Needs: M1. Signature change (`LoopKey.passed`: every `switch` on it; `Control.VTable` fields). Fulfils 01M9V1JDT. Design §2.
-- [c] <a id="01M9V871DV0MBVW6TPTBW8MN39"></a>`01M9V871D` M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in #prism
-  Needs: M2. Fulfils 01M9V1JDT.
-- [c] <a id="01M9V871EQJQQGZ0NPAWKD8SQP"></a>`01M9V871E` M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics #prism
-  Needs: M3, 01M9V1JDS merged (`table_view.zig`). Fulfils 01M9V1JDT.
-- [c] <a id="01M9V871FPEF5GAFXQRB22N4R7"></a>`01M9V871F` U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table #prism
-  Needs: M2. New work (UI Automation). Design §5.
-- [c] <a id="01M9V871GH0ZTB86PGPJWW4K78"></a>`01M9V871G` S1c: Part style targets on List, TableView, TreeView and TabControl #prism
-  Needs: S1, C1, M4, 01M9V1JDS merged. Fulfils 01M9V1JDV. Design §1 "No cascade".
-- [c] <a id="01M9V871HF4VZKK4CWRXM3V7BC"></a>`01M9V871H` S2: Per-control fg and elevation fields become style, batch 1 #prism
-  Needs: S1, M4. Fulfils 01M9V1JDV.
-- [c] <a id="01M9V871JFQQ32R6K7GVM89JCP"></a>`01M9V871J` S3: fg fields become style, batch 2 #prism
-  Needs: S2. Fulfils 01M9V1JDV.
-- [c] <a id="01M9V871KANGYC345HT2WCS8W9"></a>`01M9V871K` S4: fg fields become style, batch 3; Theme.contentInk deleted #prism
-  Needs: S3. Fulfils 01M9V1JDV.
-- [c] <a id="01M9V871M5VFK3EKRFT2ENND33"></a>`01M9V871M` M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump #prism
-  Needs: M4, C2 (same pump). Fulfils 01M9V1JDT. Design §2 "Hosts".
-- [c] <a id="01M9V871N39CM5WSYT64GBXKF8"></a>`01M9V871N` M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts #prism
-  Needs: M4. Fulfils 01M9V1JDT. Design §2 "Hosts".
-- [c] <a id="01M9V871NZDDSJ9B9SCHFETET0"></a>`01M9V871NZ` A1: C ABI and C# for style, mnemonics and copy #prism
-  Needs: S4, S1b, S1c, M4, C1, 01M9SY804 merged. Fulfils the C ABI parts of 01M9V1JDV, 01M9V1JDT, 01M9SXV0M.
-- [c] <a id="01M9V871PWHFYZN43EDASCTZGG"></a>`01M9V871P` Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target #prism
-  Needs: S4. Signature change (`Color` grows: every exhaustive `switch`, the C ABI colour range). New work. Design §4 "No theme set".
-- [c] <a id="01M9V871QSNG0HP8V8PDXQ8MQ3"></a>`01M9V871Q` W1: Win32 takes a window theme; system colours live; the contained dark-mode module #prism
-  Needs: Y1. New work (the style half fulfils 01M9V1JDV). Design §4.
-- [c] <a id="01M9V871RPNMBAWXY8ZSCNF877"></a>`01M9V871R` W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed #prism
-  Needs: W1, S1c, M5. Fulfils 01M9V1JDV (native half); the rest is new work. Design §1 "Native projection", §4.
-- [c] <a id="01M9V871TJMP5EEBNQGRVN1075"></a>`01M9V871T` U2: UIA providers for prism-drawn islands: COM plumbing, navigation, properties #prism
-  Needs: U1. Serialize with W2 (`win32.zig`). New work. Design §5.
-- [c] <a id="01M9VJ85T7BHHHAQJQM03XGVWP"></a>`01M9VJ85T` G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop #prism #a11y
-  \### G1: `FocusRing` answers a radio group's host, a member's position, and a member's stop; a caption's access key lands on the stop
-- [c] <a id="01M9VJ85X190ZNM897TA16SH1B"></a>`01M9VJ85X` G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed #prism #a11y
-  \### G2: Mirror stream v6: the host is the `radiogroup`, radios carry position and size, the synthesized element is removed
-- [c] <a id="01M9VJ8606QKKTCNN5PAKQDNQQ"></a>`01M9VJ860` G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key #prism #a11y
-  \### G4: Win32 native: the group box precedes its members in z-order; `WS_GROUP` follows the group key
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
@@ -71,48 +23,6 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 ## Arc: copy, mnemonics, no-cascade style, system theme, Win32 dark mode, UIA, native mappings (design 2026-12-14)  (01M9V8716)
 \# Build tasks, in dependency order
 
-- [c] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
-- [c] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
-- [c] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
-- [c] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
-- [c] [`01M9V871F`](#01M9V871FPEF5GAFXQRB22N4R7) U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table
-- [c] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
-- [c] [`01M9V871H`](#01M9V871HF4VZKK4CWRXM3V7BC) S2: Per-control fg and elevation fields become style, batch 1
-- [c] [`01M9V871J`](#01M9V871JFQQ32R6K7GVM89JCP) S3: fg fields become style, batch 2
-- [c] [`01M9V871K`](#01M9V871KANGYC345HT2WCS8W9) S4: fg fields become style, batch 3; Theme.contentInk deleted
-- [c] [`01M9V871M`](#01M9V871M5VFK3EKRFT2ENND33) M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump
-- [c] [`01M9V871N`](#01M9V871N39CM5WSYT64GBXKF8) M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts
-- [c] [`01M9V871NZ`](#01M9V871NZDDSJ9B9SCHFETET0) A1: C ABI and C# for style, mnemonics and copy
-- [c] [`01M9V871P`](#01M9V871PWHFYZN43EDASCTZGG) Y1: The system theme: sys_* role colours, theme.system, SystemColors, and "no theme" on every target
-- [c] [`01M9V871Q`](#01M9V871QSNG0HP8V8PDXQ8MQ3) W1: Win32 takes a window theme; system colours live; the contained dark-mode module
-- [c] [`01M9V871R`](#01M9V871RPNMBAWXY8ZSCNF877) W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed
-- [c] `01M9V871S` Y2: Web and C ABI system colours #prism
-  Needs: Y1, M6, A1 (same files). New work. Design §4 "No theme set".
-- [c] [`01M9V871T`](#01M9V871TJMP5EEBNQGRVN1075) U2: UIA providers for prism-drawn islands: COM plumbing, navigation, properties
-- [c] `01M9V871V` U3: UIA patterns and focus #prism
-  Needs: U2. New work. Design §5.
-- [c] `01M9V871W` U4: UIA events, popup shells, top-level composites, NVDA drive #prism
-  Needs: U3. New work. Design §5.
-- [c] `01M9V871X` N1: Per-target native split: realizes(kind), the island fallback, four new widget kinds #prism
-  Needs: U2, W2. Signature change (`WidgetKind` grows). New work. Design §6.
-- [c] `01M9V871Y` N2: Calendar is a native SysMonthCal32 on Win32 #prism
-  Needs: N1. New work.
-- [c] `01M9V871YZ` N3: DatePicker and TimePicker are native SysDateTimePick32 on Win32 #prism
-  Needs: N1. New work.
-- [c] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
-  Needs: N1. New work.
-- [c] [`01M9VC1N0`](#01M9VC1N0Y20KTV87ED9DQWVNZ) Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups
-- [c] [`01M9VDHAT`](#01M9VDHATAVMK3F6Z7G6PF8D3Q) C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView)
-- [c] [`01M9VDHZT`](#01M9VDHZTYCVKAGQ9T03SHR1Q4) paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)
-- [ ] `01M9VHK06` Radio groups can be named: an accessible name for the group (web role=radiogroup, UIA Group) that today is synthesized unnamed #prism #a11y #design
-  From 01M9VC1N0 (2026-12-14): radios share a Signal and no container node, so the web mirror synthesizes one role=radiogroup per (parent,…
-- [c] [`01M9VJ85T`](#01M9VJ85T7BHHHAQJQM03XGVWP) G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop
-- [c] [`01M9VJ85X`](#01M9VJ85X190ZNM897TA16SH1B) G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed
-- [c] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
-  \### G3: The UIA snapshot and map carry the host and the set position
-- [c] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
-- [c] `01M9VPQDG` UIA Text pattern (ITextProvider/ITextRangeProvider) for Console, Repl, TextArea and TextInput, so a screen reader reads by line/word and follows the caret #prism #a11y #win32
-  From U3 (2026-12-14): Console and Repl expose their scrollback as one read-only Value on a Document (VTable.semanticText); there is no…
 - [ ] `01M9VVWG4` UIA Text pattern: wrapped rows as lines, Repl's input row in the document, ScrollIntoView #prism #a11y #win32
   From 01M9VPQDG (2026-12-14): the Text pattern's Line unit is a hard newline line, so a soft-wrapped TextArea paragraph reads as one line to…
 
