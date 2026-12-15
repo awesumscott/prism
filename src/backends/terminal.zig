@@ -121,6 +121,10 @@ pub const RunOptions = struct {
     mouse: bool = false,
     /// The cap-set a pointer hook is handed (`mouse`).
     caps: prism.CapSet = .{},
+    /// The theme the tree renders under. Null is `prism.theme.system`: the terminal's own colours (the default
+    /// foreground and background, SGR 39 / 49, and the user's ANSI palette for the roles). `prism.theme.default`
+    /// (black on green) is a theme like any other, by name.
+    theme: ?prism.Theme = null,
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -156,6 +160,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var back = try prism.Surface.init(alloc, term.w, term.h);
     defer front.deinit(alloc);
     defer back.deinit(alloc);
+    const run_theme = runTheme(opts);
+    front.theme = &run_theme;
+    back.theme = &run_theme;
     var force_full = true;
     // The frame half every loop shares: this loop's scheduler, the overlay layer and ITS OWN view of the
     // layer's generation (never a flag another consumer of the layer can clear first).
@@ -179,6 +186,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
         term.querySize();
         if (term.w != last_w or term.h != last_h) {
             try resizeSurfaces(alloc, &front, &back, term.w, term.h);
+            front.theme = &run_theme;
+            back.theme = &run_theme;
             last_w = term.w;
             last_h = term.h;
             force_full = true;
@@ -298,6 +307,11 @@ const LoopHook = struct {
 
 /// A fresh `w`×`h` front/back pair, swapped in only once both exist: a failed allocation leaves the old pair as it was
 /// (never freed), so the caller's defers never free a slice twice.
+/// The theme the loop renders under: the caller's, else `prism.theme.system` (the terminal's own colours).
+fn runTheme(opts: RunOptions) prism.Theme {
+    return opts.theme orelse prism.theme.system;
+}
+
 fn resizeSurfaces(alloc: std.mem.Allocator, front: *prism.Surface, back: *prism.Surface, w: u16, h: u16) std.mem.Allocator.Error!void {
     var fresh_front = try prism.Surface.init(alloc, w, h);
     errdefer fresh_front.deinit(alloc);
@@ -481,4 +495,9 @@ test {
     // The platform backend's own host tests (`term_posix.zig`: the locale rules and the read outcomes).
     _ = Terminal;
     if (comptime builtin.target.os.tag != .windows and builtin.target.os.tag != .freestanding) _ = @import("term_posix.zig");
+}
+
+test "RunOptions.theme: null is theme.system, a given theme is kept (the terminal's own colours are the no-theme default)" {
+    try testing.expect(std.meta.eql(prism.theme.system, runTheme(.{})));
+    try testing.expect(std.meta.eql(prism.theme.light, runTheme(.{ .theme = prism.theme.light })));
 }

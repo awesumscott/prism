@@ -37,6 +37,12 @@ public enum Color : byte
     Magenta = 6,
     Cyan = 7,
     White = 8,
+    SysAccent = 9,
+    SysDanger = 10,
+    SysHover = 11,
+    SysBorder = 12,
+    SysBevelLight = 13,
+    SysBevelDark = 14,
 }
 
 /// <summary>GENERATED (c-abi.md §12) from the Zig tag set by tools/gen-cabi.zig. Mirrors prism_c.h's `enum prism_orientation`.</summary>

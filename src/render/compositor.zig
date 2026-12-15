@@ -20,7 +20,7 @@ const ESC = "\x1b";
 
 fn sgrCode(c: Color) u16 {
     // 9 = 39 / 49, the terminal's default foreground / background.
-    return if (c == .default) 9 else framebuffer.paletteIndex(c, false);
+    return if (c == .default or c == .sys_border) 9 else framebuffer.paletteIndex(c, false);
 }
 
 /// A fixed-capacity ANSI delta buffer over a `FixedBuf` (one chunk of a diff; a frame that needs more
@@ -144,7 +144,7 @@ const testing = std.testing;
 test "sgrCode and paletteIndex agree for every non-default colour (one ANSI order)" {
     inline for (@typeInfo(Color).@"enum".field_names) |name| {
         const c = @field(Color, name);
-        if (c == .default) {
+        if (c == .default or c == .sys_border) {
             try testing.expectEqual(@as(u16, 9), sgrCode(c));
         } else {
             try testing.expectEqual(@as(u16, framebuffer.paletteIndex(c, false)), sgrCode(c));
@@ -348,4 +348,51 @@ test "diffChunk: a worst-case cell emitted with exactly CELL_RESERVE free still 
     try testing.expect(try diffChunk(&old, &new, &out, &cur));
     try testing.expect(!out.buf.truncated);
     try testing.expect(std.mem.endsWith(u8, out.slice(), ESC ++ "[24m" ++ RESET));
+}
+
+test "diffToAnsi: sys_* roles emit the terminal's own colours (accent yellow, danger red, hover cyan, border default, bevels white / black)" {
+    var a = try Surface.init(testing.allocator, 6, 1);
+    defer a.deinit(testing.allocator);
+    var b = try Surface.init(testing.allocator, 6, 1);
+    defer b.deinit(testing.allocator);
+    b.putCluster(0, 0, "A", 1, .sys_accent, .default);
+    b.putCluster(1, 0, "B", 1, .sys_danger, .default);
+    b.putCluster(2, 0, "C", 1, .sys_hover, .default);
+    b.putCluster(3, 0, "D", 1, .sys_border, .default);
+    b.putCluster(4, 0, "E", 1, .sys_bevel_light, .default);
+    b.putCluster(5, 0, "F", 1, .sys_bevel_dark, .sys_border);
+    var out = AnsiBuf{};
+    try testing.expect(try diffToAnsi(&a, &b, &out));
+    try testing.expectEqualStrings(
+        ESC ++ "[1;1H" ++ ESC ++ "[33m" ++ ESC ++ "[49mA" ++
+            ESC ++ "[1;2H" ++ ESC ++ "[31mB" ++
+            ESC ++ "[1;3H" ++ ESC ++ "[36mC" ++
+            ESC ++ "[1;4H" ++ ESC ++ "[39mD" ++
+            ESC ++ "[1;5H" ++ ESC ++ "[37mE" ++
+            ESC ++ "[1;6H" ++ ESC ++ "[30m" ++ ESC ++ "[49mF" ++
+            ESC ++ "[39;49m",
+        out.slice(),
+    );
+}
+
+test "diffToAnsi: a tree rendered under theme.system writes the default foreground and background, never a palette fill" {
+    const controls = @import("../controls/controls.zig");
+    var tb = controls.TextBlock.init("hi");
+    var a = try Surface.init(testing.allocator, 4, 1);
+    defer a.deinit(testing.allocator);
+    var b = try Surface.init(testing.allocator, 4, 1);
+    defer b.deinit(testing.allocator);
+    b.theme = &core.theme.system;
+    _ = tb.control.measure(.{ .w = 4, .h = 1 }, core.layout.cell);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 1 });
+    tb.control.render(&b);
+    var out = AnsiBuf{};
+    try testing.expect(try diffToAnsi(&a, &b, &out));
+    // Only the reset (39 / 49) and no SGR 30..37 / 40..47 colour: the terminal's own colours.
+    try testing.expect(std.mem.find(u8, out.slice(), "h") != null and std.mem.find(u8, out.slice(), "i") != null);
+    const bytes = out.slice();
+    for (bytes, 0..) |ch, i| {
+        if (ch == 0x1b and i + 3 < bytes.len and bytes[i + 1] == '[' and (bytes[i + 2] == '3' or bytes[i + 2] == '4'))
+            try testing.expectEqual(@as(u8, '9'), bytes[i + 3]);
+    }
 }

@@ -166,7 +166,9 @@ pub const Options = struct {
     /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
     title: []const u8 = "prism",
     /// The browser host's themes and looks (`.window` on wasm; every other target ignores them). `theme`
-    /// null is `prism.theme.native`; `policy` picks the native or cell look; `font` the face.
+    /// null is `prism.theme.system_native` (the host's own colours, the native look); `policy` picks the native
+    /// or cell look; `font` the face. The hosted `.terminal` arm takes it too, null being `prism.theme.system`
+    /// there (the terminal's own colours); the Enix arm and the render-to-buffer sinks keep `prism.theme.default`.
     theme: ?prism.Theme = null,
     policy: prism.pixel_surface.BackendPolicy = .{},
     font: Font = .bitmap,
@@ -341,6 +343,7 @@ fn terminalOptions(opts: Options) terminal.RunOptions {
         .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
         .mouse = opts.mouse,
         .caps = opts.caps,
+        .theme = opts.theme,
     };
 }
 
@@ -598,7 +601,7 @@ fn runDesktop(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) Run
 /// `PixelSession.Config` from `opts`, for either pixel host.
 fn pixelSessionConfig(opts: Options, ring: ?*prism.FocusRing) prism.PixelSession.Config {
     var sc = prism.PixelSession.Config{
-        .theme = opts.theme orelse prism.theme.native,
+        .theme = opts.theme orelse prism.theme.system_native,
         .policy = opts.policy,
         .ring = ring,
         .overlay = opts.overlay,

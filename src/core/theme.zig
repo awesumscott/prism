@@ -409,6 +409,62 @@ pub const default = Theme{
     .density = .{ .pad = 0, .gap = 0 },
 };
 
+/// Light or dark: the one scheme fact a host reports beside its colours.
+pub const Scheme = enum { light, dark };
+
+/// What a host reports as its own colours, `0x00RRGGBB`: the values the `sys_*` cell colours (and `.default`, under
+/// `system`) resolve to. The host owns one and rewrites it in place; the surface holds a pointer and is told with
+/// `PixelSession.systemColorsChanged()`. `classic_system_colors` is the built-in set used when no host reports one.
+pub const SystemColors = struct {
+    bg: u32,
+    fg: u32,
+    accent: u32,
+    danger: u32,
+    hover: u32,
+    border: u32,
+    bevel_light: u32,
+    bevel_dark: u32,
+    scheme: Scheme = .light,
+    high_contrast: bool = false,
+};
+
+/// The built-in set a surface uses until a host supplies its own: the classic light Windows palette
+/// (BTNFACE, BTNTEXT, HIGHLIGHT, a fixed red, HOTLIGHT, WINDOWFRAME, 3DHIGHLIGHT, 3DSHADOW).
+pub const classic_system_colors = SystemColors{
+    .bg = 0xF0F0F0,
+    .fg = 0x000000,
+    .accent = 0x0078D7,
+    .danger = 0xC00000,
+    .hover = 0x0066CC,
+    .border = 0x646464,
+    .bevel_light = 0xFFFFFF,
+    .bevel_dark = 0xA0A0A0,
+};
+
+/// `system` — the theme a program gets when its author writes none: the host's own colours (the OS's, a terminal's,
+/// the page's), as a VB form takes the desktop's. Every role is a "host colour" cell colour, so it holds no palette
+/// value; the surface that rasterizes the cell supplies it (`SystemColors`; a terminal's SGR default / ANSI roles).
+/// Cell-only, density 0. `theme.default` (black/green) stays available by name and is not this.
+pub const system = Theme{
+    .bg = .default,
+    .fg = .default,
+    .accent = .sys_accent,
+    .danger = .sys_danger,
+    .hover = .sys_hover,
+    .border = .sys_border,
+    .bevel_light = .sys_bevel_light,
+    .bevel_dark = .sys_bevel_dark,
+};
+
+/// `system_native` — `system` for the pixel hosts: the same colours with the Win9x box metrics and the classic
+/// density (what `native` is to `classic`), so a program with no theme keeps the native look and takes the host's
+/// colours.
+pub const system_native = blk: {
+    var t = nativeFrom(system);
+    t.density = classic.density;
+    break :blk t;
+};
+
 /// `light` — a conventional light scheme: white field, black ink, blue accent. The proof the contract
 /// isn't wedded to the hacker identity (defaults are just a theme). Bevels are gray/black for a subtle
 /// raised edge on a light field.
