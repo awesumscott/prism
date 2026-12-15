@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const mnemonic = @import("../core/mnemonic.zig");
 const Keystroke = core.Keystroke;
 const overlay_mod = @import("../render/overlay.zig");
 const Control = core.Control;
@@ -176,7 +177,10 @@ pub fn semanticView(node: *Control, view: ViewCtx, sink: anytype) void {
             const typed: core.SemanticValue = if (n.vtable.semanticValue) |sv| sv(n) else .none;
             // The emitted name: `vtable.semanticName` if the control derives it fresh (Tooltip's `text`),
             // else the plain `name` field every other control still uses (`control.zig`'s doc).
-            const name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
+            const raw_name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
+            // A control whose label is `&`-marked text (`Control.mnemonics`) emits its name stripped; sinks copy it.
+            var name_buf: [mnemonic.display_cap]u8 = undefined;
+            const name: []const u8 = mnemonic.display(&name_buf, raw_name, n.mnemonics).text;
             // The stored flags copied WHOLE (a flag added to `TreeState` cannot be dropped here); only
             // `checked` has a live source that may differ from its stored copy.
             var tree = n.sem_state;
@@ -1009,6 +1013,22 @@ test "forest: READ and INVOKE address the same forest — every emitted ordinal 
     f.menu.control.observe_cap = OWNER_CAP;
     try testing.expect(resolveById(&f.base.control, &f.layer, .{}, "menu") == null);
     try testing.expectEqual(&f.menu.control, resolveById(&f.base.control, &f.layer, .{ .held = &.{OWNER_CAP} }, "menu").?);
+}
+
+test "semanticView: a control with `mnemonics` emits its name with the '&' marker stripped; one without keeps it" {
+    var on = TextBlock.init("x");
+    on.control.role = .button;
+    on.control.name = "&Save && Exit";
+    on.control.mnemonics = true;
+    var off = TextBlock.init("x");
+    off.control.role = .button;
+    off.control.name = "R&D";
+    var root = StackPanel.init(&.{ &on.control, &off.control });
+    var t = SemanticText{};
+    semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &t);
+    try testing.expect(std.mem.find(u8, t.slice(), "Save & Exit") != null);
+    try testing.expect(std.mem.find(u8, t.slice(), "&Save") == null);
+    try testing.expect(std.mem.find(u8, t.slice(), "R&D") != null);
 }
 
 test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.text`, not a baked-in copy" {

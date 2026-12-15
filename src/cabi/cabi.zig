@@ -1674,6 +1674,16 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
         out.* = @intFromBool(consumed);
         return PRISM_OK;
     }
+    // Step 2a of `routeLoopKey`: an Alt+letter/digit chord goes to the focused control first, then to the access-key
+    // router over the focused control's tree; neither took it: 0 (a host may leave the chord to its platform).
+    if (prism.mnemonic_router.chordChar(ks)) |ch| {
+        var used = tree.ring.handleKey(ks);
+        if (!used) if (prism.mnemonic_router.scopeRoot(&tree.ring)) |root| {
+            used = prism.mnemonic_router.route(root, &tree.ring, ch, .{});
+        };
+        out.* = @intFromBool(used);
+        return PRISM_OK;
+    }
     // An arrow is the focused control's alone (`FocusRing.handleArrow`): a claimed arrow, a text caret's edge and
     // a radio group's move answer 1; one nobody keeps answers 0, and no arrow moves focus between controls.
     // `raw_arrows` is a RUN option (the control alone, no caret or radio rule): this headless call has no such

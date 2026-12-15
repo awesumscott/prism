@@ -1324,6 +1324,13 @@ carries the request's source, so `prism_contextmenu_open` called from inside it 
 or Shift+F10 request and on none for a pointer one. C#: `List.Context` (`row` an `int?`). Pinned by `cabi_test.zig` and
 `ListContextTests`.
 
+Also in the 5.3 batch, a behavior change with no new symbol (01M9V871CY): `prism_tree_key` runs the access-key step after the
+overlay and before the arrow rule. An Alt chord with a letter or digit (Shift allowed, no Ctrl or Meta) is offered to the focused
+control first, then to the control tree it sits in: a visible control whose `Control.mnemonics` is on and whose label marks that
+letter (`&S`) takes focus and acts (several matches cycle focus and act on none). `*consumed` is 1 when either took it and 0 when
+nobody did, so a host may leave the chord to its platform. No kind carries a label face yet (the labelled controls adopt it in
+M3), so today the step answers 0 for every kind.
+
 ### 9i. The desktop window (01M8XMCPN)
 
 `PRISM_ABI_MINOR` 9 → 10, a behavior change with no new symbol: `prism_tree_run` with `PRISM_MODE_WINDOW` opens a pixel

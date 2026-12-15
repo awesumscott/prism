@@ -42,6 +42,7 @@ const core = @import("../core/core.zig");
 const hit_test = @import("../input/hit_test.zig");
 const pixel_surface = @import("pixel_surface.zig");
 const FocusRing = @import("../input/focus.zig").FocusRing;
+const input = @import("../input/input.zig");
 const Keystroke = @import("../input/key.zig").Keystroke;
 const Control = core.Control;
 const Surface = core.Surface;
@@ -390,8 +391,9 @@ pub const OverlayLayer = struct {
 pub const LoopKey = enum {
     handled,
     quit,
-    /// An arrow the focused control (and the caret and radio rules) did not take: arrows never move focus between
-    /// controls, so nothing used it and the host may (a browser page scrolls).
+    /// A key nobody consumed that the host may use: an arrow the focused control (and the caret and radio rules) did
+    /// not take (arrows never move focus between controls; a browser page scrolls), or an Alt+letter/digit chord no
+    /// control's mnemonic claimed (the platform keeps it).
     declined,
 };
 
@@ -412,6 +414,9 @@ pub const HostKeyHook = struct {
 ///   1. the overlay's key owner, exclusively (`OverlayLayer.routeKey`) — with a menu open, no key reaches
 ///      the app or the ring behind it, and Escape can never reach the quit path (01M28T85G RISK 9);
 ///   2. the app's hook (`host`);
+///   2a. an access-key chord (`mnemonic.chordChar`: Alt with a letter or digit): the focused control first (one with
+///      its own use for the chord keeps it), then `mnemonic.route` over the focused control's window or overlay tree;
+///      neither took it: `.declined`, a chord nothing claimed that the host may leave to its platform;
 ///   3. the chord Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a
 ///      Repl closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
 ///   4. an arrow chord → `FocusRing.handleArrow` (the focused control first; a text field keeps its
@@ -426,6 +431,11 @@ pub const HostKeyHook = struct {
 pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, ks: Keystroke, raw_arrows: bool) LoopKey {
     if (overlay) |layer| if (layer.routeKey(ks) != null) return .handled;
     if (host) |hk| if (hk.offer(ks)) return .handled;
+    if (input.mnemonic.chordChar(ks)) |ch| {
+        if (ring.handleKey(ks)) return .handled;
+        if (input.mnemonic.scopeRoot(ring)) |root| if (input.mnemonic.route(root, ring, ch, .{})) return .handled;
+        return .declined;
+    }
     if (ks == .chord and ks.chord.key == .escape) return if (ring.handleKey(ks)) .handled else .quit;
     if (ks.isArrow()) {
         const taken = if (raw_arrows) ring.handleKey(ks) else ring.handleArrow(ks);

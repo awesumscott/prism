@@ -278,6 +278,7 @@ pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page Ga
 const input = @import("input/input.zig");
 const scheduling = @import("scheduling/scheduling.zig");
 pub const FocusRing = input.FocusRing;
+pub const mnemonic_router = input.mnemonic; // the access-key router: `chordChar`, `route`, `scopeRoot` (the core scanner is `prism.mnemonic`)
 pub const Key = input.Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
 pub const Mods = input.Mods;
 pub const knownMask = input.knownMask; // the named-bit mask of a packed flag struct (`Mods.known_mask`)

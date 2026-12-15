@@ -6927,3 +6927,41 @@ test "pixel seam: an open menu stays in prism_tree_semantic of a root that is no
     };
     try testing.expectEqual(@as(usize, 1), layers);
 }
+
+var g_mnemonic_hits: u32 = 0;
+fn mnemonicProbeLabel(_: *const prism.Control) []const u8 {
+    return "&Save";
+}
+fn mnemonicProbeAct(_: *prism.Control) void {
+    g_mnemonic_hits += 1;
+}
+
+test "cabi: prism_tree_key runs the access-key step: a claimed Alt chord is consumed, an unclaimed one is not" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "Go", 1).?;
+    var items = [_]?*PrismControl{btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    // A probe face over the button: label "&Save" with an activation (the labelled controls take this face in M3).
+    const c = cabi.nodeOf(btn).?.control();
+    var vt = c.vtable.*;
+    vt.label = mnemonicProbeLabel;
+    vt.on_mnemonic = .{ .activate = mnemonicProbeAct };
+    c.vtable = &vt;
+    c.mnemonics = true;
+    const alt_s = Keystroke.with(.s, .{ .alt = true });
+    const alt_q = Keystroke.with(.q, .{ .alt = true });
+
+    g_mnemonic_hits = 0;
+    var consumed: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_mnemonic_hits);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_q), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed); // nobody's chord: the host may use it
+    try testing.expectEqual(@as(u32, 1), g_mnemonic_hits);
+    c.mnemonics = false;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, kw(alt_s), &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed); // opted out
+}

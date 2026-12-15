@@ -30,6 +30,7 @@ const Style = @import("style.zig").Style;
 const Color = @import("cell.zig").Color;
 const DEC_MAX = @import("buf.zig").DEC_MAX;
 const decimalPadded = @import("buf.zig").decimalPadded;
+const mnemonic = @import("mnemonic.zig");
 
 /// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
 /// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
@@ -482,6 +483,9 @@ pub const Control = struct {
     // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
     role: Role = .group,
     name: []const u8 = "",
+    /// This control's label and semantic `name` are `&`-marked text (`core/mnemonic.zig`). Set by the labelled
+    /// controls' `init`; an app clears it for a label that is user data, or sets it on a TextBlock used as a caption.
+    mnemonics: bool = false,
     /// The author-assigned automation id — the cross-process ACT address (Enix semantic-ui.md
     /// §Relocation, ruled 2026-07-10). REQUIRED on an action-bearing node: the wire sink refuses to
     /// disclose the verbs of an id-less (or over-`ID_MAX`) actable node, so an unaddressable control is
@@ -560,12 +564,25 @@ pub const Control = struct {
     // Null by default — every existing Control literal is unaffected (the field has a default).
     on_invalidate: ?*const fn (*Control) void = null,
 
+    /// What an access key does on the control that owns it.
+    pub const MnemonicAct = union(enum) {
+        /// A caption (TextBlock, GroupBox): focus moves to the first control after this one, in tree order, that takes focus.
+        focus_next,
+        /// Focus the control (or its nearest ancestor that takes focus: a tab stub's TabControl), then run `f`.
+        activate: *const fn (*Control) void,
+    };
+
     pub const VTable = struct {
         pub const Native = union(enum) {
             none,
             widget: *const fn (*const Control) NativeWidget,
             owner_draw,
         };
+
+        /// The raw `&`-marked label this control draws, read live. null (default): no label, no mnemonic.
+        label: ?*const fn (*const Control) []const u8 = null,
+        /// What the control's access key does (see `mnemonicChar`).
+        on_mnemonic: MnemonicAct = .focus_next,
 
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
         /// MeasureOverride). Pure-ish; the base caches the result in `desired` for Arrange. Pass `ctx`
@@ -874,6 +891,13 @@ pub const Control = struct {
     pub fn keystroke(self: *Control, ks: Keystroke) bool {
         if (self.on_keystroke) |h| return h(self, ks);
         return false;
+    }
+    /// The control's access key (ASCII-lowercased): null when `mnemonics` is off, it has no `label`, the label marks
+    /// none, or it is disabled.
+    pub fn mnemonicChar(self: *const Control) ?u8 {
+        if (!self.mnemonics or self.sem_state.disabled) return null;
+        const f = self.vtable.label orelse return null;
+        return mnemonic.mnemonicOf(f(self));
     }
     /// The native widget descriptor, or null when this control has no native widget mapping (layout-only, or owner-draw).
     pub fn nativeWidget(self: *const Control) ?NativeWidget {
