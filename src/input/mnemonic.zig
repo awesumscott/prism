@@ -310,3 +310,21 @@ test "mnemonic: a caption's access key lands on the radio group's stop (the chec
     try testing.expectEqual(&r1.control, ring.focused().?);
     try testing.expectEqual(@as(usize, 1), sig.get());
 }
+
+test "mnemonic: a GroupBox caption's Alt+letter over a radio group focuses the checked radio" {
+    const controls = @import("../controls/controls.zig");
+    const Signal = @import("../reactivity/reactivity.zig").Signal;
+    var sig = Signal(usize).init(2);
+    var r0 = controls.RadioButton.init("S", 0, &sig);
+    var r1 = controls.RadioButton.init("M", 1, &sig);
+    var r2 = controls.RadioButton.init("L", 2, &sig);
+    const kids = [_]*Control{ &r0.control, &r1.control, &r2.control };
+    var sp = controls.StackPanel.init(&kids);
+    for (kids) |k| k.parent = &sp.control;
+    var gb = controls.GroupBox.init("&Size", &sp.control);
+    sp.control.parent = &gb.control;
+    var ring = FocusRing.init(&.{ &r0.control, &r1.control, &r2.control });
+    try testing.expect(route(&gb.control, &ring, 's', .{}));
+    try testing.expectEqual(&r2.control, ring.focused().?);
+    try testing.expectEqual(@as(usize, 2), sig.get());
+}
