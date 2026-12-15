@@ -52,6 +52,10 @@
   Needs: Y1. New work (the style half fulfils 01M9V1JDV). Design §4.
 - [ ] <a id="01M9V871RPNMBAWXY8ZSCNF877"></a>`01M9V871R` W2: Win32 native controls adhere to theme and style through colour hooks and the dark levers; owner-draw theme paths removed #prism
   Needs: W1, S1c, M5. Fulfils 01M9V1JDV (native half); the rest is new work. Design §1 "Native projection", §4.
+- [c] <a id="01M9VJ85T7BHHHAQJQM03XGVWP"></a>`01M9VJ85T` G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop #prism #a11y
+  \### G1: `FocusRing` answers a radio group's host, a member's position, and a member's stop; a caption's access key lands on the stop
+- [ ] <a id="01M9VJ85X190ZNM897TA16SH1B"></a>`01M9VJ85X` G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed #prism #a11y
+  \### G2: Mirror stream v6: the host is the `radiogroup`, radios carry position and size, the synthesized element is removed
 
 ## prism: the desktop window host — DesktopApp core behind a Shell, Mode.window on hosted targets, and a wgz shell (Windows first; Linux/macOS when wgz has those windows)  (01M8QSBE9)
 Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA emulator front end) has no desktop host; `.window` on a…
@@ -98,10 +102,8 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9VDHZT`](#01M9VDHZTYCVKAGQ9T03SHR1Q4) paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)
 - [ ] `01M9VHK06` Radio groups can be named: an accessible name for the group (web role=radiogroup, UIA Group) that today is synthesized unnamed #prism #a11y #design
   From 01M9VC1N0 (2026-12-14): radios share a Signal and no container node, so the web mirror synthesizes one role=radiogroup per (parent,…
-- [ ] `01M9VJ85T` G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop #prism #a11y
-  \### G1: `FocusRing` answers a radio group's host, a member's position, and a member's stop; a caption's access key lands on the stop
-- [ ] `01M9VJ85X` G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed #prism #a11y
-  \### G2: Mirror stream v6: the host is the `radiogroup`, radios carry position and size, the synthesized element is removed
+- [c] [`01M9VJ85T`](#01M9VJ85T7BHHHAQJQM03XGVWP) G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop
+- [ ] [`01M9VJ85X`](#01M9VJ85X190ZNM897TA16SH1B) G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed
 - [ ] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
   \### G3: The UIA snapshot and map carry the host and the set position
 - [ ] `01M9VJ860` G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key #prism #a11y

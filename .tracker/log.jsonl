@@ -1637,3 +1637,9 @@
 {"op":"appendBody","id":"01M9V871N39CM5WSYT64GBXKF8","text":"From the radio-group naming design (2026-12-14): the mirror stream will be v6 after G2 (01M9VJ85X190ZNM897TA16SH1B); M6's mnemonic byte takes v7, not the 'version 5' this body names.","ts":1797295184086}
 {"op":"appendBody","id":"01M9V871FPEF5GAFXQRB22N4R7","text":"Superseded 2026-12-14 by the radio-group naming design: the synthesized Group per (parent, group key) is replaced by the group's host node (G3, 01M9VJ85YY3289EX9GSCC9CENT).","ts":1797295184124}
 {"op":"appendBody","id":"01M9V871VF00RYBFYGE4YVN8CQ","text":"Radio group naming (2026-12-14): SelectionItem.SelectionContainer = the group host's provider (from G3, 01M9VJ85YY3289EX9GSCC9CENT).","ts":1797295184160}
+{"op":"dep","from":"01M9VJ85X190ZNM897TA16SH1B","to":"01M9VJ85T7BHHHAQJQM03XGVWP","ts":1797295191604}
+{"op":"dep","from":"01M9VJ85YY3289EX9GSCC9CENT","to":"01M9VJ85T7BHHHAQJQM03XGVWP","ts":1797295191659}
+{"op":"dep","from":"01M9VJ85YY3289EX9GSCC9CENT","to":"01M9V871TJMP5EEBNQGRVN1075","ts":1797295191696}
+{"op":"dep","from":"01M9VJ8606QKKTCNN5PAKQDNQQ","to":"01M9V871TJMP5EEBNQGRVN1075","ts":1797295191734}
+{"op":"dep","from":"01M9V871N39CM5WSYT64GBXKF8","to":"01M9VJ85X190ZNM897TA16SH1B","ts":1797295191848}
+{"op":"setState","id":"01M9VJ85T7BHHHAQJQM03XGVWP","state":"leased","holder":"lane-g1","ts":1797295198890}
