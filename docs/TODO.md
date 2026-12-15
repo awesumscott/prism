@@ -30,7 +30,7 @@
   Needs: M1. Signature change (`LoopKey.passed`: every `switch` on it; `Control.VTable` fields). Fulfils 01M9V1JDT. Design §2.
 - [c] <a id="01M9V871DV0MBVW6TPTBW8MN39"></a>`01M9V871D` M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in #prism
   Needs: M2. Fulfils 01M9V1JDT.
-- [ ] <a id="01M9V871EQJQQGZ0NPAWKD8SQP"></a>`01M9V871E` M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics #prism
+- [c] <a id="01M9V871EQJQQGZ0NPAWKD8SQP"></a>`01M9V871E` M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics #prism
   Needs: M3, 01M9V1JDS merged (`table_view.zig`). Fulfils 01M9V1JDT.
 - [ ] <a id="01M9V871GH0ZTB86PGPJWW4K78"></a>`01M9V871G` S1c: Part style targets on List, TableView, TreeView and TabControl #prism
   Needs: S1, C1, M4, 01M9V1JDS merged. Fulfils 01M9V1JDV. Design §1 "No cascade".
@@ -64,7 +64,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
 - [c] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
 - [c] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
-- [ ] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
+- [c] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
 - [c] `01M9V871F` U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table #prism
   Needs: M2. New work (UI Automation). Design §5.
 - [ ] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
