@@ -587,14 +587,14 @@ check('ax-roles', 'the computed tree carries each control with the role and acce
 	one('region', 'demo rows'); // the Viewer: a focusable stop with a role and the app's own name, not a bare node
 	t.expect(axFind(tree, 'region', 'Scrollable area').length === 0, 'the Viewer shows the page fallback though the app named it');
 	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
-	// the radios share a signal, not a container: the mirror wraps them in one radiogroup; the toolbar is a toolbar of two buttons
-	one('radiogroup');
+	// the named row of radios is the radiogroup (the host); the toolbar is a toolbar of two buttons
+	one('radiogroup', 'Size');
 	for (const r of ['Small', 'Medium', 'Large']) one('radio', r);
 	one('toolbar');
 	one('button', 'Bold');
 	one('button', 'Italic');
 	const kin = await page.evaluate(() => ({
-		radios: [...document.querySelectorAll('[role=radiogroup] > [role=radio]')].map((e) => e.getAttribute('aria-label')).join(),
+		radios: [...document.querySelectorAll('[role=radiogroup][aria-label=Size] > [role=radio]')].map((e) => e.getAttribute('aria-label')).join(),
 		buttons: [...document.querySelectorAll('[role=toolbar] > [role=button]')].map((e) => e.getAttribute('aria-label')).join(),
 		orient: document.querySelector('[role=toolbar]')?.getAttribute('aria-orientation'),
 	}));

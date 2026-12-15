@@ -14,7 +14,7 @@
 //! is the one thing the header carries that the body does not, so a rebuilt-identical stream hashes equal):
 //!
 //!   header: u32 version, u32 generation, u32 body_len, u32 node_count
-//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u64 group, u8 verbs, u8 num_kind,
+//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u64 group, u16 group_pos, u16 group_size, u8 verbs, u8 num_kind,
 //!           u8 typed_tag, u32 x, y, w, h, f32 num, f32 min, f32 max, f32 step, str name, str value, typed payload
 //!   tomb:   u8 2, u64 key, u8 role, u32 x, y, w, h
 //!   close:  u8 3
@@ -23,8 +23,10 @@
 //!           str label | text str
 //!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected, 4 expanded is known (a disclosure), 5 expanded. flags: 0 ring member, 1 accepts text, 2 horizontal
 //!   (a scroll bar's axis; a vertical bar and every other node leave it clear), 3 Tab stop (a ring member the ring's Tab stops on:
-//!   `FocusRing.isTabStop`). `group` is the key of the "one Tab stop, arrows inside" group a ring member belongs to
-//!   (`FocusRing.groupKey`: a radio group's shared signal, a ToolBar's own address), 0 for none.
+//!   `FocusRing.isTabStop`), 4 radio group host (`FocusRing.groupHost`: the named container that is a radio group's `radiogroup`).
+//!   `group` is the key of the "one Tab stop, arrows inside" group a ring member belongs to
+//!   (`FocusRing.groupKey`: a radio group's shared signal, a ToolBar's own address), 0 for none; on a host node it is the key of the
+//!   group the host stands for.
 //!
 //!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
@@ -34,6 +36,10 @@
 //!   a node that is not one leaves both clear.
 //!   version 5 added flag bit 3 (Tab stop), the `group` u64 after `flags`, and kind code 22 (toolbar), so a page can
 //!   emit `role=radiogroup` / `role=toolbar` and a roving tabindex.
+//!   version 6 added flag bit 4 (radio group host) and `group_pos`, `group_size` after `group`: a radio's 1-based position among
+//!   the ring members sharing its group key (ring order, a disabled member counts) and the size of that set, 0, 0 for a node that
+//!   is no radio. The page emits `role=radiogroup` for a host only; a group with no host gets no group element, its radios carry
+//!   `aria-posinset` / `aria-setsize`. A v5 stream reads as nothing.
 //!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
 //!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
@@ -48,7 +54,7 @@ const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 const FocusRing = @import("../input/focus.zig").FocusRing;
 
-pub const version: u32 = 5;
+pub const version: u32 = 6;
 
 // The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
 // and bump `version` first.
@@ -99,6 +105,7 @@ pub const flag_ring: u8 = 1;
 pub const flag_text: u8 = 2;
 pub const flag_horizontal: u8 = 4;
 pub const flag_stop: u8 = 8;
+pub const flag_group_host: u8 = 16;
 
 pub const SemanticMirror = struct {
     alloc: std.mem.Allocator,
@@ -112,6 +119,10 @@ pub const SemanticMirror = struct {
     /// An allocation failed while building: the stream is not whole and must not be used.
     failed: bool = false,
     cur: ?*const Control = null,
+    /// The radio groups' hosts of this build (`FocusRing.groupHost`), resolved once in `begin` from `ring`.
+    hosts: std.ArrayList(Host) = .empty,
+
+    const Host = struct { node: *const Control, key: u64 };
 
     pub fn init(alloc: std.mem.Allocator) SemanticMirror {
         return .{ .alloc = alloc };
@@ -119,6 +130,7 @@ pub const SemanticMirror = struct {
 
     pub fn deinit(self: *SemanticMirror) void {
         self.bytes.deinit(self.alloc);
+        self.hosts.deinit(self.alloc);
     }
 
     /// Proof a stream is being built: `begin` hands one out, `finish` consumes it, so a `finish` without a
@@ -134,8 +146,29 @@ pub const SemanticMirror = struct {
         self.nodes = 0;
         self.failed = false;
         self.cur = null;
+        self.resolveHosts();
         self.put(&@as([header_len]u8, @splat(0)));
         return .{ .mirror = self };
+    }
+
+    fn resolveHosts(self: *SemanticMirror) void {
+        self.hosts.clearRetainingCapacity();
+        const ring = FocusRing{ .items = self.ring };
+        for (self.ring, 0..) |c, i| {
+            if (ring.radioPosition(i) == null) continue;
+            const key = FocusRing.groupKey(c) orelse continue;
+            const host = ring.groupHost(key) orelse continue;
+            const k: u64 = @intFromPtr(key);
+            var seen = false;
+            for (self.hosts.items) |h| if (h.key == k) {
+                seen = true;
+                break;
+            };
+            if (seen) continue;
+            self.hosts.append(self.alloc, .{ .node = host, .key = k }) catch {
+                self.failed = true;
+            };
+        }
     }
 
     /// Seal the stream under `generation`. Null when the build ran out of memory.
@@ -260,17 +293,30 @@ pub const SemanticMirror = struct {
         self.p8(st);
         var fl: u8 = 0;
         var group: u64 = 0;
+        var pos: u16 = 0;
+        var size: u16 = 0;
         const ring = FocusRing{ .items = self.ring };
         for (self.ring, 0..) |m, i| if (m == n) {
             fl |= flag_ring;
             if (ring.isTabStop(i)) fl |= flag_stop;
             if (FocusRing.groupKey(n)) |g| group = @intFromPtr(g);
+            if (ring.radioPosition(i)) |rp| {
+                pos = @intCast(@min(rp.pos, std.math.maxInt(u16)));
+                size = @intCast(@min(rp.size, std.math.maxInt(u16)));
+            }
+            break;
+        };
+        for (self.hosts.items) |h| if (h.node == n) {
+            fl |= flag_group_host;
+            group = h.key;
             break;
         };
         if (n.acceptsText()) fl |= flag_text;
         if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
         self.p64(group);
+        self.p16(pos);
+        self.p16(size);
         var verbs: u8 = 0;
         var vit = verb_set.iterator();
         while (vit.next()) |v| verbs |= @as(u8, 1) << @intCast(@backingInt(v));
@@ -346,6 +392,11 @@ pub const Open = struct {
     tab_stop: bool,
     /// The key of the group a ring member belongs to (a radio group, a ToolBar); 0 for none.
     group: u64,
+    /// A radio's 1-based position in its group and the group's size (ring order); 0, 0 for a node that is no radio.
+    group_pos: u32,
+    group_size: u32,
+    /// The node is a radio group's host: the named container the page makes the `radiogroup`; `group` is then the group's key.
+    group_host: bool,
     accepts_text: bool,
     /// A scroll bar laid out left to right; false for a vertical bar and for every other node.
     horizontal: bool,
@@ -462,6 +513,8 @@ pub const Reader = struct {
                 const st = self.g8() orelse return null;
                 const fl = self.g8() orelse return null;
                 const group = self.g64() orelse return null;
+                const gpos = self.g16() orelse return null;
+                const gsize = self.g16() orelse return null;
                 const verbs = self.g8() orelse return null;
                 const num_kind = self.g8() orelse return null;
                 if (num_kind > num_ranged) {
@@ -512,6 +565,9 @@ pub const Reader = struct {
                     .ring = fl & flag_ring != 0,
                     .tab_stop = fl & flag_stop != 0,
                     .group = group,
+                    .group_pos = gpos,
+                    .group_size = gsize,
+                    .group_host = fl & flag_group_host != 0,
                     .accepts_text = fl & flag_text != 0,
                     .horizontal = fl & flag_horizontal != 0,
                     .verbs = verbs,
@@ -658,6 +714,68 @@ test "mirror: a radio group and a toolbar carry one group key per member and exa
     try testing.expect(pl.?.tab_stop);
 }
 
+test "mirror: the named exclusive container of a radio group is its host; radios carry position and size; an unhosted group flags nothing" {
+    const Sig = @import("../reactivity/signal.zig").Signal(usize);
+    var sig = Sig.init(0);
+    var r0 = controls.RadioButton.init("a", 0, &sig);
+    var r1 = controls.RadioButton.init("b", 1, &sig);
+    var r2 = controls.RadioButton.init("c", 2, &sig);
+    var inner_kids = [_]*Control{ &r1.control, &r2.control };
+    var inner = controls.StackPanel.init(&inner_kids); // an unnamed intermediate
+    var row_kids = [_]*Control{ &r0.control, &inner.control };
+    var row = controls.StackPanel.init(&row_kids);
+    row.control.name = "Size";
+    var sig2 = Sig.init(0);
+    var ua = controls.RadioButton.init("u", 0, &sig2);
+    var ub = controls.RadioButton.init("v", 1, &sig2);
+    var ukids = [_]*Control{ &ua.control, &ub.control };
+    var unnamed = controls.StackPanel.init(&ukids);
+    var plain = controls.Button.init("p", &.{.{ .verb = .invoke }});
+    var top_kids = [_]*Control{ &row.control, &unnamed.control, &plain.control };
+    var root = controls.StackPanel.init(&top_kids);
+    r1.control.parent = &inner.control;
+    r2.control.parent = &inner.control;
+    inner.control.parent = &row.control;
+    r0.control.parent = &row.control;
+    ua.control.parent = &unnamed.control;
+    ub.control.parent = &unnamed.control;
+    row.control.parent = &root.control;
+    unnamed.control.parent = &root.control;
+    var ring_items = [_]*Control{ &r0.control, &r1.control, &r2.control, &ua.control, &ub.control, &plain.control };
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.ring = &ring_items;
+    const bld = m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    try testing.expect(m.finish(bld, 1) != null);
+    var rd = Reader.init(m.slice()).?;
+    var hosts: usize = 0;
+    var radio_n: usize = 0;
+    while (rd.next()) |r| if (r == .open) {
+        const o = r.open;
+        if (o.key == @intFromPtr(&row.control)) {
+            try testing.expect(o.group_host);
+            try testing.expectEqual(@as(u64, @intFromPtr(&sig)), o.group);
+            try testing.expectEqual(@as(u32, 0), o.group_size);
+            hosts += 1;
+        } else {
+            try testing.expect(!o.group_host); // the unnamed container and the unhosted group flag nothing
+        }
+        if (o.kind == .radio) {
+            radio_n += 1;
+            const in_first = o.key == @intFromPtr(&r0.control) or o.key == @intFromPtr(&r1.control) or o.key == @intFromPtr(&r2.control);
+            try testing.expectEqual(@as(u32, if (in_first) 3 else 2), o.group_size);
+            try testing.expect(o.group_pos >= 1 and o.group_pos <= o.group_size);
+            if (o.key == @intFromPtr(&r2.control)) try testing.expectEqual(@as(u32, 3), o.group_pos);
+        } else if (o.key == @intFromPtr(&plain.control)) {
+            try testing.expectEqual(@as(u32, 0), o.group_size);
+            try testing.expectEqual(@as(u32, 0), o.group_pos);
+        }
+    };
+    try testing.expectEqual(@as(usize, 1), hosts);
+    try testing.expectEqual(@as(usize, 5), radio_n);
+}
+
 test "mirror: a scroll bar carries its axis, so a page can send the arrow that moves it" {
     var v = controls.ScrollBar.initNamed("v", .vertical);
     var h = controls.ScrollBar.initNamed("h", .horizontal);
@@ -678,7 +796,7 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
     try testing.expect(b.horizontal);
 }
 
-test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says 3" {
+test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says the stream version" {
     var sl = try controls.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 5 });
     var sb = controls.ScrollBar.initNamed("v", .vertical);
     var nud = try controls.NumericUpDown.init(.{ .min = -4, .max = 20, .step = 2, .value = 6 });
@@ -689,7 +807,7 @@ test "mirror: a ranged node carries its units, a fraction its normalized value, 
     const bld = m.begin();
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
     try testing.expect(m.finish(bld, 1) != null);
-    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, m.slice()[0..4], .little));
+    try testing.expectEqual(@as(u32, version), std.mem.readInt(u32, m.slice()[0..4], .little));
     var rd = Reader.init(m.slice()).?;
     _ = rd.next(); // the panel
     const a = rd.next().?.open;
@@ -838,5 +956,5 @@ test "prism_web.js: VERB, the record tags and the state and flag bits are the Zi
         .{ "FOCUSED", state_focused },   .{ "DISABLED", state_disabled },     .{ "CHECKED", state_checked },
         .{ "SELECTED", state_selected }, .{ "EXPANDABLE", state_expandable }, .{ "EXPANDED", state_expanded },
     });
-    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal }, .{ "STOP", flag_stop } });
+    try expectJsInts("MIRROR_FLAG", .{ .{ "RING", flag_ring }, .{ "TEXT", flag_text }, .{ "HORIZONTAL", flag_horizontal }, .{ "STOP", flag_stop }, .{ "GROUP_HOST", flag_group_host } });
 }
