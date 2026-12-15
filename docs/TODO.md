@@ -108,7 +108,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
   From 01M9VC1N0 (2026-12-14): radios share a Signal and no container node, so the web mirror synthesizes one role=radiogroup per (parent,…
 - [c] [`01M9VJ85T`](#01M9VJ85T7BHHHAQJQM03XGVWP) G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop
 - [c] [`01M9VJ85X`](#01M9VJ85X190ZNM897TA16SH1B) G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed
-- [ ] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
+- [c] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
   \### G3: The UIA snapshot and map carry the host and the set position
 - [ ] [`01M9VJ860`](#01M9VJ8606QKKTCNN5PAKQDNQQ) G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key
 
