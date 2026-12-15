@@ -11,6 +11,9 @@
 //            only: CDP); document.activeElement is the page's text element only while the TextInput has focus.
 //   keys     a held arrow key counts 1; blurring the page element holding focus, or moving focus elsewhere in
 //            the page, brings the count back to 0.
+//   mnemonic Alt+P (the Pause button's access key) with the Click me button focused toggles the pause and its keydown is default-prevented,
+//            so the browser raises no menu; Alt+Z, which no control claims, is left to the browser (not prevented). What each browser
+//            did is printed (Firefox's Alt+letter menu bar, Chromium's none on Linux).
 //   escape   Escape on a control that does not claim it moves focus off the canvas, and Tab then reaches the page's
 //            next tab stop (an injected button after the demo) instead of cycling inside the demo.
 //   ime      (Chromium only: CDP Input.imeSetComposition / insertText) a composition in the TextInput inserts
@@ -182,6 +185,30 @@ check('keys', 'a held arrow key counts 1; blurring the focused element, or movin
 		await sleep(150);
 		t.expect((await statusOf(page)).held === 0, `${how}: the late key-up changed the count`);
 	}
+});
+
+check('mnemonic', 'Alt+letter on a visible control\'s access key activates it with the default prevented; an unclaimed one is the browser\'s', async (t) => {
+	const { page } = await t.open({ viewport: { width: 800, height: 600 } });
+	await page.evaluate(() => {
+		window.__alt = [];
+		document.addEventListener('keydown', (e) => { if (e.altKey) setTimeout(() => window.__alt.push([e.key, e.defaultPrevented]), 0); }, false);
+	});
+	// the Click me button holds focus: the picture takes every physical key edge (its held-key count), so it would consume the chord
+	const btn = await rectOf(page, 'Click me');
+	await page.mouse.click(btn.x + btn.w / 2, btn.y + btn.h / 2);
+	const before = await statusOf(page);
+	await page.keyboard.press('Alt+p');
+	const after = await statusWhere(page, (s) => s.paused !== before.paused);
+	t.expect(after.paused !== before.paused, `Alt+P: paused ${before.paused} -> ${after.paused}, wanted a toggle`);
+	await page.keyboard.press('Alt+z');
+	await sleep(150);
+	const seen = await page.evaluate(() => window.__alt);
+	const p = seen.find((e) => e[0] === 'p'), z = seen.find((e) => e[0] === 'z');
+	t.expect(p && p[1] === true, `the claimed Alt+P keydown default-prevented: ${JSON.stringify(seen)}`);
+	t.expect(z && z[1] === false, `the unclaimed Alt+Z keydown left to the browser: ${JSON.stringify(seen)}`);
+	const ks = await page.evaluate(() => [...document.querySelectorAll('[aria-keyshortcuts]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-keyshortcuts')));
+	t.expect(ks.length === 1 && ks[0] === 'Pause=Alt+P', `aria-keyshortcuts: ${JSON.stringify(ks)}`);
+	t.note(`${t.browser}: Alt+P claimed (prevented ${p && p[1]}), Alt+Z unclaimed (prevented ${z && z[1]}); keydowns seen ${JSON.stringify(seen)}`);
 });
 
 check('escape', 'Escape that nothing claims leaves the canvas, and Tab continues through the page', async (t) => {

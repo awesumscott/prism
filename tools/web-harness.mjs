@@ -13,7 +13,7 @@ import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, chordWire, isText, MODS, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
-  VERB, ACT, createMirror, decodeMirror, rangeAttrs,
+  VERB, ACT, isApplePlatform, createMirror, decodeMirror, rangeAttrs,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -1034,6 +1034,44 @@ for (const tag of TAGS) {
     m.next();
   };
 
+  await mirrorTest("mirror: Alt+letter on a control's access key is handled and default-prevented; on none the browser keeps it (M6, 01M9V871N)", async (m) => {
+    const alt = (code, key, extra = {}) => m.canvas.fire("keydown", { code, key, altKey: true, ...extra });
+    const before = counters(m.app).paused;
+    const miss = alt("KeyZ", "z");
+    assert.equal(miss.defaultPrevented, false, "no control has the Z access key: the press is the browser's (a menu, Firefox's menu bar)");
+    const missDigit = alt("Digit9", "9");
+    assert.equal(missDigit.defaultPrevented, false);
+    const hit = alt("KeyP", "p");
+    assert.equal(hit.defaultPrevented, true, "the Pause button's access key is taken from the browser");
+    m.canvas.fire("keyup", { code: "KeyP", key: "p", altKey: true });
+    m.next();
+    assert.notEqual(counters(m.app).paused, before, "and it activated the button");
+    const shifted = alt("KeyP", "P", { shiftKey: true });
+    assert.equal(shifted.defaultPrevented, true, "Alt+Shift+P is the chord too");
+  });
+
+  await mirrorTest("mirror: a control that an access key activates carries aria-keyshortcuts; cues off removes it (M6, 01M9V871N)", async (m) => {
+    const pause = byLabel(m, "Pause");
+    assert.ok(pause, "the name is the stripped label");
+    assert.equal(pause.attrs["aria-keyshortcuts"], "Alt+P");
+    assert.equal(byLabel(m, "Click me").attrs["aria-keyshortcuts"], undefined, "a label with no access key advertises none");
+    m.app.mnemonicCues(false);
+    m.next(); m.next();
+    assert.equal(byLabel(m, "Pause").attrs["aria-keyshortcuts"], undefined, "cues off: nothing is advertised that is not on the canvas");
+    m.app.mnemonicCues(true);
+    m.next(); m.next();
+    assert.equal(byLabel(m, "Pause").attrs["aria-keyshortcuts"], "Alt+P");
+  });
+
+  T("isApplePlatform: Option composes text on Apple platforms, so the page turns the cues off there", () => {
+    assert.equal(isApplePlatform({ platform: "MacIntel" }), true);
+    assert.equal(isApplePlatform({ userAgentData: { platform: "macOS" }, platform: "" }), true);
+    assert.equal(isApplePlatform({ platform: "iPhone" }), true);
+    assert.equal(isApplePlatform({ platform: "Win32" }), false);
+    assert.equal(isApplePlatform({ platform: "Linux x86_64" }), false);
+    assert.equal(isApplePlatform(undefined), false);
+  });
+
   await mirrorTest("mirror: Pause is a role=button element with its name; focused, its box is focusRect; a click on it toggles the pause", async (m) => {
     const pause = byLabel(m, "Pause");
     assert.ok(pause, "the Pause button has an element");
@@ -1657,10 +1695,10 @@ await test("mirror diff: radios in split columns under one host are one radiogro
   } finally { r.restore(); }
 });
 
-await test("mirror decode: a v5 stream reads as nothing; a v6 header with no nodes reads as empty", () => {
+await test("mirror decode: a v6 stream reads as nothing; a v7 header with no nodes reads as empty", () => {
   const hdr = (v) => { const b = new Uint8Array(16); new DataView(b.buffer).setUint32(0, v, true); return b; };
-  assert.equal(decodeMirror(hdr(5)), null);
-  assert.deepEqual(decodeMirror(hdr(6)).roots, []);
+  assert.equal(decodeMirror(hdr(6)), null);
+  assert.deepEqual(decodeMirror(hdr(7)).roots, []);
 });
 
 await test("mirror diff: park drops every stop to tabindex -1 (Escape leaves the page's Tab sequence clear); the next focus inside re-arms them", async () => {

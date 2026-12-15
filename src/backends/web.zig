@@ -170,6 +170,12 @@ export fn prism_web_translated(wire: u32) u32 {
     return @backingInt(a.translated(wire));
 }
 
+/// Access-key cues on (1, the default) or off (0): the underline under a mnemonic character and the mirror's `aria-keyshortcuts`.
+export fn prism_web_mnemonic_cues(on: u32) void {
+    const a = instance() orelse return;
+    a.mnemonicCues(on != 0);
+}
+
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
 export fn prism_web_text_buf() u32 {
     const a = instance() orelse return 0;

@@ -28,7 +28,10 @@ const ps = prism.pixel_surface;
 /// the context-request key (the Menu key and Shift+F10).
 /// 7: `translated` takes a keystroke in wire form (text scalar, or `0x80000000 | mods << 8 | key ordinal`); the `0xF0xx` and C0 command codes are gone.
 /// 8: the composition: `prism_web_preedit` (the page's `compositionupdate`) and `prism_web_take_composition_cancel`.
-pub const abi_version: u32 = 8;
+/// 9: access keys: an Alt (+Shift) chord with an ASCII letter or digit is a keystroke the page sends to `translated` BEFORE it
+/// prevents the default, and prevents it only on `handled` (a `declined` chord is the browser's); `prism_web_mnemonic_cues` is new
+/// and the mirror stream is version 7.
+pub const abi_version: u32 = 9;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
 /// cannot report a later refusal, so it is not `.ok`), anything else failed.
@@ -480,6 +483,17 @@ pub const WebApp = struct {
         } else {
             self.mirror_sink.bytes.clearAndFree(self.alloc);
         }
+    }
+
+    /// Show or hide the access-key cues: the underline the canvas draws under a label's mnemonic character and the mirror's
+    /// `aria-keyshortcuts` (default on). The page turns them off where Alt+letter cannot arrive (macOS). Labels still draw stripped.
+    pub fn mnemonicCues(self: *WebApp, on: bool) void {
+        if (!self.enter("mnemonic_cues")) return;
+        defer self.leave();
+        self.session.setMnemonicCues(on);
+        if (self.mirror_sink.mnemonic_cues == on) return;
+        self.mirror_sink.mnemonic_cues = on;
+        self.retire();
     }
 
     /// The mirror stream (`mirror_sink.zig`), valid until the next frame; empty when the mirror is off or
@@ -1534,4 +1548,53 @@ test "translated: Shift+Tab and Shift+F10 arrive as chords" {
     ctx_requests = 0;
     try testing.expectEqual(Translated.handled, a.translated(prism.Keystroke.with(.f10, .{ .shift = true }).toWire()));
     try testing.expectEqual(@as(u32, 1), ctx_requests);
+}
+
+test "translated: an Alt chord a visible control's access key claims is handled; one nothing claims is declined, so the page leaves it to the browser" {
+    var save = prism.Button.init("&Save", &.{});
+    var other = prism.Button.init("Other", &.{});
+    var items = [_]*prism.Control{ &other.control, &save.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&other.control);
+    const alt = prism.Mods{ .alt = true };
+    try testing.expectEqual(Translated.declined, app.translated(prism.Keystroke.with(.x, alt).toWire()));
+    try testing.expectEqual(Translated.declined, app.translated(prism.Keystroke.with(.digit1, alt).toWire()));
+    try testing.expect(ring.focused().? == &other.control); // a declined chord moves nothing
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.with(.s, alt).toWire()));
+    try testing.expect(ring.focused().? == &save.control);
+    try testing.expectEqual(Translated.handled, app.translated(prism.Keystroke.with(.s, .{ .alt = true, .shift = true }).toWire()));
+}
+
+test "mnemonicCues: off removes the mirror's access key and the stream says so on the next frame" {
+    var save = prism.Button.init("&Save", &.{});
+    var items = [_]*prism.Control{&save.control};
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    const mnemonicOf = struct {
+        fn f(a: *WebApp) !u8 {
+            var r = prism.mirror_sink.Reader.init(a.mirror()) orelse return error.NoStream;
+            while (r.next()) |rec| switch (rec) {
+                .open => |o| if (o.ring) return o.mnemonic,
+                else => {},
+            };
+            return error.NoButton;
+        }
+    }.f;
+    try testing.expectEqual(@as(u8, 's'), try mnemonicOf(app));
+    app.mnemonicCues(false);
+    const fl = app.frame(1);
+    try testing.expect(fl.semantic);
+    try testing.expectEqual(@as(u8, 0), try mnemonicOf(app));
+    app.mnemonicCues(true);
+    _ = app.frame(2);
+    try testing.expectEqual(@as(u8, 's'), try mnemonicOf(app));
 }

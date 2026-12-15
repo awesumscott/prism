@@ -14,7 +14,7 @@
 //! is the one thing the header carries that the body does not, so a rebuilt-identical stream hashes equal):
 //!
 //!   header: u32 version, u32 generation, u32 body_len, u32 node_count
-//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u64 group, u16 group_pos, u16 group_size, u8 verbs, u8 num_kind,
+//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u64 group, u16 group_pos, u16 group_size, u8 mnemonic, u8 verbs, u8 num_kind,
 //!           u8 typed_tag, u32 x, y, w, h, f32 num, f32 min, f32 max, f32 step, str name, str value, typed payload
 //!   tomb:   u8 2, u64 key, u8 role, u32 x, y, w, h
 //!   close:  u8 3
@@ -40,6 +40,9 @@
 //!   the ring members sharing its group key (ring order, a disabled member counts) and the size of that set, 0, 0 for a node that
 //!   is no radio. The page emits `role=radiogroup` for a host only; a group with no host gets no group element, its radios carry
 //!   `aria-posinset` / `aria-setsize`. A v5 stream reads as nothing.
+//!   version 7 added `mnemonic` after `group_size`: the ASCII-lowercase access key (`Control.mnemonicChar`) of a control whose access key
+//!   activates it (`on_mnemonic == .activate`), when `mnemonic_cues` is on; 0 otherwise. The page sets `aria-keyshortcuts="Alt+S"`.
+//!   A v6 stream reads as nothing.
 //!   verbs: bit i is `Verb` ordinal i (a byte: `Verb` may not outgrow 8 members without a version bump — checked
 //!   at compile time below). A rect of zero width or height is empty (clipped or unarranged).
 
@@ -54,7 +57,7 @@ const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 const FocusRing = @import("../input/focus.zig").FocusRing;
 
-pub const version: u32 = 6;
+pub const version: u32 = 7;
 
 // The verb field is one byte, bit i = `Verb` ordinal i. A ninth verb would shift past it: widen the field
 // and bump `version` first.
@@ -119,6 +122,8 @@ pub const SemanticMirror = struct {
     /// An allocation failed while building: the stream is not whole and must not be used.
     failed: bool = false,
     cur: ?*const Control = null,
+    /// Emit the `mnemonic` byte (the host's cue switch: off where the access key cannot be pressed, macOS).
+    mnemonic_cues: bool = true,
     /// The radio groups' hosts of this build (`FocusRing.groupHost`), resolved once in `begin` from `ring`.
     hosts: std.ArrayList(Host) = .empty,
 
@@ -317,6 +322,7 @@ pub const SemanticMirror = struct {
         self.p64(group);
         self.p16(pos);
         self.p16(size);
+        self.p8(if (self.mnemonic_cues and n.vtable.on_mnemonic == .activate) n.mnemonicChar() orelse 0 else 0);
         var verbs: u8 = 0;
         var vit = verb_set.iterator();
         while (vit.next()) |v| verbs |= @as(u8, 1) << @intCast(@backingInt(v));
@@ -395,6 +401,8 @@ pub const Open = struct {
     /// A radio's 1-based position in its group and the group's size (ring order); 0, 0 for a node that is no radio.
     group_pos: u32,
     group_size: u32,
+    /// The access key that activates the node (ASCII lowercase), 0 for none.
+    mnemonic: u8,
     /// The node is a radio group's host: the named container the page makes the `radiogroup`; `group` is then the group's key.
     group_host: bool,
     accepts_text: bool,
@@ -515,6 +523,7 @@ pub const Reader = struct {
                 const group = self.g64() orelse return null;
                 const gpos = self.g16() orelse return null;
                 const gsize = self.g16() orelse return null;
+                const mnem = self.g8() orelse return null;
                 const verbs = self.g8() orelse return null;
                 const num_kind = self.g8() orelse return null;
                 if (num_kind > num_ranged) {
@@ -567,6 +576,7 @@ pub const Reader = struct {
                     .group = group,
                     .group_pos = gpos,
                     .group_size = gsize,
+                    .mnemonic = mnem,
                     .group_host = fl & flag_group_host != 0,
                     .accepts_text = fl & flag_text != 0,
                     .horizontal = fl & flag_horizontal != 0,
@@ -794,6 +804,31 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
     try testing.expectEqual(@as(?WidgetKind, .scrollbar), a.kind);
     try testing.expect(!a.horizontal);
     try testing.expect(b.horizontal);
+}
+
+test "mirror: the open record carries the access key of a control it activates, not a caption's, and none when the cues are off" {
+    var btn = controls.Button.init("&Save", &.{});
+    var cap = controls.TextBlock.init("&Name");
+    cap.control.mnemonics = true; // a caption's key moves focus: nothing for aria-keyshortcuts
+    var kids = [_]*Control{ &btn.control, &cap.control };
+    var root = controls.StackPanel.init(&kids);
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.ring = kids[0..1];
+    for ([_]bool{ true, false }) |cues| {
+        m.mnemonic_cues = cues;
+        const bld = m.begin();
+        projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+        _ = m.finish(bld, 1);
+        var rd = Reader.init(m.slice()).?;
+        _ = rd.next(); // the panel
+        const b = rd.next().?.open;
+        try testing.expectEqualStrings("Save", b.name);
+        try testing.expectEqual(@as(u8, if (cues) 's' else 0), b.mnemonic);
+        _ = rd.next(); // close
+        const c = rd.next().?.open;
+        try testing.expectEqual(@as(u8, 0), c.mnemonic);
+    }
 }
 
 test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says the stream version" {

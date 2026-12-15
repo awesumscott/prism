@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 8;
+export const ABI_VERSION = 9;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -261,6 +261,11 @@ class PrismApp {
     return this.x.prism_web_act(key >>> 0, verb, generation >>> 0);
   }
 
+  /** Access-key cues (the canvas underline and the mirror's `aria-keyshortcuts`) on or off; the module's default is on. */
+  mnemonicCues(on) {
+    this.x.prism_web_mnemonic_cues(on ? 1 : 0);
+  }
+
   /** Switch the mirror in the module. Returns whether it is on afterwards. */
   a11y(on) {
     return this.x.prism_web_a11y(on ? 1 : 0) === 1;
@@ -289,7 +294,7 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 6;
+const MIRROR_VERSION = 7;
 /** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
  * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
 const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
@@ -304,8 +309,8 @@ const KINDS = {
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, stop, group, groupPos, groupSize, groupHost, text, horizontal, verbs, num,
- * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `stop` is a ring member the ring's Tab stops on and `group` the key of the radio group or ToolBar it belongs to (0 for none; on a `groupHost` node, the key of the radio group it is the `radiogroup` of); `groupPos` / `groupSize` a radio's 1-based place in its group and the group's size (0 for a non-radio); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected, expanded }, ring, stop, group, groupPos, groupSize, mnemonic, groupHost, text, horizontal, verbs, num,
+ * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `stop` is a ring member the ring's Tab stops on and `group` the key of the radio group or ToolBar it belongs to (0 for none; on a `groupHost` node, the key of the radio group it is the `radiogroup` of); `groupPos` / `groupSize` a radio's 1-based place in its group and the group's size (0 for a non-radio); `mnemonic` the char code of the access key that activates the node, 0 for none; `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
  * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
@@ -337,7 +342,7 @@ export function decodeMirror(bytes) {
         if (tag === MIRROR_TAG.TOMB) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, stop: false, group: 0, groupPos: 0, groupSize: 0, groupHost: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false, expanded: null }, ring: false, stop: false, group: 0, groupPos: 0, groupSize: 0, mnemonic: 0, groupHost: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
@@ -347,6 +352,7 @@ export function decodeMirror(bytes) {
           node.group = u32() * 4294967296 + glo;
           node.groupPos = u16();
           node.groupSize = u16();
+          node.mnemonic = u8();
           node.verbs = u8();
           const numKind = u8();
           if (numKind > 2) return null;
@@ -438,9 +444,9 @@ export function translateKey(ev, keyMap) {
   if (isContextKey(ev)) return chord("ContextMenu", 0);
   if (NAMED.includes(key)) return chord(key, mods);
   if (Array.from(key).length !== 1) return 0;
-  // Alt+letter is a chord the host declines (design rule 2), not the letter as text; macOS Option's composed
-  // character is not an ASCII letter, so it stays text.
-  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z]$/.test(key)) return 0;
+  // Alt (+Shift) with an ASCII letter or digit is the access-key chord, keyed by the character the layout produced (AZERTY's A
+  // is `KeyA` whatever the physical key); macOS Option's composed character is not ASCII, so it stays text.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z0-9]$/.test(key)) return chord((/[0-9]/.test(key) ? "Digit" : "Key") + key.toUpperCase(), mods & ~MODS.META);
   // AltGr reads as Ctrl+Alt on Windows browsers: the character is text, as on the host.
   if (ev.ctrlKey && ev.altKey && !ev.metaKey) return key.codePointAt(0);
   // Ctrl alone on a layout whose key types a non-ASCII character (a Cyrillic or Greek layout): the physical letter key, as the
@@ -456,6 +462,17 @@ export function translateKey(ev, keyMap) {
     return 0;
   }
   return key.codePointAt(0);
+}
+
+/** Whether the platform is Apple's (macOS, iOS), where Option+letter is composed text. `nav`: a `navigator`-shaped object. */
+export function isApplePlatform(nav) {
+  const p = (nav && ((nav.userAgentData && nav.userAgentData.platform) || nav.platform)) || "";
+  return /^(Mac|iPhone|iPad|iPod)/i.test(p);
+}
+
+/** An Alt (+Shift) chord with an ASCII letter or digit: a mnemonic, which the page leaves to the browser unless a control takes it. */
+export function isAccessChord(ev) {
+  return !!ev.altKey && !ev.ctrlKey && !ev.metaKey && typeof ev.key === "string" && /^[A-Za-z0-9]$/.test(ev.key);
 }
 
 /** A wire value that is text (the input element produces it), not a chord. */
@@ -653,6 +670,7 @@ export function createMirror(env) {
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
       if (spec.role === "radio" && n.groupSize) { want["aria-posinset"] = String(n.groupPos); want["aria-setsize"] = String(n.groupSize); }
+      if (n.mnemonic) want["aria-keyshortcuts"] = "Alt+" + String.fromCharCode(n.mnemonic).toUpperCase(); // not `accesskey`: the browser would bind its own modifier and click the element
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
       if (n.state.expanded != null) want["aria-expanded"] = String(n.state.expanded);
       if (n.kind === "textarea") want["aria-multiline"] = "true";
@@ -907,13 +925,15 @@ export function createMirror(env) {
  * module through `text`. Between `compositionstart` and `compositionend` the composition is forwarded as
  * preedit and drawn by the module; keys are not forwarded: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
+ * Access-key cues (`mnemonicCues`, on unless the platform is Apple's: Option+letter composes text there): the underline and the mirror's `aria-keyshortcuts`.
+ *
  * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
  * container beside the canvas of keyed elements that mirror the semantic tree (accessibility-web.md).
  * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
  * control is this textarea.
  */
-export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
+export function mount(canvas, app, { onlog = null, a11y = {}, mnemonicCues = !isApplePlatform(globalThis.navigator) } = {}) {
   const ctx = canvas.getContext("2d");
   const wantMirror = !(a11y === "off" || a11y === false);
   const mirrorLabel = (a11y && typeof a11y === "object" && a11y.label) || (canvas.getAttribute && canvas.getAttribute("aria-label")) || "Application";
@@ -1143,6 +1163,9 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     if (mirror) mirror.park();
   };
 
+  // Option+letter composes text on macOS and no Alt chord arrives, so no access key is advertised there.
+  if (!mnemonicCues) app.mnemonicCues(false);
+
   if (wantMirror) {
     mirror = createMirror({ canvas, app, label: mirrorLabel, labels: a11y && a11y.labels, listen, keyMap, isMoving: () => moving, handOff });
     canvas.setAttribute("aria-hidden", "true"); // the mirror speaks for it; `aria-hidden` may not sit on a focusable element
@@ -1184,6 +1207,11 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
         return;
       }
       const verdict = app.translated(wire);
+      if (isAccessChord(e)) { // an Alt chord is the browser's (its menus, Firefox's menu bar) unless a visible control took it
+        if (verdict === TRANSLATED.HANDLED) e.preventDefault();
+        else if (verdict === TRANSLATED.UNCLAIMED) release();
+        return;
+      }
       // A declined arrow keeps its default (the page scrolls) only on the canvas or the mirror container; on a mirror
       // form element it is still prevented, else the browser steps a range and its `input` presses an arrow.
       if (verdict !== TRANSLATED.DECLINED || (e.target !== canvas && e.target !== mirror?.root)) e.preventDefault();

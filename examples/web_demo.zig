@@ -174,7 +174,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.* = .{
         .input = prism.TextInput.init(),
         .btn = prism.Button.init("Click me", &.{.{ .verb = .invoke, .handler = onClick }}),
-        .pause_btn = prism.Button.init("Pause", &.{.{ .verb = .invoke, .handler = onPause }}),
+        .pause_btn = prism.Button.init("&Pause", &.{.{ .verb = .invoke, .handler = onPause }}),
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
