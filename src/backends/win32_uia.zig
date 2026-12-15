@@ -13,11 +13,13 @@
 //! HRESULT (`E_ACCESSDENIED` for a cap not held, `UIA_E_ELEMENTNOTENABLED` for a disabled control, `UIA_E_NOTSUPPORTED` for
 //! nothing to do). Events (U4): while a client listens, `noteSync` rebuilds into a spare table, diffs it against the snapshot and raises focus, property and structure events (`win32_uia_map.raises` decides what; `UiaRaise*` carries it); with none listening a sync only marks the table stale.
 //!
-//! Threading: the island's thread is a COM STA (`win32_com.initializeApartment`) and the providers declare
+//! Threading: the island's thread is made a COM STA once (`win32_com.threadApartment`) and the providers then declare
 //! `ProviderOptions_UseComThreading`, so UI Automation calls arrive on that thread; prism is single-threaded and a call on an RPC
-//! thread would race the tree. The refcounts are atomic regardless (a release can come from any thread).
+//! thread would race the tree. On a host thread already an MTA (a .NET `Main` without `[STAThread]`) the option is left off and
+//! UI Automation marshals each call to the window's thread itself (`Island.com_threading`). The refcounts are atomic regardless (a release can come from any thread).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const prism = @import("prism");
 const com = @import("win32_com.zig");
 const map = @import("win32_uia_map.zig");
@@ -103,9 +105,14 @@ pub const Island = struct {
     /// The provider handed to `WM_GETOBJECT`, kept so `disconnect` can name it.
     root: ?*Provider = null,
 
+    /// Whether the providers declare `ProviderOptions_UseComThreading`: only on a thread that is a COM STA. On an MTA host thread
+    /// (RPC_E_CHANGED_MODE) the option would put calls on arbitrary RPC threads, racing the UI thread; without it UI Automation
+    /// marshals each call to the window's own thread through its message queue.
+    com_threading: bool = true,
+
     pub fn create(hwnd: ?*anyopaque, host: Host) ?*Island {
         const isl = gpa.create(Island) catch return null;
-        isl.* = .{ .hwnd = hwnd, .host = host, .table = Table.init(gpa), .spare = Table.init(gpa) };
+        isl.* = .{ .hwnd = hwnd, .host = host, .com_threading = com.threadApartment().comThreading(), .table = Table.init(gpa), .spare = Table.init(gpa) };
         return isl;
     }
 
@@ -206,7 +213,7 @@ pub const Island = struct {
             .structure => |sc| {
                 const p = self.raiseTarget(sc.provider) orelse return;
                 defer _ = p.unref();
-                if (sc.child != 0) {
+                if (sc.child != 0 and map.structure.carriesRuntimeId(sc.kind)) {
                     const rid = runtimeId(sc.child);
                     _ = com.UiaRaiseStructureChangedEvent(&p.simple, sc.kind, &rid, rid.len);
                 } else _ = com.UiaRaiseStructureChangedEvent(&p.simple, sc.kind, null, 0);
@@ -391,8 +398,8 @@ fn Thunks(comptime field: []const u8) type {
 // ── IRawElementProviderSimple ───────────────────────────────────────────────────────────────────────
 
 fn providerOptions(this: *anyopaque, out: *u32) callconv(.winapi) HRESULT {
-    _ = this;
-    out.* = com.ProviderOptions_ServerSideProvider | com.ProviderOptions_UseComThreading;
+    const isl = Thunks("simple").self(this).island;
+    out.* = com.ProviderOptions_ServerSideProvider | if (isl.com_threading) com.ProviderOptions_UseComThreading else 0;
     return com.S_OK;
 }
 
@@ -491,22 +498,28 @@ const simple_vtbl = com.IRawElementProviderSimple.Vtbl{
 // One small refcounted object per pattern handed out: its interface pointer is the object (the vtable pointer first), it holds a
 // reference to the provider it came from and resolves that provider's `(island, key)` on every call, as the provider does.
 
+/// A pattern object: `iface` (a COM interface pointer, a vtable pointer first) is what UI Automation holds, and `patSelf` recovers the
+/// object from it by field, never by assuming the layout of this auto-layout struct.
 const Pat = struct {
-    vtbl: *const anyopaque,
+    const Iface = extern struct { vtbl: *const anyopaque };
+    iface: Iface,
     refs: std.atomic.Value(u32) = .init(1),
     prov: *Provider,
     iid: *const GUID,
+    /// The pattern this object stands for: every call checks the node still offers it.
+    pat: map.Pattern,
 };
 
-fn newPat(p: *Provider, iid: *const GUID, vtbl: *const anyopaque) ?*anyopaque {
+fn newPat(p: *Provider, pat: map.Pattern, iid: *const GUID, vtbl: *const anyopaque) ?*anyopaque {
     const o = gpa.create(Pat) catch return null;
     p.ref();
-    o.* = .{ .vtbl = vtbl, .prov = p, .iid = iid };
-    return o;
+    o.* = .{ .iface = .{ .vtbl = vtbl }, .prov = p, .iid = iid, .pat = pat };
+    return &o.iface;
 }
 
 fn patSelf(this: *anyopaque) *Pat {
-    return @ptrCast(@alignCast(this));
+    const f: *Pat.Iface = @ptrCast(@alignCast(this));
+    return @fieldParentPtr("iface", f);
 }
 
 fn patQueryInterface(this: *anyopaque, iid: *const GUID, out: *?*anyopaque) callconv(.winapi) HRESULT {
@@ -537,27 +550,40 @@ const pat_base = com.IUnknownVtbl{ .QueryInterface = patQueryInterface, .AddRef 
 /// The pattern object for `pat` over provider `p`, as the interface pointer UI Automation expects.
 fn newPattern(p: *Provider, pat: map.Pattern) ?*anyopaque {
     return switch (pat) {
-        .invoke => newPat(p, &com.IID_IInvokeProvider, &invoke_vtbl),
-        .toggle => newPat(p, &com.IID_IToggleProvider, &toggle_vtbl),
-        .expand_collapse => newPat(p, &com.IID_IExpandCollapseProvider, &expand_vtbl),
-        .selection_item => newPat(p, &com.IID_ISelectionItemProvider, &selitem_vtbl),
-        .selection => newPat(p, &com.IID_ISelectionProvider, &selection_vtbl),
-        .value => newPat(p, &com.IID_IValueProvider, &value_vtbl),
-        .range_value => newPat(p, &com.IID_IRangeValueProvider, &range_vtbl),
-        .grid => newPat(p, &com.IID_IGridProvider, &grid_vtbl),
-        .grid_item => newPat(p, &com.IID_IGridItemProvider, &griditem_vtbl),
-        .table => newPat(p, &com.IID_ITableProvider, &table_vtbl),
-        .table_item => newPat(p, &com.IID_ITableItemProvider, &tableitem_vtbl),
-        .text => newPat(p, &com.IID_ITextProvider, &text_vtbl),
+        .invoke => newPat(p, .invoke, &com.IID_IInvokeProvider, &invoke_vtbl),
+        .toggle => newPat(p, .toggle, &com.IID_IToggleProvider, &toggle_vtbl),
+        .expand_collapse => newPat(p, .expand_collapse, &com.IID_IExpandCollapseProvider, &expand_vtbl),
+        .selection_item => newPat(p, .selection_item, &com.IID_ISelectionItemProvider, &selitem_vtbl),
+        .selection => newPat(p, .selection, &com.IID_ISelectionProvider, &selection_vtbl),
+        .value => newPat(p, .value, &com.IID_IValueProvider, &value_vtbl),
+        .range_value => newPat(p, .range_value, &com.IID_IRangeValueProvider, &range_vtbl),
+        .grid => newPat(p, .grid, &com.IID_IGridProvider, &grid_vtbl),
+        .grid_item => newPat(p, .grid_item, &com.IID_IGridItemProvider, &griditem_vtbl),
+        .table => newPat(p, .table, &com.IID_ITableProvider, &table_vtbl),
+        .table_item => newPat(p, .table_item, &com.IID_ITableItemProvider, &tableitem_vtbl),
+        .text => newPat(p, .text, &com.IID_ITextProvider, &text_vtbl),
     };
 }
 
 const Cur = struct { p: *Provider, v: Provider.View };
 
+/// The node a pattern object stands for, as the island holds it NOW: null when the node is gone or a tomb, or no longer offers this
+/// pattern (a verb dropped since the object was handed out), so a stale object refuses instead of acting.
 fn curOf(this: *anyopaque) ?Cur {
-    const p = patSelf(this).prov;
+    const o = patSelf(this);
+    const p = o.prov;
     const v = p.view() orelse return null;
+    if (v.t.get(v.e).tomb) return null;
+    if (!map.patternsOf(v.t, v.e).contains(o.pat)) return null;
     return .{ .p = p, .v = v };
+}
+
+/// What a refused pattern call answers: not-available for a node that is gone or a tomb; access-denied for one that still stands but
+/// no longer offers this pattern to the viewer (a verb gated behind a cap since, as `uia patterns` pins).
+fn refusal(this: *anyopaque) HRESULT {
+    const v = patSelf(this).prov.view() orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (v.t.get(v.e).tomb) return com.UIA_E_ELEMENTNOTAVAILABLE;
+    return com.E_ACCESSDENIED;
 }
 
 fn flag(b: bool) i32 {
@@ -602,18 +628,18 @@ fn doubleOut(out: *f64, v: f64) HRESULT {
 
 // Invoke
 fn invokeInvoke(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return doAct(c, .invoke);
 }
 const invoke_vtbl = com.IInvokeProvider.Vtbl{ .base = pat_base, .Invoke = invokeInvoke };
 
 // Toggle
 fn toggleToggle(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return doAct(c, .toggle);
 }
 fn toggleState(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = if (c.v.t.get(c.v.e).state.tree.checked) com.ToggleState.on else com.ToggleState.off;
     return com.S_OK;
 }
@@ -621,15 +647,15 @@ const toggle_vtbl = com.IToggleProvider.Vtbl{ .base = pat_base, .Toggle = toggle
 
 // ExpandCollapse
 fn expandExpand(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return doAct(c, .{ .expand = true });
 }
 fn expandCollapse(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return doAct(c, .{ .expand = false });
 }
 fn expandState(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = if (c.v.t.get(c.v.e).state.tree.expanded) |x| (if (x) com.ExpandCollapseState.expanded else com.ExpandCollapseState.collapsed) else com.ExpandCollapseState.leaf;
     return com.S_OK;
 }
@@ -637,24 +663,24 @@ const expand_vtbl = com.IExpandCollapseProvider.Vtbl{ .base = pat_base, .Expand 
 
 // SelectionItem: only Select. A single-selection container has no add or remove.
 fn selSelect(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return doAct(c, .select);
 }
 fn selAdd(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return if (map.isSelected(c.v.t.get(c.v.e).*)) com.S_OK else doAct(c, .select);
 }
 fn selRemove(this: *anyopaque) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     return if (map.isSelected(c.v.t.get(c.v.e).*)) com.UIA_E_INVALIDOPERATION else com.S_OK; // a selection that is required cannot be emptied
 }
 fn selIsSelected(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = flag(map.isSelected(c.v.t.get(c.v.e).*));
     return com.S_OK;
 }
 fn selContainer(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     const e = map.selectionContainer(c.v.t, c.v.e) orelse return com.S_OK;
     out.* = simpleFor(c, e) orelse return com.E_OUTOFMEMORY;
@@ -675,7 +701,7 @@ fn collectSelected(c: Cur, e: Element, out: *std.ArrayList(*anyopaque)) std.mem.
     }
 }
 fn selectionGet(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     var items: std.ArrayList(*anyopaque) = .empty;
     defer {
@@ -687,12 +713,12 @@ fn selectionGet(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESU
     return com.S_OK;
 }
 fn selectionMulti(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    _ = curOf(this) orelse return refusal(this);
     out.* = 0;
     return com.S_OK;
 }
 fn selectionRequired(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = flag(c.v.t.get(c.v.e).kind == .tab); // a tab control always shows a page
     return com.S_OK;
 }
@@ -700,7 +726,7 @@ const selection_vtbl = com.ISelectionProvider.Vtbl{ .base = pat_base, .GetSelect
 
 // Value
 fn valueSet(this: *anyopaque, w: ?[*:0]const u16) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     const src = w orelse return com.E_INVALIDARG;
     if (map.valueReadOnly(c.v.t.get(c.v.e).*)) return com.UIA_E_NOTSUPPORTED;
     const len = std.mem.len(src);
@@ -710,13 +736,13 @@ fn valueSet(this: *anyopaque, w: ?[*:0]const u16) callconv(.winapi) HRESULT {
     return doAct(c, .{ .set_text = text });
 }
 fn valueGet(this: *anyopaque, out: *?[*:0]u16) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     var buf: [64]u8 = undefined;
     out.* = com.bstrFromUtf8(map.valueText(c.v.t.get(c.v.e).*, &buf)) orelse return com.E_OUTOFMEMORY;
     return com.S_OK;
 }
 fn valueReadOnly(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = flag(map.valueReadOnly(c.v.t.get(c.v.e).*));
     return com.S_OK;
 }
@@ -762,7 +788,7 @@ const range_vtbl = com.IRangeValueProvider.Vtbl{ .base = pat_base, .SetValue = r
 
 // Grid (a DataGrid)
 fn gridGetItem(this: *anyopaque, row: i32, col: i32, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     if (row < 0 or col < 0) return com.E_INVALIDARG;
     const e = map.gridItem(c.v.t, c.v.e, @intCast(row), @intCast(col)) orelse return com.E_INVALIDARG;
@@ -770,12 +796,12 @@ fn gridGetItem(this: *anyopaque, row: i32, col: i32, out: *?*com.IRawElementProv
     return com.S_OK;
 }
 fn gridRows(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = @intCast(map.gridSize(c.v.t, c.v.e).rows);
     return com.S_OK;
 }
 fn gridCols(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = @intCast(map.gridSize(c.v.t, c.v.e).cols);
     return com.S_OK;
 }
@@ -800,17 +826,17 @@ fn headerArray(c: Cur, table: Element, only: ?u32, out: *?*com.SAFEARRAY) HRESUL
     return com.S_OK;
 }
 fn tableRowHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
-    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    _ = curOf(this) orelse return refusal(this);
     out.* = com.safeArrayOfUnknown(&.{}) orelse return com.E_OUTOFMEMORY;
     return com.S_OK;
 }
 fn tableColHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     return headerArray(c, c.v.e, null, out);
 }
 fn tableMajor(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    _ = curOf(this) orelse return refusal(this);
     out.* = 0; // row major
     return com.S_OK;
 }
@@ -818,22 +844,22 @@ const table_vtbl = com.ITableProvider.Vtbl{ .base = pat_base, .GetRowHeaders = t
 
 // GridItem / TableItem (a cell)
 fn itemRow(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = @intCast((map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED).row);
     return com.S_OK;
 }
 fn itemCol(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = @intCast((map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED).col);
     return com.S_OK;
 }
 fn itemSpan(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
-    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    _ = curOf(this) orelse return refusal(this);
     out.* = 1;
     return com.S_OK;
 }
 fn itemGrid(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     const cell = map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED;
     out.* = simpleFor(c, cell.table) orelse return com.E_OUTOFMEMORY;
@@ -842,12 +868,12 @@ fn itemGrid(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.w
 const griditem_vtbl = com.IGridItemProvider.Vtbl{ .base = pat_base, .get_Row = itemRow, .get_Column = itemCol, .get_RowSpan = itemSpan, .get_ColumnSpan = itemSpan, .get_ContainingGrid = itemGrid };
 
 fn itemRowHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
-    _ = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    _ = curOf(this) orelse return refusal(this);
     out.* = com.safeArrayOfUnknown(&.{}) orelse return com.E_OUTOFMEMORY;
     return com.S_OK;
 }
 fn itemColHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
-    const c = curOf(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const c = curOf(this) orelse return refusal(this);
     out.* = null;
     const cell = map.cellOf(c.v.t, c.v.e) orelse return com.UIA_E_NOTSUPPORTED;
     return headerArray(c, cell.table, cell.col, out);
@@ -893,7 +919,8 @@ fn newRange(p: *Provider, sp: txt.Span) ?*com.ITextRangeProvider {
 }
 
 fn rSelf(this: *anyopaque) *Range {
-    return @ptrCast(@alignCast(this));
+    const f: *com.ITextRangeProvider = @ptrCast(@alignCast(this));
+    return @fieldParentPtr("iface", f);
 }
 
 /// A range of ours handed back through the interface, or null for a foreign object.
@@ -1404,4 +1431,73 @@ test "uia: a runtime id is the append marker then the key's halves, and differs 
     const b = runtimeId(0xFFFF_FFFF_8000_0000);
     try testing.expectEqual(@as(i32, std.math.minInt(i32)), b[1]);
     try testing.expectEqual(@as(i32, -1), b[2]);
+}
+
+/// A two-node fake island: a root group and one checkbox child, which the test then turns into a tomb or strips of its toggle.
+const FakeHost = struct {
+    var mode: enum { live, tomb, plain_group } = .live;
+    var acted: u32 = 0;
+
+    fn build(_: *anyopaque, t: *Table) bool {
+        t.begin(null);
+        t.nodes.append(t.alloc, .{ .key = 0x1000, .parent = null, .layer = 0, .role = .group, .kind = null, .state = .{}, .verbs = .empty, .rect = .{ .x = 0, .y = 0, .w = 100, .h = 100 } }) catch return false;
+        t.first_root = 0;
+        t.nodes.append(t.alloc, .{
+            .key = 0x1001,
+            .parent = 0,
+            .layer = 0,
+            .role = if (mode == .plain_group) .group else .toggle,
+            .kind = if (mode == .plain_group) null else .checkbox,
+            .state = .{},
+            .verbs = .empty,
+            .tomb = mode == .tomb,
+            .rect = .{ .x = 0, .y = 0, .w = 50, .h = 20 },
+        }) catch return false;
+        t.nodes.items[0].first_child = 1;
+        t.nodes.items[0].last_child = 1;
+        return t.finish();
+    }
+    fn doit(_: *anyopaque, _: u64, _: u64, _: usize, _: Request) act.Outcome {
+        acted += 1;
+        return .done;
+    }
+    fn focus(_: *anyopaque, _: u64) bool {
+        return true;
+    }
+    fn none() bool {
+        return false;
+    }
+};
+
+test "uia: a pattern object held across a change refuses once its node is a tomb or no longer offers the pattern, and nothing runs" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest; // runs in the win32-verify binary; a host build has no UI Automation to link
+    var dummy: u8 = 0;
+    const isl = Island.create(null, .{ .ctx = &dummy, .build = FakeHost.build, .act = FakeHost.doit, .focus = FakeHost.focus, .listening = FakeHost.none }) orelse return error.OutOfMemory;
+    defer isl.unref();
+    defer isl.disconnect();
+    FakeHost.mode = .live;
+    FakeHost.acted = 0;
+    const prov = Provider.create(isl, 0x1001) orelse return error.OutOfMemory;
+    defer _ = prov.unref();
+    const pat = newPattern(prov, .toggle) orelse return error.NoPattern;
+    defer _ = patRelease(pat);
+    // live: the call acts
+    try testing.expectEqual(com.S_OK, toggleToggle(pat));
+    try testing.expectEqual(@as(u32, 1), FakeHost.acted);
+    // the node becomes a tomb: refused, nothing runs
+    FakeHost.mode = .tomb;
+    isl.dirty = true;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleToggle(pat));
+    var st: i32 = 0;
+    try testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, toggleState(pat, &st));
+    // the node is the same key but a plain group now: the toggle is gone, the call is denied
+    FakeHost.mode = .plain_group;
+    isl.dirty = true;
+    try testing.expectEqual(com.E_ACCESSDENIED, toggleToggle(pat));
+    try testing.expectEqual(@as(u32, 1), FakeHost.acted);
+    // and back: the same object works again (the node is live and offers toggle)
+    FakeHost.mode = .live;
+    isl.dirty = true;
+    try testing.expectEqual(com.S_OK, toggleToggle(pat));
+    try testing.expectEqual(@as(u32, 2), FakeHost.acted);
 }

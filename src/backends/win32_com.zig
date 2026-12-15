@@ -140,11 +140,53 @@ extern "ole32" fn CoCreateInstance(*const GUID, ?*anyopaque, u32, *const GUID, *
 pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
 pub const CLSCTX_INPROC_SERVER: u32 = 0x1;
 
-/// `CoInitializeEx` for an STA. True when this call must be balanced by `uninitialize` (S_OK or S_FALSE: already initialized
-/// the same way); false when the thread is already in another apartment model (`RPC_E_CHANGED_MODE`), which stays as it is.
+pub const RPC_E_CHANGED_MODE: HRESULT = @bitCast(@as(u32, 0x80010106));
+
+/// How a thread that opens windows stands with COM, decided once per thread (see `threadApartment`).
+pub const Apartment = enum {
+    unknown,
+    /// This library's `CoInitializeEx(STA)` succeeded (S_OK): its one reference is held for the life of the thread.
+    ours_sta,
+    /// The host had already made the thread an STA (S_FALSE); the host's reference keeps it, ours was dropped at once.
+    foreign_sta,
+    /// The host made the thread an MTA (RPC_E_CHANGED_MODE): there is no apartment of ours to call back into.
+    mta,
+
+    /// True where UI Automation may be told `ProviderOptions_UseComThreading`: it then calls the provider in the thread's STA.
+    /// In an MTA that option would deliver calls on arbitrary RPC threads, racing the UI thread.
+    pub fn comThreading(self: Apartment) bool {
+        return self == .ours_sta or self == .foreign_sta;
+    }
+};
+
+/// What `CoInitializeEx(STA)` answered, as an apartment kind. `unknown` for any other failure.
+pub fn apartmentFromResult(hr: HRESULT) Apartment {
+    if (hr == S_OK) return .ours_sta;
+    if (hr == S_FALSE) return .foreign_sta;
+    if (hr == RPC_E_CHANGED_MODE) return .mta;
+    return .unknown;
+}
+
+threadlocal var thread_apartment: Apartment = .unknown;
+
+/// The calling thread's apartment, made a COM STA on the FIRST call only (later calls make no COM call, so the count never
+/// grows per window): S_OK keeps our single reference for the thread's life (UI Automation ties a provider to the apartment it
+/// first saw, so leaving it between windows breaks the next), S_FALSE drops ours at once (the host's keeps the apartment), and
+/// RPC_E_CHANGED_MODE records an MTA host thread, which is left alone.
+/// `CoInitializeEx` for an STA, true when this call must be balanced by `uninitialize`. For a host that owns its thread's COM
+/// lifetime (and tests); windows go through `threadApartment`.
 pub fn initializeApartment() bool {
     const hr = CoInitializeEx(null, COINIT_APARTMENTTHREADED);
     return hr == S_OK or hr == S_FALSE;
+}
+
+pub fn threadApartment() Apartment {
+    if (thread_apartment != .unknown) return thread_apartment;
+    const hr = CoInitializeEx(null, COINIT_APARTMENTTHREADED);
+    const a = apartmentFromResult(hr);
+    if (a == .foreign_sta) CoUninitialize();
+    thread_apartment = a;
+    return a;
 }
 
 /// `CoInitializeEx` for the multithreaded apartment: a UI Automation client on a worker thread, as a screen reader's is. True when
@@ -785,6 +827,17 @@ comptime {
 }
 
 const testing = std.testing;
+
+test "com: the apartment decision: S_OK is ours, S_FALSE is the host's, RPC_E_CHANGED_MODE is an MTA that gets no UseComThreading" {
+    try std.testing.expectEqual(Apartment.ours_sta, apartmentFromResult(S_OK));
+    try std.testing.expectEqual(Apartment.foreign_sta, apartmentFromResult(S_FALSE));
+    try std.testing.expectEqual(Apartment.mta, apartmentFromResult(RPC_E_CHANGED_MODE));
+    try std.testing.expectEqual(Apartment.unknown, apartmentFromResult(E_FAIL));
+    try std.testing.expect(Apartment.ours_sta.comThreading());
+    try std.testing.expect(Apartment.foreign_sta.comThreading());
+    try std.testing.expect(!Apartment.mta.comThreading());
+    try std.testing.expect(!Apartment.unknown.comThreading());
+}
 
 test "com: guid parses the registry text into the header's fields" {
     const g = IID_IRawElementProviderSimple;
