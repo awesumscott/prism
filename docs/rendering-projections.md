@@ -159,8 +159,9 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   real bridge to write, not a free derive. For a prism-drawn island the bridge is `win32_uia.zig`: no retained
   provider per element, one object holding `(island, key)` that resolves against the island's current
   `SemanticNodeTable` on every call (a key no longer present answers `UIA_E_ELEMENTNOTAVAILABLE`), over the
-  `win32_uia_map.zig` mapping; native controls keep their own UIA. The island thread is a COM STA and the providers
-  declare `UseComThreading`, so calls arrive on it. The patterns (U3) are small objects over the same `(island, key)`: Invoke, Toggle,
+  `win32_uia_map.zig` mapping; native controls keep their own UIA. The island thread is made a COM STA once per thread
+  (`win32_com.threadApartment`: S_OK holds one reference for the thread's life, S_FALSE means the host's own STA and ours is dropped at once, no per-window call) and the providers
+  declare `UseComThreading`, so calls arrive on it; on a host thread that is an MTA (`RPC_E_CHANGED_MODE`; a .NET `Main` without `[STAThread]`) the option is left off and UI Automation marshals each call to the window's thread itself. The patterns (U3) are small objects over the same `(island, key)`: Invoke, Toggle,
   ExpandCollapse, SelectionItem and Selection, Value, RangeValue, Grid, GridItem, Table and TableItem. Each acts through `win32_uia_act.zig`:
   a verb the control offers runs through `invokeAction` with `activationCaps` (what the keyboard presents), a value (a number, text, a row)
   through the control's typed setter after the same cap and disabled gate, so a cap not held answers `E_ACCESSDENIED` and a disabled
@@ -175,7 +176,7 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   a `semanticText` control without the hook has its caret at the end of its text). A range is a byte span held with its provider and resolved against the
   island's current table on every call, clamped to the text as it then is (a range keeps its bytes, so it does not grow with the text; ask for
   `DocumentRange` again). Units: a character is a scalar; a line is a hard line (`\n` ends it and belongs to it, and a text ending in `\n` has
-  the empty line the caret sits on); a word is a run of letters/digits or of other marks with the blanks after it and one line break; Format and
+  the empty line the caret sits on); a word is a run of letters/digits or of other marks with the blanks after it and one line break (`\r\n` is one break, one character, and not part of the line's text); an empty range is an insertion point: `Move` moves it by units and keeps it empty (a count of 0 changes nothing), and expanding it at the end of the text by Character or Word leaves it empty; Format and
   Paragraph take Word and Line, Page the Document. Boxes (`GetBoundingRectangles`, `RangeFromPoint`) are on the island's cell grid from the node's
   rect, one per hard line, so a wrapped TextArea's rows beyond its first row of a line are not told apart. `Select` goes through `VTable.semanticSelect`
   (TextInput, TextArea; a Console's scrollback has none and answers `UIA_E_NOTSUPPORTED`, and `SupportedTextSelection` is None for it);

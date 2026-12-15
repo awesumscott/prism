@@ -40,6 +40,10 @@ source `env.sh` (`win-nvda-check.sh` does not: it needs no dotnet), which resolv
 PRISM_C_LIB=/path/to/libprism_c.so ~/.dotnet/dotnet run --project Prism.Sample -- --mode terminal
 ```
 
+A C# host that opens native Win32 windows should mark its UI thread `[STAThread]` (the sample's `Main` does): a .NET `Main` is an MTA by
+default, and on an MTA thread prism leaves COM alone and its UI Automation providers drop `UseComThreading` (Windows then marshals each
+client call to the window's thread itself), which works but is the less-travelled path. A WinForms/WPF thread is already an STA.
+
 ## NuGet package
 
 `Enix.Prism` — `lib/net10.0/Prism.dll` plus the natives at `runtimes/linux-x64/native/libprism_c.so` and

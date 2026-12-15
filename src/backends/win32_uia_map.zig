@@ -452,6 +452,12 @@ pub const structure = struct {
     pub const child_removed: i32 = 1;
     pub const children_invalidated: i32 = 2;
     pub const children_reordered: i32 = 5;
+
+    /// `UiaRaiseStructureChangedEvent`'s runtime id is "used only if the structureChangeType is StructureChangeType_ChildRemoved;
+    /// otherwise, it should be NULL" (MS Learn): the id of the element that went. Every other kind passes none.
+    pub fn carriesRuntimeId(kind: i32) bool {
+        return kind == child_removed;
+    }
 };
 
 /// A property value as the event carries it; text lives in the arena the caller gave `raises`.
@@ -507,7 +513,7 @@ pub fn raises(arena: std.mem.Allocator, old: *const Table, new: *const Table, ch
                     const ps = patternsOf(new, ni);
                     if (ps.contains(.range_value)) {
                         if (rangeOf(n)) |r| try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.range_value, .old = .{ .real = if (rangeOf(o)) |ro| ro.value else r.value }, .new = .{ .real = r.value } } });
-                    } else if (ps.contains(.value)) {
+                    } else if (ps.contains(.value) and !ps.contains(.text)) { // a Text-pattern node raises TextChanged below, not its whole text again as a Value property
                         try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.value, .old = try textValue(arena, o), .new = try textValue(arena, n) } });
                     }
                     if (n.text and !std.mem.eql(u8, o.value, n.value)) try out.append(arena, .{ .automation = .{ .key = pc.key, .id = evt.text_changed } });
@@ -943,6 +949,13 @@ test "uia events: a toggle, an expand, a page, a selection and a ring move are t
     try testing.expectEqual(@as(usize, 0), again.items.len);
 }
 
+test "uia events: only a ChildRemoved structure event carries a runtime id" {
+    try testing.expect(structure.carriesRuntimeId(structure.child_removed));
+    try testing.expect(!structure.carriesRuntimeId(structure.child_added));
+    try testing.expect(!structure.carriesRuntimeId(structure.children_invalidated));
+    try testing.expect(!structure.carriesRuntimeId(structure.children_reordered));
+}
+
 test "uia events: a text change raises Name and Value as text with the old and the new; bulk structure is one invalidation; a removed node's provider falls back to the root" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1115,7 +1128,11 @@ test "uia text: a caret move raises TextSelectionChanged, typing raises TextChan
     var field_changed: usize = 0;
     var console_changed: usize = 0;
     var console_sel: usize = 0;
+    var value_events: usize = 0;
     for (rs2.items) |r| switch (r) {
+        .property => |pc| if (pc.id == prop.value) {
+            value_events += 1; // the text rides TextChanged; a Value property event would carry all of it as BSTRs besides
+        },
         .automation => |e| {
             if (e.id == evt.text_changed and e.key == @intFromPtr(&ti.control)) field_changed += 1;
             if (e.id == evt.text_changed and e.key == @intFromPtr(&con.control)) console_changed += 1;
@@ -1126,4 +1143,5 @@ test "uia text: a caret move raises TextSelectionChanged, typing raises TextChan
     try testing.expectEqual(@as(usize, 1), field_changed);
     try testing.expectEqual(@as(usize, 1), console_changed);
     try testing.expectEqual(@as(usize, 0), console_sel); // the scrollback has no selection to change
+    try testing.expectEqual(@as(usize, 0), value_events);
 }

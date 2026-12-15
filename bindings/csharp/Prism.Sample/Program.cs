@@ -30,6 +30,7 @@ internal static class Program
 {
     private const ushort AdminCap = 1; // mirrors app_tree.zig's ADMIN cap gating Delete
 
+    [STAThread] // Win32 UI wants an STA host thread (a .NET Main is an MTA by default; see README.md)
     private static int Main(string[] args)
     {
         var mode = ParseMode(args);

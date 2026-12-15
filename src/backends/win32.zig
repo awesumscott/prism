@@ -3457,7 +3457,7 @@ pub const Window = struct {
             );
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
-        _ = com.initializeApartment(); // an STA for the life of the thread (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider
+        _ = com.threadApartment(); // once per thread, an STA held for its life (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider; an MTA host thread is left alone and its providers drop that option
         var win: Window = .{
             .hwnd = hwnd,
             .hinst = hinst,
@@ -11799,6 +11799,109 @@ test "uia: ElementFromHandle on a prism island walks its children with their nam
     }
 }
 
+test {
+    _ = @import("win32_uia.zig"); // the provider unit tests over a fake island (they need the Windows externs, so only this binary builds them)
+}
+
+/// What the MTA-thread test's wrapped `Host.build` saw: the thread each UI Automation read reached the island on.
+const UiaMtaProbe = struct {
+    var real_ctx: ?*anyopaque = null;
+    var calls: std.atomic.Value(u32) = .init(0);
+    var off_thread: std.atomic.Value(u32) = .init(0);
+    var window_tid: std.atomic.Value(u32) = .init(0);
+    var hwnd: std.atomic.Value(usize) = .init(0);
+
+    fn build(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
+        _ = calls.fetchAdd(1, .monotonic);
+        if (GetCurrentThreadId() != window_tid.load(.monotonic)) _ = off_thread.fetchAdd(1, .monotonic);
+        return uiaBuild(real_ctx orelse ctx, table);
+    }
+};
+
+test "uia threading: a window opened on an MTA thread gets no UseComThreading, and a client's calls still arrive on the window's thread" {
+    var fx: UiaFixture = undefined;
+    fx.init();
+    UiaMtaProbe.calls.store(0, .monotonic);
+    UiaMtaProbe.off_thread.store(0, .monotonic);
+    const Win = struct {
+        fn go(f: *UiaFixture, ready: *std.atomic.Value(bool), stop: *std.atomic.Value(bool), apt: *com.Apartment, opts_ok: *bool) void {
+            const mta = com.initializeMultithreaded(); // as a .NET Main without [STAThread]: the thread is an MTA before any window
+            defer if (mta) com.uninitialize();
+            var w = Window.open("verify uia mta", 520, 380) catch return;
+            defer {
+                w.close();
+                w.deinit();
+            }
+            var outer = [_]*prism.Control{&f.card.control};
+            var root = prism.StackPanel.init(&outer);
+            const isl = uiaOpenIsland(&w, &root.control, null) catch return;
+            apt.* = com.threadApartment();
+            const island = isl.od_data.?.uiaIsland(isl.hwnd) orelse return;
+            opts_ok.* = !island.com_threading;
+            UiaMtaProbe.window_tid.store(GetCurrentThreadId(), .monotonic);
+            UiaMtaProbe.hwnd.store(@intFromPtr(isl.hwnd), .monotonic);
+            UiaMtaProbe.real_ctx = island.host.ctx;
+            island.host.build = UiaMtaProbe.build;
+            ready.store(true, .release);
+            _ = vPumpUntil(stop, 120_000);
+        }
+    };
+    var ready = std.atomic.Value(bool).init(false);
+    var stop = std.atomic.Value(bool).init(false);
+    var apt: com.Apartment = .unknown;
+    var opts_ok = false;
+    const th = try std.Thread.spawn(.{}, Win.go, .{ &fx, &ready, &stop, &apt, &opts_ok });
+    const end = GetTickCount64() + 20_000;
+    while (!ready.load(.acquire) and GetTickCount64() < end) Sleep(5);
+    var outcome: anyerror!void = {};
+    if (ready.load(.acquire)) {
+        const own = com.initializeMultithreaded();
+        defer if (own) com.uninitialize();
+        outcome = blk: {
+            const ui = UiaClient.open() catch |e| break :blk e;
+            defer ui.close();
+            const hwnd: HWND = @ptrFromInt(UiaMtaProbe.hwnd.load(.acquire));
+            var top: ?*com.IUIAutomationElement = null;
+            if (ui.au.vtbl.ElementFromHandle(ui.au, hwnd, &top) != com.S_OK) break :blk error.NoElement;
+            defer com.release(top.?);
+            const save = uiaFind(ui, top.?, "Save") orelse break :blk error.NoSave;
+            com.release(save);
+        };
+    }
+    stop.store(true, .release);
+    th.join();
+    try outcome;
+    try testing.expectEqual(com.Apartment.mta, apt);
+    try testing.expect(opts_ok);
+    try testing.expect(UiaMtaProbe.calls.load(.monotonic) > 0);
+    try testing.expectEqual(@as(u32, 0), UiaMtaProbe.off_thread.load(.monotonic));
+}
+
+test "uia threading: windows opened on a host STA thread take no COM reference of their own: the host's one CoUninitialize ends the apartment" {
+    const Host = struct {
+        fn go(apt: *com.Apartment, freed: *bool) void {
+            const host_ref = com.initializeApartment(); // the host's own STA, as a WinForms/WPF thread has
+            var i: u32 = 0;
+            while (i < 3) : (i += 1) {
+                var w = Window.open("verify com refs", 320, 200) catch return;
+                apt.* = com.threadApartment();
+                w.close();
+                w.deinit();
+            }
+            if (host_ref) com.uninitialize();
+            // with no reference of ours left, the thread is in no apartment: an MTA join succeeds (RPC_E_CHANGED_MODE otherwise)
+            freed.* = com.initializeMultithreaded();
+            if (freed.*) com.uninitialize();
+        }
+    };
+    var apt: com.Apartment = .unknown;
+    var freed = false;
+    const th = try std.Thread.spawn(.{}, Host.go, .{ &apt, &freed });
+    th.join();
+    try testing.expectEqual(com.Apartment.foreign_sta, apt);
+    try testing.expect(freed);
+}
+
 test "uia: ElementFromPoint finds the control under a point: through UI Automation where the island is on top, and through the provider always" {
     var fx: UiaFixture = undefined;
     fx.init();
@@ -14357,6 +14460,8 @@ test "uia text: a client reads a Console by line and word, moves a TextArea's ca
             try testing.expectEqual(@as(i32, 2), moved);
             try testing.expectEqualStrings("", try uiaRangeText(lr, &buf));
             try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, -1, &moved));
+            try testing.expectEqualStrings("", try uiaRangeText(lr, &buf)); // an empty range is an insertion point: it moved back one line start, still empty
+            try testing.expectEqual(com.S_OK, lr.vtbl.ExpandToEnclosingUnit(lr, uia_unit.line));
             try testing.expectEqualStrings("last line\n", try uiaRangeText(lr, &buf));
 
             // by word, and by character
@@ -14431,6 +14536,7 @@ test "uia text: a client reads a Console by line and word, moves a TextArea's ca
 
             const nr = try uiaCollapsed(ndoc.?);
             defer com.release(nr);
+            try testing.expectEqual(com.S_OK, nr.vtbl.ExpandToEnclosingUnit(nr, uia_unit.word)); // a collapsed range would Move as an insertion point
             try testing.expectEqual(com.S_OK, nr.vtbl.Move(nr, uia_unit.word, 1, &moved)); // "alpha " -> "beta\n"
             try testing.expectEqualStrings("beta\n", try uiaRangeText(nr, &buf));
             const before = s.count();

@@ -35,7 +35,8 @@ const Class = enum { word, mark, blank, newline };
 fn classAt(t: []const u8, p: usize) Class {
     return switch (t[p]) {
         '\n' => .newline,
-        ' ', '\t', '\r' => .blank,
+        '\r' => if (p + 1 < t.len and t[p + 1] == '\n') .newline else .blank, // CRLF is one line break
+        ' ', '\t' => .blank,
         'a'...'z', 'A'...'Z', '0'...'9', '_' => .word,
         0x80...0xff => .word,
         else => .mark,
@@ -59,7 +60,7 @@ pub fn isStart(t: []const u8, p: usize, u: Unit) bool {
     if (p > t.len) return false;
     switch (u) {
         .document => return false,
-        .character => return p < t.len and !isCont(t[p]),
+        .character => return p < t.len and !isCont(t[p]) and !(t[p] == '\n' and t[p - 1] == '\r'), // CRLF is one character
         .line => return t[p - 1] == '\n',
         .word => {
             if (p >= t.len or isCont(t[p])) return false;
@@ -114,14 +115,35 @@ fn unitFrom(t: []const u8, s: usize, u: Unit) Span {
 
 /// `ExpandToEnclosingUnit`: the unit the span starts in (a longer span shrinks to it, a shorter grows).
 pub fn expand(t: []const u8, sp: Span, u: Unit) Span {
+    // an insertion point at the end of the text has no character or word to grow to: the range stays empty (a reader says blank)
+    if ((u == .character or u == .word) and sp.start >= t.len) return .{ .start = t.len, .end = t.len };
     return unitFrom(t, startAtOrBefore(t, sp.start, u), u);
 }
 
 pub const Moved = struct { span: Span, moved: i32 };
 
-/// `Move`: the span's first unit (as `expand`), then `count` units forward or back, as the one unit it lands on; `moved` is how many it
-/// could (fewer at either end).
+/// `Move`: a count of 0 changes nothing. A degenerate span is an insertion point and moves as one (UI Automation: "Move should simply
+/// move the text insertion point by the specified number of text units"): over unit starts and the end of the text, staying
+/// degenerate. Any other span becomes its first unit (as `expand`), then `count` units forward or back, as the one unit it lands on.
+/// `moved` is how many it could (fewer at either end).
 pub fn move(t: []const u8, sp: Span, u: Unit, count: i32) Moved {
+    if (count == 0) return .{ .span = sp, .moved = 0 };
+    if (sp.start == sp.end) {
+        var p = @min(sp.start, t.len);
+        var n: i32 = 0;
+        if (count > 0) {
+            while (n < count) {
+                p = nextPos(t, p, u) orelse break;
+                n += 1;
+            }
+        } else {
+            while (n > count) {
+                p = prevStart(t, p, u) orelse break;
+                n -= 1;
+            }
+        }
+        return .{ .span = .{ .start = p, .end = p }, .moved = n };
+    }
     var s = startAtOrBefore(t, sp.start, u);
     var done: i32 = 0;
     if (count > 0) {
@@ -201,7 +223,14 @@ pub fn lineStartOf(t: []const u8, i: usize) ?usize {
 
 /// The end of the line starting at `s`, before its break.
 pub fn lineEnd(t: []const u8, s: usize) usize {
-    return std.mem.indexOfScalarPos(u8, t, s, '\n') orelse t.len;
+    const i = std.mem.indexOfScalarPos(u8, t, s, '\n') orelse return t.len;
+    return if (i > s and t[i - 1] == '\r') i - 1 else i; // a CRLF break is not part of the line's text
+}
+
+/// The end of the break after the line ending at `le` (as `lineEnd`): one byte for LF, two for CRLF, none at the end of the text.
+fn breakEnd(t: []const u8, le: usize) usize {
+    if (le >= t.len) return t.len;
+    return if (t[le] == '\r') le + 2 else le + 1;
 }
 
 /// Display columns of `t[a..b]` (a wide scalar is two).
@@ -249,7 +278,7 @@ pub fn boxes(t: []const u8, f: Frame, sp: Span, out: []Box) usize {
                 n += 1;
             }
         }
-        if (sp.end <= le + 1) break; // the span ends on this line, break included; one reaching past it goes on to the next
+        if (sp.end <= breakEnd(t, le)) break; // the span ends on this line, break included; one reaching past it goes on to the next
         ls = (nextStart(t, ls, .line)) orelse break;
         li += 1;
     }
@@ -327,9 +356,9 @@ test "text model: lines are hard lines, the break belongs to its line, and a tra
     try testing.expectEqual(@as(i32, 1), m.moved);
     m = move(t, m.span, .line, 5);
     try testing.expectEqual(@as(i32, 0), m.moved); // nowhere further
-    m = move(t, m.span, .line, -9);
+    m = move(t, m.span, .line, -9); // the empty last line is an insertion point: it moves back over the line starts, degenerate
     try testing.expectEqual(@as(i32, -2), m.moved);
-    try testing.expectEqualStrings("alpha\n", str(t, m.span));
+    try testing.expectEqual(Span{ .start = 0, .end = 0 }, m.span);
     sp = expand(t, .{ .start = t.len, .end = t.len }, .line);
     try testing.expectEqual(@as(usize, 0), sp.end - sp.start);
 }
@@ -349,9 +378,96 @@ test "text model: words carry their trailing blanks and one break; punctuation i
     sp = move(t, sp, .word, 1).span;
     try testing.expectEqualStrings("end", str(t, sp));
     try testing.expectEqual(@as(i32, 0), move(t, sp, .word, 1).moved);
-    // from the middle of a word, back by one lands on the start of the word before
+    // an insertion point in the middle of a word goes back by one to that word's own start, and stays an insertion point
     const back = move(t, .{ .start = 7, .end = 7 }, .word, -1);
-    try testing.expectEqualStrings("foo  ", str(t, back.span));
+    try testing.expectEqual(Span{ .start = 5, .end = 5 }, back.span);
+}
+
+test "text model: Move on a degenerate span moves the insertion point and stays degenerate; count 0 changes nothing" {
+    const t = "one two";
+    // a caret at the end of "one two": Word -1 goes to the start of "two", not onto "one"
+    var m = move(t, .{ .start = 7, .end = 7 }, .word, -1);
+    try testing.expectEqual(Span{ .start = 4, .end = 4 }, m.span);
+    try testing.expectEqual(@as(i32, -1), m.moved);
+    m = move(t, m.span, .word, -1);
+    try testing.expectEqual(Span{ .start = 0, .end = 0 }, m.span);
+    m = move(t, m.span, .word, -1);
+    try testing.expectEqual(@as(i32, 0), m.moved); // at the start already
+    // Character -1 from the end is one scalar, not two
+    m = move(t, .{ .start = 7, .end = 7 }, .character, -1);
+    try testing.expectEqual(Span{ .start = 6, .end = 6 }, m.span);
+    try testing.expectEqual(@as(i32, -1), m.moved);
+    // forward over starts and onto the end of the text, then nowhere
+    m = move(t, .{ .start = 4, .end = 4 }, .word, 1);
+    try testing.expectEqual(Span{ .start = 7, .end = 7 }, m.span);
+    try testing.expectEqual(@as(i32, 1), m.moved);
+    m = move(t, m.span, .character, 1);
+    try testing.expectEqual(@as(i32, 0), m.moved);
+    try testing.expectEqual(Span{ .start = 7, .end = 7 }, m.span);
+    // mid-word: Character +2 is two scalars; Word -1 goes to the word's own start
+    m = move(t, .{ .start = 5, .end = 5 }, .character, 2);
+    try testing.expectEqual(Span{ .start = 7, .end = 7 }, m.span);
+    try testing.expectEqual(@as(i32, 2), m.moved);
+    m = move(t, .{ .start = 6, .end = 6 }, .word, -1);
+    try testing.expectEqual(Span{ .start = 4, .end = 4 }, m.span);
+    // a scalar of two bytes counts once
+    m = move("a\xc3\xa9b", .{ .start = 3, .end = 3 }, .character, -1);
+    try testing.expectEqual(Span{ .start = 1, .end = 1 }, m.span);
+    // count 0 has no effect, on either kind of span
+    m = move(t, .{ .start = 5, .end = 5 }, .word, 0);
+    try testing.expectEqual(Span{ .start = 5, .end = 5 }, m.span);
+    try testing.expectEqual(@as(i32, 0), m.moved);
+    m = move(t, .{ .start = 1, .end = 6 }, .word, 0);
+    try testing.expectEqual(Span{ .start = 1, .end = 6 }, m.span);
+    // a span that is not degenerate still becomes one unit
+    m = move(t, .{ .start = 0, .end = 3 }, .word, 1);
+    try testing.expectEqualStrings("two", str(t, m.span));
+}
+
+test "text model: CRLF is one line break: one character, no stray word, not part of the line's text or its box" {
+    const t = "ab\r\ncd\r\n\r\nef";
+    // the caret cannot sit between the CR and the LF, and Character steps over the pair at once
+    try testing.expect(!isStart(t, 3, .character));
+    var m = move(t, .{ .start = 2, .end = 2 }, .character, 1);
+    try testing.expectEqual(Span{ .start = 4, .end = 4 }, m.span);
+    m = move(t, .{ .start = 4, .end = 4 }, .character, -1);
+    try testing.expectEqual(Span{ .start = 2, .end = 2 }, m.span);
+    const c = expand(t, .{ .start = 2, .end = 2 }, .character);
+    try testing.expectEqualStrings("\r\n", str(t, c));
+    // a word carries its one break, CRLF included; an empty CRLF line is a word of its own
+    var w = expand(t, .{ .start = 0, .end = 0 }, .word);
+    try testing.expectEqualStrings("ab\r\n", str(t, w));
+    w = move(t, w, .word, 1).span;
+    try testing.expectEqualStrings("cd\r\n", str(t, w));
+    w = move(t, w, .word, 1).span;
+    try testing.expectEqualStrings("\r\n", str(t, w));
+    w = move(t, w, .word, 1).span;
+    try testing.expectEqualStrings("ef", str(t, w));
+    // the line's text stops before the CR, and a span over the whole first line, break included, is one box
+    try testing.expectEqual(@as(usize, 2), lineEnd(t, 0));
+    const f = Frame{ .x = 0, .y = 0, .w = 800, .h = 100, .cell_w = 10, .cell_h = 10, .view = 0 };
+    var out: [4]Box = undefined;
+    const n = boxes(t, f, .{ .start = 0, .end = 4 }, &out);
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expectEqual(@as(u32, 20), out[0].w);
+    // lines are the same as for LF
+    const l = expand(t, .{ .start = 5, .end = 5 }, .line);
+    try testing.expectEqualStrings("cd\r\n", str(t, l));
+}
+
+test "text model: an insertion point at the end of the text stays empty when expanded by a character or a word" {
+    const t = "one two";
+    var e = expand(t, .{ .start = 7, .end = 7 }, .character);
+    try testing.expectEqual(Span{ .start = 7, .end = 7 }, e);
+    e = expand(t, .{ .start = 7, .end = 7 }, .word);
+    try testing.expectEqual(Span{ .start = 7, .end = 7 }, e);
+    e = expand("", .{ .start = 0, .end = 0 }, .word);
+    try testing.expectEqual(Span{ .start = 0, .end = 0 }, e);
+    // elsewhere it still grows, and a line at the end of the text is the line the caret is on
+    e = expand(t, .{ .start = 5, .end = 5 }, .word);
+    try testing.expectEqualStrings("two", str(t, e));
+    e = expand(t, .{ .start = 7, .end = 7 }, .line);
+    try testing.expectEqualStrings("one two", str(t, e));
 }
 
 test "text model: a character is a scalar; the end is a position but no character starts there" {
