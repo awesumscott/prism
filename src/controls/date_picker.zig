@@ -8,6 +8,9 @@
 //! `init(year, month, day)` is `error.InvalidDate` unless the date exists (proleptic Gregorian, year 1..9999,
 //! day 0 (no selection) or 1..days in the month).
 //!
+//! `allow_none` (default off): the user may clear the date (Delete / Backspace; a native picker shows its own "none" box); the semantic value is
+//! `.none` while cleared. Without it a day-0 model is a month with nothing picked and the keys do nothing.
+//!
 //! Navigation: Left/Right/Up/Down keys delegate to the embedded Calendar. `[` / `]` call
 //! `advanceMonth(.prev / .next)`, rolling the year (it stops at January of year 1 and December of year
 //! 9999). The selected day is clamped to the new month's length and written back to a bound signal. The
@@ -54,6 +57,10 @@ pub const DatePicker = struct {
     _cal_kids: [1]*Control = undefined,
     /// The header field's height as measured (`nativeControlH`): where the calendar starts. Written by measure.
     _header_h: u16 = 1,
+    /// Whether "no date" is a value the user can choose: Delete or Backspace clears the day (a native picker shows its own "none" box), and the
+    /// semantic value is `.none` while cleared. Off (the default), a model whose day is 0 shows as a Calendar does (a native picker shows the month's 1st,
+    /// writing nothing back until the user picks) and the keys do nothing.
+    allow_none: bool = false,
 
     // ── declarations ──────────────────────────────────────────────────────────────────────────────
 
@@ -80,7 +87,7 @@ pub const DatePicker = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const DatePicker = @fieldParentPtr("control", c);
-        return .{ .payload = .{ .datepicker = .{ .year = self.calendar.year, .month = @backingInt(self.calendar.month), .day = self.calendar.currentDay() } } };
+        return .{ .payload = .{ .datepicker = .{ .year = self.calendar.year, .month = @backingInt(self.calendar.month), .day = self.calendar.currentDay(), .allow_none = self.allow_none } } };
     }
 
     /// A picker on `year`/`month` with `day` selected. `error.InvalidDate` unless the month is 1..12, the
@@ -240,7 +247,14 @@ pub const DatePicker = struct {
                 },
                 else => return false,
             },
-            .chord => return false,
+            .chord => |ch| {
+                if (self.allow_none and ch.mods.isNone() and (ch.key == .delete or ch.key == .backspace)) {
+                    self.calendar.setDay(0);
+                    self.control.invalidate(.visual);
+                    return true;
+                }
+                return false;
+            },
         }
     }
 };
@@ -550,4 +564,21 @@ test "DatePicker: a host that measured a native picker (PixelMetrics.date_picker
     const small = dp.control.measure(.{ .w = 80, .h = 10 }, ctx);
     try testing.expectEqual(@as(u16, 80), small.w);
     try testing.expectEqual(@as(u16, 10), small.h);
+}
+
+test "DatePicker: allow_none lets Delete and Backspace clear the day (a bound signal and the semantic value follow); without it they do nothing" {
+    var sig = Signal(u8).init(15);
+    var dp = try DatePicker.init(2025, 6, 15);
+    try dp.calendar.bindDay(&sig);
+    try testing.expect(!dp.control.keystroke(Keystroke.key(.delete))); // off: not consumed, nothing changes
+    try testing.expectEqual(@as(u8, 15), sig.get());
+    dp.allow_none = true;
+    try testing.expect(dp.control.nativeWidget().?.payload.datepicker.allow_none);
+    try testing.expect(dp.control.keystroke(Keystroke.key(.delete)));
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    try testing.expectEqual(core.SemanticValue.none, dp.control.vtable.semanticValue.?(&dp.control));
+    sig.set(3);
+    try testing.expect(dp.control.keystroke(Keystroke.key(.backspace)));
+    try testing.expectEqual(@as(u8, 0), dp.getDay());
+    try testing.expect(!dp.control.keystroke(Keystroke.with(.delete, .{ .ctrl = true }))); // a chord with a modifier is not the clear key
 }

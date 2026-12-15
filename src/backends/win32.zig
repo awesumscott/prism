@@ -2916,19 +2916,38 @@ fn pushTimePicker(h: HWND, t: anytype) void {
     _ = SendMessageW(h, w32.DTM_SETSYSTEMTIME, w32.GDT_VALID, @bitCast(@intFromPtr(&st)));
 }
 
-/// The format a time picker shows: 24-hour `HH:mm`, as prism's TimePicker does.
-const time_picker_format: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("HH:mm");
+extern "kernel32" fn GetLocaleInfoEx(?[*:0]const u16, u32, ?[*]u16, i32) callconv(.winapi) i32;
+const LOCALE_SSHORTTIME: u32 = 0x79; // the locale's short time format picture: hours and minutes, 12 or 24-hour as the locale has it
+const LOCALE_NAME_USER_DEFAULT: ?[*:0]const u16 = null;
+
+/// The format a time picker shows: the user's locale's short time (`LOCALE_SSHORTTIME`: minute resolution, 12 or 24-hour as the locale has it,
+/// the same picture syntax `DTM_SETFORMATW` takes), or 24-hour `HH:mm` when the locale gives none. Read when a window realizes or re-probes.
+fn timePickerFormat(buf: *[80]u16) [*:0]const u16 {
+    const n = GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, buf, buf.len);
+    if (n > 1 and n <= buf.len) return @ptrCast(buf);
+    const fallback = std.unicode.utf8ToUtf16LeStringLiteral("HH:mm");
+    @memcpy(buf[0..6], fallback[0..6]);
+    return @ptrCast(buf);
+}
+
+fn setTimePickerFormat(h: HWND) void {
+    var fb: [80]u16 = undefined;
+    _ = SendMessageW(h, w32.DTM_SETFORMATW, 0, @bitCast(@intFromPtr(timePickerFormat(&fb))));
+}
 
 /// The size a `kind` picker (date or time) realized under `parent` with `font` draws its one line in: the larger of `DTM_GETIDEALSIZE` on a
 /// hidden probe in its visual style and on one unthemed (a dark theme realizes it unthemed). Probes are destroyed before returning. Null when a
 /// probe fails (the control measures its text grid). A function of the font, the DPI, the locale's date format and the comctl32 version.
 fn pickerMin(kind: prism.WidgetKind, parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.DateTimeMin {
     var best: ?prism.DateTimeMin = null;
-    for ([_]bool{ false, true }) |classic| {
-        const probe = CreateWindowExW(0, cls_datetime, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(kind)[1] & ~w32.WS_VISIBLE, 0, 0, 0, 0, parent, null, hinst, null);
+    // A date picker is probed with and without its none box (`allow_none` is the control's, so the slot fits either).
+    const nones: []const bool = if (kind == .datepicker) &.{ false, true } else &.{false};
+    for ([_]bool{ false, true }) |classic| for (nones) |none| {
+        const style = (mappedClass(kind)[1] & ~w32.WS_VISIBLE) | (if (none) w32.DTS_SHOWNONE else 0);
+        const probe = CreateWindowExW(0, cls_datetime, std.unicode.utf8ToUtf16LeStringLiteral(""), style, 0, 0, 0, 0, parent, null, hinst, null);
         if (probe == null) return null;
         defer _ = DestroyWindow(probe);
-        if (kind == .timepicker) _ = SendMessageW(probe, w32.DTM_SETFORMATW, 0, @bitCast(@intFromPtr(time_picker_format)));
+        if (kind == .timepicker) setTimePickerFormat(probe);
         if (classic) _ = SetWindowTheme(probe, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
         if (font) |f| _ = SendMessageW(probe, w32.WM_SETFONT, @intFromPtr(f), 0);
         var sz = SIZE{ .cx = 0, .cy = 0 };
@@ -2936,8 +2955,50 @@ fn pickerMin(kind: prism.WidgetKind, parent: HWND, hinst: HINSTANCE, font: HFONT
         if (sz.cx <= 0 or sz.cy <= 0) return null;
         const got = prism.DateTimeMin{ .w = @intCast(sz.cx), .h = @intCast(sz.cy) };
         best = if (best) |b| .{ .w = @max(b.w, got.w), .h = @max(b.h, got.h) } else got;
-    }
+    };
     return best;
+}
+
+// ── an accessible name for a native control that Windows derives none for ──────────────────────────────────────────────────────────────────
+// UI Automation's provider for a `SysDateTimePick32` / `SysMonthCal32` names it from the nearest preceding STATIC in z-order, never from its window text
+// (measured: `SetWindowTextW` changes nothing). A control with a prism `name` (and no label before it) is named through the MSAA property service:
+// `IAccPropServices::SetHwndPropStr(PROPID_ACC_NAME)`, which the OS's own proxy answers from. Nothing of prism's is a provider here.
+const IID_IAccPropServices = com.guid("6e26e776-04f0-495d-80e4-3330352e3169");
+const CLSID_AccPropServices = com.guid("b5f8350b-0548-48b1-a6ee-88bd00b4a5e7");
+const PROPID_ACC_NAME = com.guid("608d3df8-8128-4aa7-a428-f55e49267291");
+const AccPropServices = extern struct {
+    vtbl: *const extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*AccPropServices) callconv(.winapi) u32,
+        SetPropValue: *const anyopaque,
+        SetPropServer: *const anyopaque,
+        ClearProps: *const anyopaque,
+        SetHwndProp: *const anyopaque,
+        SetHwndPropStr: *const fn (*AccPropServices, HWND, u32, u32, *const com.GUID, [*:0]const u16) callconv(.winapi) i32,
+        SetHwndPropServer: *const anyopaque,
+        ClearHwndProps: *const fn (*AccPropServices, HWND, u32, u32, [*]const com.GUID, u32) callconv(.winapi) i32,
+    },
+};
+const OBJID_CLIENT: u32 = 0xFFFFFFFC;
+
+/// Give `h` the accessible name `c` carries (`semanticName`, else `name`, `&` stripped for a marked one) through Windows' own UI Automation provider,
+/// or take a name away when the control has none. Re-run on every push of the control.
+fn setAccessibleName(h: HWND, c: *const prism.Control) void {
+    const raw: []const u8 = if (c.vtable.semanticName) |sn| sn(c) else c.name;
+    var nb: [prism.mnemonic.display_cap]u8 = undefined;
+    const name: []const u8 = if (prism.mnemonic.Spans.applies(raw, c.mnemonics)) prism.mnemonic.display(&nb, raw, true).text else raw;
+    const raw_svc = com.createInstance(&CLSID_AccPropServices, &IID_IAccPropServices) orelse return;
+    const svc: *AccPropServices = @ptrCast(@alignCast(raw_svc));
+    defer _ = svc.vtbl.Release(svc);
+    if (name.len == 0) {
+        _ = svc.vtbl.ClearHwndProps(svc, h, OBJID_CLIENT, 0, @ptrCast(&PROPID_ACC_NAME), 1);
+        return;
+    }
+    var wb: [512]u16 = undefined;
+    const w = wide_mod.Wide.init(&wb, name, std.heap.page_allocator) catch return;
+    defer w.deinit(std.heap.page_allocator);
+    _ = svc.vtbl.SetHwndPropStr(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_NAME, w.z.ptr);
 }
 
 /// The room a `.calendar` realized under `parent` with `font` needs for one month: the larger of what `MCM_GETMINREQRECT` answers on a hidden
@@ -3038,8 +3099,8 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
         .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
-        // The OS date field with a drop-down calendar: the locale's short date, a four-digit year, and a box that clears it (the model's "no day").
-        .datepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_SHORTDATECENTURYFORMAT | w32.DTS_SHOWNONE },
+        // The OS date field with a drop-down calendar: the locale's short date and a four-digit year (`DTS_SHOWNONE`, the box that clears it, is added at realize for `allow_none`).
+        .datepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_SHORTDATECENTURYFORMAT },
         // The same control as a time of day: a spin box over `HH:mm` (`DTM_SETFORMATW` after create).
         .timepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_TIMEFORMAT | w32.DTS_UPDOWN },
         // A month calendar: one day selected, no "Today" line (prism's Calendar has none); the date is pushed after create (MCM_SETCURSEL).
@@ -3852,6 +3913,7 @@ pub const Window = struct {
                 style |= if (spec.payload.scrollbar.horizontal) w32.SBS_HORZ else w32.SBS_VERT;
             }
             if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
+            if (spec.kind() == .datepicker and spec.payload.datepicker.allow_none) style |= w32.DTS_SHOWNONE;
             if (realize_plan.clipsSiblings(spec.kind())) style |= w32.WS_CLIPSIBLINGS;
             if (spec.isPassword()) style |= w32.ES_PASSWORD;
             if (spec.kind() == .radio) {
@@ -3973,17 +4035,20 @@ pub const Window = struct {
                     .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
                     .datepicker => |d| {
                         pushDatePicker(child, d);
+                        setAccessibleName(child, c);
                         const ext = self.extentOf(child, .datepicker, r.w, @intCast(r.h));
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
                     },
                     .timepicker => |t| {
-                        _ = SendMessageW(child, w32.DTM_SETFORMATW, 0, @bitCast(@intFromPtr(time_picker_format)));
+                        setTimePickerFormat(child);
+                        setAccessibleName(child, c);
                         pushTimePicker(child, t);
                         const ext = self.extentOf(child, .timepicker, r.w, @intCast(r.h));
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
                     },
                     .calendar => |d| {
                         pushCalendar(child, d);
+                        setAccessibleName(child, c);
                         const ext = self.extentOf(child, .calendar, r.w, @intCast(r.h));
                         _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
                     },
@@ -4711,10 +4776,19 @@ pub const Window = struct {
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
                 .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
                 // The model's value drives the picker (DTM_SETSYSTEMTIME, skipped when it already shows it).
-                .datepicker => pushDatePicker(e.hwnd, spec.payload.datepicker),
-                .timepicker => pushTimePicker(e.hwnd, spec.payload.timepicker),
+                .datepicker => {
+                    pushDatePicker(e.hwnd, spec.payload.datepicker);
+                    setAccessibleName(e.hwnd, e.control);
+                },
+                .timepicker => {
+                    pushTimePicker(e.hwnd, spec.payload.timepicker);
+                    setAccessibleName(e.hwnd, e.control);
+                },
                 // The model's date drives the control (MCM_SETCURSEL, which sends no notification, so there is no echo to guard).
-                .calendar => pushCalendar(e.hwnd, spec.payload.calendar),
+                .calendar => {
+                    pushCalendar(e.hwnd, spec.payload.calendar);
+                    setAccessibleName(e.hwnd, e.control);
+                },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -9000,6 +9074,20 @@ test "N2 (real Windows): a UI Automation client reads the native month calendar'
 }
 
 /// The value a date / time picker HWND holds: `{flag, year, month, day, hour, minute}`.
+extern "kernel32" fn GetTimeFormatEx(?[*:0]const u16, u32, ?*const SYSTEMTIME, ?[*:0]const u16, ?[*]u16, i32) callconv(.winapi) i32;
+
+/// `hour:minute` as the locale's short time format writes it: the picture the picker was given (`timePickerFormat`) run through `GetTimeFormatEx`,
+/// UTF-8 in the first 32 bytes of `buf`.
+fn vLocaleTime(hour: u16, minute: u16, buf: *[64]u8) []const u8 {
+    var fb: [80]u16 = undefined;
+    const st = SYSTEMTIME{ .wYear = 2000, .wMonth = 1, .wDay = 1, .wHour = hour, .wMinute = minute };
+    var out: [32]u16 = undefined;
+    const n = GetTimeFormatEx(null, 0, &st, timePickerFormat(&fb), &out, out.len);
+    if (n < 2) return "";
+    const len = std.unicode.utf16LeToUtf8(buf[0..32], out[0..@intCast(n - 1)]) catch return "";
+    return buf[0..len];
+}
+
 fn vPickerVal(h: HWND) [6]u16 {
     var st = SYSTEMTIME{};
     const flag = pickerGet(h, &st);
@@ -9036,11 +9124,21 @@ fn vPickerText(h: HWND, buf: []u8) []const u8 {
     return buf[0..len];
 }
 
-test "N3 (real Windows): a DatePicker realizes as SysDateTimePick32 with the short century format and a none box, shows the model's date, and is no island" {
+test "N3 (real Windows): a DatePicker realizes as SysDateTimePick32 with the short century format and a none box only when it allows none, shows the model's date, and is no island" {
     var sig = prism.Signal(u8).init(15);
     var dp = try prism.DatePicker.init(2025, 6, 15);
     try dp.calendar.bindDay(&sig);
     try testing.expect(realize_plan.realizes(.datepicker));
+    // The none box only where the app allows none.
+    var dpn = try prism.DatePicker.init(2025, 6, 15);
+    dpn.allow_none = true;
+    var wn = try Window.open("verify datepicker allow_none", 300, 200);
+    defer {
+        wn.close();
+        wn.deinit();
+    }
+    try wn.present(&dpn.control);
+    try testing.expect(vWindowStyle(vWidget(&wn, .datepicker)) & w32.DTS_SHOWNONE != 0);
     var kids = [_]*prism.Control{&dp.control};
     var stack = prism.StackPanel.init(&kids);
     var w = try Window.open("verify datepicker", 400, 400);
@@ -9055,7 +9153,7 @@ test "N3 (real Windows): a DatePicker realizes as SysDateTimePick32 with the sho
     try vClassIs(h, "SysDateTimePick32");
     const st = vWindowStyle(h);
     try testing.expectEqual(w32.DTS_SHORTDATECENTURYFORMAT, st & w32.DTS_SHORTDATECENTURYFORMAT);
-    try testing.expect(st & w32.DTS_SHOWNONE != 0);
+    try testing.expect(st & w32.DTS_SHOWNONE == 0);
     try testing.expect(st & w32.DTS_UPDOWN == 0);
     try testing.expectEqual([6]u16{ 0, 2025, 6, 15, 0, 0 }, blk: {
         var v = vPickerVal(h);
@@ -9080,7 +9178,7 @@ test "N3 (real Windows): a DatePicker realizes as SysDateTimePick32 with the sho
     try testing.expectEqual(@as(usize, 1), n_pickers);
 }
 
-test "N3 (real Windows): a TimePicker realizes as SysDateTimePick32 with DTS_TIMEFORMAT | DTS_UPDOWN and the HH:mm format" {
+test "N3 (real Windows): a TimePicker realizes as SysDateTimePick32 with DTS_TIMEFORMAT | DTS_UPDOWN and the locale's short time format" {
     var tp = prism.TimePicker.init(9, 5);
     try testing.expect(realize_plan.realizes(.timepicker));
     var w = try Window.open("verify timepicker", 400, 300);
@@ -9097,7 +9195,7 @@ test "N3 (real Windows): a TimePicker realizes as SysDateTimePick32 with DTS_TIM
     try testing.expectEqual(w32.DTS_TIMEFORMAT, st & w32.DTS_TIMEFORMAT);
     try testing.expect(st & w32.DTS_UPDOWN != 0);
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("09:05", vPickerText(h, &buf)); // the format: 24-hour, zero padded, whatever the locale's
+    try testing.expectEqualStrings(vLocaleTime(9, 5, &buf), vPickerText(h, buf[32..])); // the locale's own short time format
     const v = vPickerVal(h);
     try testing.expectEqual([3]u16{ 0, 9, 5 }, [3]u16{ v[0], v[4], v[5] });
 }
@@ -9105,6 +9203,7 @@ test "N3 (real Windows): a TimePicker realizes as SysDateTimePick32 with DTS_TIM
 test "N3 (real Windows): a date picker's value reaches the model (a notification, the none box, and the control's own key), and a model change moves the control" {
     var sig = prism.Signal(u8).init(15);
     var dp = try prism.DatePicker.init(2025, 6, 15);
+    dp.allow_none = true;
     try dp.calendar.bindDay(&sig);
     var w = try Window.open("verify datepicker bind", 400, 300);
     defer {
@@ -9155,6 +9254,70 @@ test "N3 (real Windows): a date picker's value reaches the model (a notification
     try testing.expectEqual([4]u16{ 0, 2026, 1, 4 }, vPickerVal(h)[0..4].*);
 }
 
+test "N3 (real Windows): a date picker whose model has no day shows none when it allows none, and the month's 1st (writing nothing back) when it does not" {
+    var sig = prism.Signal(u8).init(0);
+    var dp = try prism.DatePicker.init(2025, 6, 0);
+    try dp.calendar.bindDay(&sig);
+    var w = try Window.open("verify datepicker none", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&dp.control);
+    const h = vWidget(&w, .datepicker);
+    try testing.expectEqual([4]u16{ 0, 2025, 6, 1 }, vPickerVal(h)[0..4].*);
+    w.sync();
+    try testing.expectEqual(@as(u8, 0), sig.get());
+    vPickerNotify(&w, h, w32.GDT_VALID, 2025, 6, 12, 0, 0);
+    try testing.expectEqual(@as(u8, 12), sig.get());
+    // Allowed: the same model is the box cleared, and it is the control's own none that reaches the model.
+    var sig2 = prism.Signal(u8).init(0);
+    var dp2 = try prism.DatePicker.init(2025, 6, 0);
+    dp2.allow_none = true;
+    try dp2.calendar.bindDay(&sig2);
+    var w2 = try Window.open("verify datepicker allow none", 400, 300);
+    defer {
+        w2.close();
+        w2.deinit();
+    }
+    try w2.present(&dp2.control);
+    const h2 = vWidget(&w2, .datepicker);
+    try testing.expectEqual(@as(u16, w32.GDT_NONE), vPickerVal(h2)[0]);
+    vPickerNotify(&w2, h2, w32.GDT_VALID, 2025, 6, 7, 0, 0);
+    try testing.expectEqual(@as(u8, 7), sig2.get());
+    _ = SetFocus(h2);
+    // A click on the none box clears it (the control's own mouse handling; the box is the first square of the field).
+    const cr = vClientRect(h2);
+    const at: isize = (@as(isize, @divTrunc(cr.bottom, 2)) << 16) | @as(isize, @divTrunc(cr.bottom, 2));
+    _ = SendMessageW(h2, 0x0201, 1, at); // WM_LBUTTONDOWN
+    _ = SendMessageW(h2, 0x0202, 0, at); // WM_LBUTTONUP
+    vPump(50);
+    try testing.expectEqual(@as(u8, 0), sig2.get());
+}
+
+test "N3 (real Windows): the time picker's format is the locale's short time, at minute resolution" {
+    var fb: [80]u16 = undefined;
+    const f = timePickerFormat(&fb);
+    const len = std.mem.len(f);
+    try testing.expect(len > 0);
+    var os_fmt: [80]u16 = undefined;
+    const on = GetLocaleInfoEx(null, LOCALE_SSHORTTIME, &os_fmt, os_fmt.len); // what the OS says the user's short time is, asked afresh
+    try testing.expect(on > 1);
+    try testing.expectEqualSlices(u16, os_fmt[0..@intCast(on - 1)], f[0..len]);
+    for (f[0..len]) |c| try testing.expect(c != 's' and c != 'S'); // no seconds
+    var tp = prism.TimePicker.init(17, 45);
+    var w = try Window.open("verify timepicker locale", 300, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tp.control);
+    var buf: [64]u8 = undefined;
+    const want = vLocaleTime(17, 45, &buf);
+    try testing.expect(want.len > 0);
+    try testing.expectEqualStrings(want, vPickerText(vWidget(&w, .timepicker), buf[32..]));
+}
+
 test "N3 (real Windows): a time picker's value reaches the model (a notification and the control's own Up key), and a model change moves the control" {
     var hs = prism.Signal(u8).init(9);
     var ms = prism.Signal(u8).init(30);
@@ -9185,7 +9348,7 @@ test "N3 (real Windows): a time picker's value reaches the model (a notification
     const v = vPickerVal(h);
     try testing.expectEqual([2]u16{ 23, 7 }, [2]u16{ v[4], v[5] });
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("23:07", vPickerText(h, &buf));
+    try testing.expectEqualStrings(vLocaleTime(23, 7, &buf), vPickerText(h, buf[32..]));
 }
 
 /// Open `h`'s drop-down month calendar (F4 on the control, as a user would) and return its HWND.
@@ -9275,7 +9438,7 @@ test "N3 (real Windows): a UI Automation client reads the native date and time p
     const ui = try UiaClient.open();
     defer ui.close();
     // Measured on Windows 11 (26300): each is a Pane (not ControlType Edit or Calendar) holding the OS's own parts: the date picker its "none" check box and
-    // the drop-down Button, the time picker a Spinner with the MoreButton / LessButton. None has a Name (the OS gives none). Prism's own provider would have
+    // the drop-down Button, the time picker a Spinner with the MoreButton / LessButton. The OS gives none a Name of its own (`setAccessibleName` does, below). Prism's own provider would have
     // answered an Edit.
     var types: [2][8]i32 = @splat(@splat(0));
     var counts: [2]usize = .{ 0, 0 };
@@ -9290,8 +9453,53 @@ test "N3 (real Windows): a UI Automation client reads the native date and time p
         counts[ki] = @min(n, 8);
         for (seen[0..counts[ki]], 0..) |nd, i| types[ki][i] = nd.ctype;
     }
-    try testing.expectEqualSlices(i32, &.{ 50033, 50002, 50000 }, types[0][0..counts[0]]); // Pane, CheckBox, Button
+    try testing.expectEqualSlices(i32, &.{ 50033, 50000 }, types[0][0..counts[0]]); // Pane, Button (a CheckBox first where it allows none)
     try testing.expectEqualSlices(i32, &.{ 50033, 50016, 50000, 50000 }, types[1][0..counts[1]]); // Pane, Spinner, More, Less
+}
+
+test "N3 (real Windows): a native picker or calendar carries the control's name through Windows' own UI Automation provider, and loses it when the name is cleared" {
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var cal = try prism.Calendar.init(2025, 6);
+    dp.control.name = "Birthday";
+    tp.control.name = "Alarm &time";
+    tp.control.mnemonics = true;
+    cal.control.name = "Due date";
+    var kids = [_]*prism.Control{ &dp.control, &tp.control, &cal.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify picker names", 500, 600);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    const nameOf = struct {
+        fn get(u: UiaClient, h: HWND, buf: *[64]u8) ![]const u8 {
+            var el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, u.au.vtbl.ElementFromHandle(u.au, h, &el));
+            defer com.release(el.?);
+            const nd = UiaClient.describe(el.?, 0);
+            @memcpy(buf[0..nd.name_len], nd.nameStr());
+            return buf[0..nd.name_len];
+        }
+    }.get;
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Birthday", try nameOf(ui, vWidget(&w, .datepicker), &buf));
+    try testing.expectEqualStrings("Alarm time", try nameOf(ui, vWidget(&w, .timepicker), &buf)); // the access-key marker is not part of the name
+    try testing.expectEqualStrings("Due date", try nameOf(ui, vWidget(&w, .calendar), &buf)); // where Windows alone said "Calendar Control"
+    // A renamed control follows on its next push; a cleared name gives the OS's own back.
+    dp.control.name = "Anniversary";
+    dp.control.invalidate(.visual);
+    cal.control.name = "";
+    cal.control.invalidate(.visual);
+    w.sync();
+    try testing.expectEqualStrings("Anniversary", try nameOf(ui, vWidget(&w, .datepicker), &buf));
+    try testing.expectEqualStrings("Calendar Control", try nameOf(ui, vWidget(&w, .calendar), &buf));
 }
 
 /// The colour most pixels of an island's paint are, and how many pixels carry `want`.

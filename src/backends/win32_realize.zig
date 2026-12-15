@@ -70,13 +70,14 @@ pub fn calendarSelection(date: prism.NativeWidget.Date) prism.NativeWidget.Date 
     return .{ .year = date.year, .month = date.month, .day = @max(date.day, 1) };
 }
 
-/// What a native date picker is told for the model's `date`: its day, or "none" (`day` 0: the control's `DTS_SHOWNONE` box cleared). Null when the
-/// control cannot hold the date at all (`SYSTEMTIME` starts in 1601), which leaves the control as it is.
+/// What a native date picker is told for the model's `date`: its day, or "none" (`day` 0 on a picker that `allow_none`: the control's `DTS_SHOWNONE`
+/// box cleared). A picker that does not allow none has no such state, so a day-0 model shows the month's 1st, as a Calendar does. Null when the control
+/// cannot hold the date at all (`SYSTEMTIME` starts in 1601), which leaves the control as it is.
 pub const PickerDate = union(enum) { none, set: prism.NativeWidget.Date };
 pub fn pickerDate(date: prism.NativeWidget.Date) ?PickerDate {
-    if (date.day == 0) return .none;
+    if (date.day == 0 and date.allow_none) return .none;
     if (date.year < 1601) return null;
-    return .{ .set = date };
+    return .{ .set = .{ .year = date.year, .month = date.month, .day = @max(date.day, 1), .allow_none = date.allow_none } };
 }
 
 /// The date half of the `SYSTEMTIME` a native time picker is given: the control holds a full date-time and the model only a time of day, so
@@ -371,11 +372,12 @@ test "syncReadsPayloadOf: an entry realized as one kind refuses a descriptor of 
     try std.testing.expect(syncReadsPayloadOf(.toolbar, label));
 }
 
-test "pickerDate: no day is none, a date the control can hold is set, an earlier year is refused" {
-    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 2025, .month = 6, .day = 0 }).?);
+test "pickerDate: no day is none only where the picker allows it (else the month's 1st), a date the control can hold is set, an earlier year is refused" {
+    try std.testing.expectEqual(PickerDate{ .set = .{ .year = 2025, .month = 6, .day = 1 } }, pickerDate(.{ .year = 2025, .month = 6, .day = 0 }).?);
+    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 2025, .month = 6, .day = 0, .allow_none = true }).?);
     try std.testing.expectEqual(PickerDate{ .set = .{ .year = 2025, .month = 6, .day = 9 } }, pickerDate(.{ .year = 2025, .month = 6, .day = 9 }).?);
     try std.testing.expect(pickerDate(.{ .year = 1600, .month = 6, .day = 9 }) == null);
-    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 5, .month = 6, .day = 0 }).?);
+    try std.testing.expectEqual(PickerDate.none, pickerDate(.{ .year = 5, .month = 6, .day = 0, .allow_none = true }).?);
 }
 
 test "realizes: answers every kind; only the separator is false here, and a false kind is an island" {

@@ -252,7 +252,13 @@ pub const NativeWidget = struct {
     };
 
     /// A date as the date kinds carry it: `day` 0 is no selection.
-    pub const Date = struct { year: u16 = 1, month: u8 = 1, day: u8 = 0 };
+    pub const Date = struct {
+        year: u16 = 1,
+        month: u8 = 1,
+        day: u8 = 0,
+        /// `datepicker` only (`DatePicker.allow_none`): a `day` of 0 is a state the user may reach and clear back to, not a month with nothing picked.
+        allow_none: bool = false,
+    };
 
     /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`.
     pub const Payload = union(WidgetKind) {
