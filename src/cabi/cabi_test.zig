@@ -4117,6 +4117,71 @@ test "pixel seam: a host-owned surface receives the pixels prism drew" {
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 0, 120, PRISM_THEME_NATIVE));
 }
 
+const dark_system = [8]u32{ 0x121212, 0xEEEEEE, 0x3584E4, 0xFF6B6B, 0x9EB1FF, 0x8E8E8E, 0x3A3A3A, 0x000000 };
+
+test "pixel seam: PRISM_THEME_SYSTEM paints the host's colours, repaints on prism_tree_set_system_colors with no layout, and a fixed theme does not react (Y2)" {
+    var tree = ts.tree();
+    defer tree.deinit();
+    const t = ts.treePtr(&tree);
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const PRISM_THEME_SYSTEM: u8 = @backingInt(cabi.ThemeTag.system);
+
+    // Before the host reports: the built-in classic light set (BTNFACE grey).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_SYSTEM));
+    var v = try pxView(t);
+    try testing.expectEqual(prism.theme.classic_system_colors.bg, pxAt(v.pixels, v.pitch, 0, v.h - 1));
+
+    // The host reports a dark set: the next frame repaints in it, and no layout ran.
+    const r_before = try ctrlRect(btn);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t, &dark_system, cabi.PRISM_SYSTEM_COLORS_DARK));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    v = try pxView(t);
+    try testing.expectEqual(@as(u32, 0x121212), pxAt(v.pixels, v.pitch, 0, v.h - 1));
+    const r_after = try ctrlRect(btn);
+    try testing.expectEqual(r_before, r_after);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted); // idle again
+
+    // A set the host reports BEFORE the first layout is taken by the session it creates.
+    var tree2 = ts.tree();
+    defer tree2.deinit();
+    const t2 = ts.treePtr(&tree2);
+    const b2 = generated.prism_button_new(t2, "OK", 2).?;
+    const kids2 = [_]?*PrismControl{b2};
+    const panel2 = generated.prism_stackpanel_new(t2, 0, &kids2, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t2, &dark_system, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t2, panel2, 240, 120, PRISM_THEME_SYSTEM));
+    v = try pxView(t2);
+    try testing.expectEqual(@as(u32, 0x121212), pxAt(v.pixels, v.pitch, 0, v.h - 1));
+
+    // A tree on a fixed theme: byte-identical before and after a report.
+    var tree3 = ts.tree();
+    defer tree3.deinit();
+    const t3 = ts.treePtr(&tree3);
+    const b3 = generated.prism_button_new(t3, "OK", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t3, b3, 120, 60, PRISM_THEME_NATIVE));
+    v = try pxView(t3);
+    const snap = try testing.allocator.dupe(u32, v.pixels[0 .. v.pitch * v.h]);
+    defer testing.allocator.free(snap);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_system_colors(t3, &dark_system, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t3, &painted));
+    v = try pxView(t3);
+    try testing.expectEqualSlices(u32, snap, v.pixels[0 .. v.pitch * v.h]);
+
+    // Arguments: NULL tree / colours, an unknown flag bit (nothing changes).
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_set_system_colors(null, &dark_system, 0));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_set_system_colors(t, null, 0));
+    var other = dark_system;
+    other[0] = 0x445566;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_set_system_colors(t, &other, 4));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+}
+
 test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry" {
     var tree = ts.tree();
     defer tree.deinit();

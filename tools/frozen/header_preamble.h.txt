@@ -99,7 +99,9 @@ extern "C" {
 @@enum prism_run_mode
 /* prism_tree_layout_px's theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed
  * pixel surface is painted in (core/theme.zig's presets, in presetByName order). Dimensional metrics are
- * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
+ * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal.
+ * PRISM_THEME_SYSTEM (5, ABI 5.3) is the system theme: the colours the host reports through prism_tree_set_system_colors
+ * (the built-in classic light set until it does), in the native metrics; it is not one of core/theme.zig's named presets. */
 @@enum prism_theme
 /* PrismPixelOptions.font (c-abi.md §9d) -- which BUILT-IN bitmap face the host-embed pixel seam measures
  * and rasterizes with. Closed, and for a harder reason than prism_theme's set: a prism FontMetrics is
@@ -322,7 +324,7 @@ uint32_t prism_abi_version(void);
                                 part targets (prism_tableview_set_column_style / _set_header_style, prism_tabcontrol_set_selected_tab_style,
                                 prism_control_on_row_style with prism_row_style_fn), prism_themed_new / _new_colors (a theme scope), prism_control_set_mnemonics
                                 (and the `&` label rule, c-abi.md §9k), and the list copy surface (prism_control_set_copy / _on_copy / prism_copy_put /
-                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1). The four per-kind set_fg exports stay and
+                                _on_copied, c-abi.md §9k); the colour enum gained the six sys_* roles 9..14 (Y1); prism_tree_set_system_colors and PRISM_THEME_SYSTEM = 5, the host's own colours for the pixel seam (Y2, c-abi.md §9l). The four per-kind set_fg exports stay and
                                 write the same field. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read

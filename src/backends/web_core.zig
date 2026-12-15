@@ -31,7 +31,9 @@ const ps = prism.pixel_surface;
 /// 9: access keys: an Alt (+Shift) chord with an ASCII letter or digit is a keystroke the page sends to `translated` BEFORE it
 /// prevents the default, and prevents it only on `handled` (a `declined` chord is the browser's); `prism_web_mnemonic_cues` is new
 /// and the mirror stream is version 7.
-pub const abi_version: u32 = 9;
+/// 10: `prism_web_system_colors`: the page reports the host's colours (the CSS system colours and `prefers-color-scheme`) for the
+/// system theme, at mount and again on every `prefers-color-scheme` / `forced-colors` change.
+pub const abi_version: u32 = 10;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 sent (the write was issued; the page
 /// cannot report a later refusal, so it is not `.ok`), anything else failed.
@@ -153,6 +155,9 @@ pub const WebApp = struct {
     /// Input ran that may have run a handler since the last stream was built: the generation the page holds
     /// names a tree the user may not have been shown, so `act` answers stale until `syncMirror` has run.
     mirror_retired: bool = false,
+    /// The host colours the system theme resolves from (`PixelSession.Config.system` points here): the page rewrites them through
+    /// `systemColors`. Starts as the config's set (the built-in classic light one by default).
+    system: prism.theme.SystemColors = prism.theme.classic_system_colors,
 
     pub fn init(alloc: std.mem.Allocator, root: *prism.Control, cfg: Config) !*WebApp {
         const self = try alloc.create(WebApp);
@@ -165,6 +170,8 @@ pub const WebApp = struct {
             .mirror_on = cfg.mirror,
         };
         var sc = cfg.session;
+        self.system = sc.system.*;
+        sc.system = &self.system;
         if (sc.quit_requested == null) sc.quit_requested = &self.quit;
         self.session = try PixelSession.init(alloc, root, sc);
         // The page reports the platform's own request (`contextmenu`): the secondary button makes none, so a
@@ -494,6 +501,16 @@ pub const WebApp = struct {
         if (self.mirror_sink.mnemonic_cues == on) return;
         self.mirror_sink.mnemonic_cues = on;
         self.retire();
+    }
+
+    /// The page's colours changed (or were read for the first time): take them as the host's `SystemColors` and repaint the surface.
+    /// Colours only, no measure pass; a tree on a theme the author set holds no `sys_*` colour and repaints the same pixels.
+    pub fn systemColors(self: *WebApp, colors: prism.theme.SystemColors) void {
+        if (!self.enter("system_colors")) return;
+        defer self.leave();
+        if (std.meta.eql(self.system, colors)) return;
+        self.system = colors;
+        self.session.systemColorsChanged();
     }
 
     /// The mirror stream (`mirror_sink.zig`), valid until the next frame; empty when the mirror is off or
@@ -1597,4 +1614,43 @@ test "mnemonicCues: off removes the mirror's access key and the stream says so o
     app.mnemonicCues(true);
     _ = app.frame(2);
     try testing.expectEqual(@as(u8, 's'), try mnemonicOf(app));
+}
+
+fn dark_set() prism.theme.SystemColors {
+    return .{ .bg = 0x121212, .fg = 0xEEEEEE, .accent = 0x3584E4, .danger = 0xFF6B6B, .hover = 0x9EB1FF, .border = 0x8E8E8E, .bevel_light = 0x3A3A3A, .bevel_dark = 0x000000, .scheme = .dark };
+}
+
+test "systemColors: a page's colours reach the canvas pixels of the system theme; a second push repaints with no layout" {
+    var tb = prism.TextBlock.init("hi");
+    const app = try WebApp.init(testing.allocator, &tb.control, .{ .session = .{ .theme = prism.theme.system_native } });
+    defer app.deinit();
+    try app.resize(64, 32, 1000);
+    try testing.expect(app.frame(0).painted);
+    const corner = (31 * 64 + 63) * 4;
+    try testing.expectEqualSlices(u8, &.{ 0xF0, 0xF0, 0xF0, 0xFF }, app.rgba[corner..][0..4]); // the built-in classic set until the page reports
+    app.systemColors(dark_set());
+    try testing.expect(!tb.control.needs_measure and !tb.control.needs_arrange); // colours only
+    try testing.expect(app.frame(1).painted);
+    try testing.expectEqualSlices(u8, &.{ 0x12, 0x12, 0x12, 0xFF }, app.rgba[corner..][0..4]);
+    var second = dark_set();
+    second.bg = 0x201030; // a second push (forced colours, a different scheme) repaints again
+    app.systemColors(second);
+    try testing.expect(!tb.control.needs_measure and !tb.control.needs_arrange);
+    try testing.expect(app.frame(2).painted);
+    try testing.expectEqualSlices(u8, &.{ 0x20, 0x10, 0x30, 0xFF }, app.rgba[corner..][0..4]);
+    app.systemColors(second); // the same colours again: nothing to repaint
+    try testing.expect(!app.frame(3).painted);
+}
+
+test "systemColors: a page whose author set a theme does not react" {
+    var tb = prism.TextBlock.init("hi");
+    const app = try WebApp.init(testing.allocator, &tb.control, .{ .session = .{ .theme = prism.theme.native } });
+    defer app.deinit();
+    try app.resize(64, 32, 1000);
+    _ = app.frame(0);
+    const before = try testing.allocator.dupe(u8, app.rgba);
+    defer testing.allocator.free(before);
+    app.systemColors(dark_set());
+    _ = app.frame(1);
+    try testing.expectEqualSlices(u8, before, app.rgba);
 }

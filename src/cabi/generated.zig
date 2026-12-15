@@ -3700,6 +3700,7 @@ pub export fn prism_themed_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl
         .high_contrast => prism.theme.high_contrast,
         .classic => prism.theme.classic,
         .native => prism.theme.native,
+        .system => prism.theme.system, // the host's own colours (the subtree back in the system look)
     };
     var palette: prism.Palette = undefined;
     inline for (@typeInfo(prism.Palette).@"struct".field_names) |name| @field(palette, name) = @field(preset, name);

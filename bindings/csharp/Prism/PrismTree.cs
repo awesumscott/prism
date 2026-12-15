@@ -412,6 +412,19 @@ public sealed class PrismTree : IDisposable
         return taken != 0;
     }
 
+    /// <summary>Report the host's own colours (c-abi.md §9l, ABI 5.3): what <see cref="PrismTheme.System"/> and every
+    /// <see cref="Color.SysAccent"/>-family cell colour paint in on the pixel seam (the built-in classic light set until
+    /// this is called). Valid before the first LayoutPixels and at any time after; the surface repaints on the next frame
+    /// with no layout pass, so call it again whenever the OS theme, high contrast or light/dark changes. A tree on a fixed
+    /// theme with no such colour repaints the same pixels.</summary>
+    public unsafe void SetSystemColors(SystemColors colors)
+    {
+        CheckThread();
+        uint* c = stackalloc uint[8] { colors.Bg, colors.Fg, colors.Accent, colors.Danger, colors.Hover, colors.Border, colors.BevelLight, colors.BevelDark };
+        byte flags = (byte)((colors.Dark ? 1 : 0) | (colors.HighContrast ? 2 : 0));
+        PrismException.ThrowIfError(NativeMethods.prism_tree_set_system_colors(Handle, c, flags));
+    }
+
     /// <summary>The focused text control's caret rect in surface pixels (c-abi.md §9j), where the host places its IME
     /// window; call it after each frame. False (and zeros) when no text control is focused. Throws <see
     /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
