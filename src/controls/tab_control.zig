@@ -49,6 +49,24 @@ fn tabStubSelect(node: *Control, ctx: ?*anyopaque) void {
     if (i < tc.pages.len) tc.selectTab(i);
 }
 
+/// A tab stub: its label is the page title it carries as `name`; its chord selects that page (and focuses the TabControl).
+const tab_stub_vtable = Control.VTable{
+    .measure = core.noopMeasure,
+    .arrange = core.noopArrange,
+    .render = core.noopRender,
+    .children = core.noopChildren,
+    .label = tabStubLabel,
+    .on_mnemonic = .{ .activate = tabStubMnemonic },
+};
+
+fn tabStubLabel(c: *const Control) []const u8 {
+    return c.name;
+}
+
+fn tabStubMnemonic(c: *Control) void {
+    tabStubSelect(c, c.ctx);
+}
+
 pub const TabControl = struct {
     control: Control,
     pages: []const Page,
@@ -91,7 +109,7 @@ pub const TabControl = struct {
 
     pub fn init(pages: []const Page) TabControl {
         return .{
-            .control = .{ .vtable = &vtable, .role = .group, .on_keystroke = onKeystroke },
+            .control = .{ .vtable = &vtable, .role = .group, .on_keystroke = onKeystroke, .mnemonics = true },
             .pages = pages,
         };
     }
@@ -262,7 +280,7 @@ pub const TabControl = struct {
         // Each tab's span is captured into `tab_spans` — the shared source paintFn + tabAt read.
         var strip_w: u16 = 0;
         for (self.pages, 0..) |p, i| {
-            const span = tabCellWidth(ctx, p.title);
+            const span = tabCellWidth(ctx, p.title, c.mnemonics);
             if (i < MAX_TAB_TITLES) self.tab_spans[i] = span;
             strip_w +|= span;
         }
@@ -284,8 +302,8 @@ pub const TabControl = struct {
     }
 
     /// Width one tab occupies in the strip: " title " (a space pad on each side), in the ctx unit.
-    fn tabCellWidth(ctx: core.LayoutContext, title: []const u8) u16 {
-        return ctx.textWidth(" ") +| ctx.textWidth(title) +| ctx.textWidth(" ");
+    fn tabCellWidth(ctx: core.LayoutContext, title: []const u8, marked: bool) u16 {
+        return ctx.textWidth(" ") +| ctx.labelWidth(title, marked) +| ctx.textWidth(" ");
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -336,7 +354,7 @@ pub const TabControl = struct {
         if (self.narrowSelected(r.x, strip_end)) |alone| {
             // Selected tab is off-screen — render it first (accent, clipped to strip_end).
             x = render.drawText(s, x, r.y, strip_end, " ", accent);
-            x = render.drawText(s, x, r.y, strip_end, self.pages[alone].title, accent);
+            x = render.drawLabel(s, x, r.y, strip_end, self.pages[alone].title, c.mnemonics, accent);
             const end = render.drawText(s, x, r.y, strip_end, " ", accent);
             render.focusCue(s, c, r.x, end, r.y); // the focused element is the selected tab
             if (self.selectedPage()) |pg| pg.render(s);
@@ -348,7 +366,7 @@ pub const TabControl = struct {
             const col: Color = if (i == sel) accent else fg; // selected tab highlighted via accent
             const x0 = x;
             x = render.drawText(s, x, r.y, strip_end, " ", col);
-            x = render.drawText(s, x, r.y, strip_end, p.title, col);
+            x = render.drawLabel(s, x, r.y, strip_end, p.title, c.mnemonics, col);
             x = render.drawText(s, x, r.y, strip_end, " ", col);
             if (i == sel) render.focusCue(s, c, x0, x, r.y); // the focused element is the selected tab
         }
@@ -369,9 +387,11 @@ pub const TabControl = struct {
         // made any tree holding a TabControl read as permanently dirty to the frame scheduler.
         for (self.pages[0..n], 0..) |p, i| {
             self.sem_tabs[i] = Control{
-                .vtable = &core.semantic_stub_vtable,
+                .vtable = &tab_stub_vtable,
                 .role = .button,
                 .name = p.title,
+                .mnemonics = c.mnemonics,
+                .parent = c, // the chord focuses the TabControl through it; the rebuild must not drop what measure wired
                 .sem_state = .{ .selected = (i == sel) },
                 .actions = &tab_scroll_action,
                 .ctx = self,
@@ -442,7 +462,7 @@ pub const TabControl = struct {
             const nsel = self.narrowSelected(rect.x, strip_end) orelse break :narrow_guard;
             // Selected tab is off-screen — paint it alone at the strip start (priority pass).
             const p = self.pages[nsel];
-            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
+            const text_w = @as(u32, painter.labelWidth(p.title, c.mnemonics));
             const captured: u32 = self.tab_spans[nsel]; // nsel < MAX_TAB_TITLES
             const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
             const tab_h = strip_h +| @as(u32, m.bevel_width); // selected tab always laps the page frame
@@ -450,14 +470,21 @@ pub const TabControl = struct {
             painter.fillRect(tab, face);
             painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
-            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, accent, face);
+            painter.drawLabel(
+                x +| inset,
+                @as(u32, rect.y) +| @as(u32, m.control_pad) / 2,
+                p.title,
+                c.mnemonics,
+                accent,
+                face,
+            );
             painter.focusCue(c, theme, tab, m);
             return;
         }
 
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
+            const text_w = @as(u32, painter.labelWidth(p.title, c.mnemonics));
             // The tab's width is its MEASURE-TIME span (" title " in the pixel ctx) — the same source
             // measure/tabAt use, so the painted strip and the hit map cannot drift (pre-unification
             // this used control_pad-based widths that disagreed with both). Fallback (tabs past
@@ -474,7 +501,7 @@ pub const TabControl = struct {
             const label_col = if (selected) accent else fg;
             // Center the label in the span (the span is " title "-derived, so this lands on the pad).
             const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
-            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
+            painter.drawLabel(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, c.mnemonics, label_col, face);
             if (selected) painter.focusCue(c, theme, tab, m); // the focused element is the selected tab
             x +|= tab_w;
         }

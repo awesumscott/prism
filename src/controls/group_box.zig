@@ -40,11 +40,17 @@ pub const GroupBox = struct {
     inset_w: u16 = 1,
     inset_h: u16 = 1,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .native = .{ .widget = widgetFn }, .paint = paintFn, .label = labelFn };
+
+    /// The raw `&`-marked title (Control.mnemonics says whether it is read as marked); a chord focuses the first field inside.
+    fn labelFn(c: *const Control) []const u8 {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        return self.title;
+    }
 
     pub fn init(title: []const u8, child: *Control) GroupBox {
         return .{
-            .control = .{ .vtable = &vtable, .role = .group, .name = title },
+            .control = .{ .vtable = &vtable, .role = .group, .name = title, .mnemonics = true },
             .child = child,
             .title = title,
         };
@@ -64,7 +70,7 @@ pub const GroupBox = struct {
         const m = frame_geom.measureFramedChild(self, avail, ctx, 0);
         // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
         // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
-        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
+        const title_w: u16 = if (self.title.len == 0) 0 else ctx.labelWidth(self.title, c.mnemonics) +| (2 *| self.inset_w);
         const content_w = @max(m.child.w, title_w);
         return .{ .w = content_w +| m.dw, .h = m.child.h +| m.dh };
     }
@@ -93,7 +99,7 @@ pub const GroupBox = struct {
         // corner (drawText never half-draws a wide glyph); the rest of the edge stays as drawn.
         const title_x = r.x +| 2;
         if (self.title.len != 0 and title_x < right) {
-            _ = render.drawText(s, title_x, r.y, right, self.title, s.theme.contentInk(self.fg, false));
+            _ = render.drawLabel(s, title_x, r.y, right, self.title, c.mnemonics, s.theme.contentInk(self.fg, false));
         }
         self.child.render(s);
     }
@@ -135,14 +141,14 @@ pub const GroupBox = struct {
         // text. Offset by control_pad + a lead-in so it sits inside the left corner, USER32-style.
         if (self.title.len != 0) {
             const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(self.title));
+            const text_w = @as(u32, painter.labelWidth(self.title, c.mnemonics));
             const bg = painter.fill(theme, .bg);
             const title_col = theme.contentInk(self.fg, false);
             const title_rgba = painter.resolveColor(title_col, false);
             const tx = r.x +| lead;
             // Clear the groove behind the title (a small bg gap), then draw the text over it.
             painter.fillRect(.{ .x = tx -| 1, .y = r.y, .w = text_w +| 2, .h = line_h }, bg);
-            painter.drawText(tx, r.y, self.title, title_rgba, bg);
+            painter.drawLabel(tx, r.y, self.title, c.mnemonics, title_rgba, bg);
         }
     }
 };
