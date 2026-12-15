@@ -896,8 +896,9 @@ pub fn cellButtonTrampoline(_: *prism.Control, ctx: ?*anyopaque) void {
 /// C ABI's `prism_tableview_on_context` installs; forwards to the registered `row_context_cb`. New in ABI minor 7.
 pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
     node.tree.pending_context_source = source;
-    defer node.tree.pending_context_source = null;
+    defer node.tree.pending_context_source = prev;
     const r: u32 = if (row) |d| std.math.cast(u32, d.index()) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
 }
@@ -908,8 +909,9 @@ pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y:
 /// ABI minor 11.
 pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
     node.tree.pending_context_source = source;
-    defer node.tree.pending_context_source = null;
+    defer node.tree.pending_context_source = prev;
     const tv = prism.TreeView.fromControl(c);
     const r: u32 = if (node_ != null and tv != null) std.math.cast(u32, tv.?.cursor) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
@@ -920,8 +922,9 @@ pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16,
 /// has already selected a real row). New in ABI minor 3.
 pub fn listContextTrampoline(_: *prism.Control, row: ?usize, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const prev = node.tree.pending_context_source; // a request made from inside a request's callback: put the outer one back
     node.tree.pending_context_source = source;
-    defer node.tree.pending_context_source = null;
+    defer node.tree.pending_context_source = prev;
     const r: u32 = if (row) |i| std.math.cast(u32, i) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
     _ = fire(node, "row_context_cb", .{ r, x, y });
 }
@@ -952,6 +955,8 @@ pub fn elevationArg(b: u8) error{Arg}!?prism.theme.Elevation {
 }
 fn rowStyleOf(node: *generated.Node, row: usize) prism.Style {
     var out = PrismStyle{};
+    node.tree.in_draw += 1; // a draw-time callback: the tree's surface / session must not be freed or replaced under the pass
+    defer node.tree.in_draw -= 1;
     _ = fire(node, "row_style_cb", .{ std.math.cast(u32, row) orelse std.math.maxInt(u32), &out });
     return .{ .fg = colorFromWire(out.fg), .bg = colorFromWire(out.bg), .elevation = elevationFromWire(out.elevation) };
 }
@@ -1165,6 +1170,11 @@ pub const Tree = struct {
     /// `prism_tree_destroy`/`prism_tree_run` refuse (`PRISM_ERR_STATE`) while this is nonzero
     /// (prism_c.h item 5 — a callback may call almost anything on its tree, but not those two).
     in_callback: u32 = 0,
+    /// Depth counter of the callbacks that run FROM a render/paint pass (today only the row-style callback, `rowStyleOf`): the pass
+    /// is walking `tree.surface` / the pixel session, so every export that frees or replaces either (`prism_tree_layout*`,
+    /// `_frame*`, `_set_focus`, `_destroy`) or rewrites what the pass reads (`_set_system_colors`) returns `PRISM_ERR_STATE`
+    /// while this is nonzero (c-abi.md §9). A callback that re-lays the tree out would otherwise free the surface mid-render.
+    in_draw: u32 = 0,
     /// Depth counter of the pixel-seam routing exports that can run a handler (`prism_tree_pointer`, `_pointer_event`,
     /// `_pointer_wheel`, `_key_edge`, `_host_focus`, `_release_input`): each holds the `PixelSession` it routes
     /// into for the whole call, so `prism_tree_layout_px_opts` (which REPLACES and frees that session) is
@@ -1232,7 +1242,7 @@ pub export fn prism_tree_new() callconv(.c) ?*PrismTree {
 
 pub export fn prism_tree_destroy(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.running or tree.in_callback > 0) return PRISM_ERR_STATE;
+    if (tree.running or tree.in_callback > 0 or tree.in_draw > 0) return PRISM_ERR_STATE;
     const alloc = tree.galloc;
     tree.deinit();
     alloc.destroy(tree);
@@ -1741,6 +1751,7 @@ pub export fn prism_tabcontrol_set_selected_tab_style(c: ?*PrismControl, fg: u8,
 pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the surface is mid-render
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const needs_alloc = tree.surface == null or tree.surface.?.w != w or tree.surface.?.h != h;
@@ -1781,17 +1792,14 @@ fn cellPaint(tree: *Tree) void {
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.gate == null or tree.surface == null) return PRISM_ERR_STATE;
+    if (tree.gate == null or tree.surface == null or tree.in_draw > 0) return PRISM_ERR_STATE;
     // The gate implements exactly the contract this export documents: measure iff measure-dirty, arrange
     // iff arrange-dirty, paint iff visual-dirty, no-op if clean.
-    // R9/R10 (cabi review 01M1SQ5S3P): no control's measure/arrange/render invokes a C callback today
-    // (none of the five slice-1 or 14 new controls' vtable fns call `on_change`/an action), and
-    // `SubscriberList.notify` (reactivity/subscriber_list.zig) only ever calls `Control.invalidate` —
-    // never a C callback either — so this call cannot re-enter a C callback and `tree.in_callback`
-    // needs no guard here. If a future control's `on_invalidate`-shaped hook is ever wired to fire FROM
-    // a `render`/`notify` path, that path must gain the same `in_callback` bracketing the four
-    // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
-    // subscriber's own callback unsubscribes) becomes live at that point — see `c-abi.md`.
+    // The one C callback a render reaches is the row-style callback (List / TableView / TreeView `row_style`): it runs
+    // from this paint, inside `rowStyleOf`'s `in_draw` bracket, and a re-entrant `prism_tree_layout` / `_frame` from it
+    // would free or rewrite the surface being painted, so those return `PRISM_ERR_STATE` while `in_draw` is nonzero.
+    // `SubscriberList.notify` only ever calls `Control.invalidate`, never a C callback. A future draw-time callback must
+    // take the same `in_draw` bracket (R16, `notify`'s swap-remove-during-iterate hazard, becomes live with one).
     //
     // 01M1TT62Z: the root is only re-cleared + re-rendered when it is visual-dirty (the incremental
     // contract above) — a popup opened/closed since the last frame, or an entry's own repaint (a moved
@@ -1836,7 +1844,7 @@ pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismCo
     // (below), so a re-set is now VISIBLE to it rather than use-after-free — but re-pointing the focus
     // order out from under a loop mid-iteration is still surprising behavior a caller almost certainly
     // didn't intend from a callback; refuse it outright instead (defense in depth, per the fix note).
-    if (tree.running) return PRISM_ERR_STATE;
+    if (tree.running or tree.in_draw > 0) return PRISM_ERR_STATE;
     const given = sliceOfControls(controls, n) catch |e| return statusOf(e);
     const items = tree.galloc.alloc(*prism.Control, n) catch return PRISM_ERR_OOM;
     var i: usize = 0;
@@ -1990,6 +1998,9 @@ comptime {
 /// face.
 fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.PixelSession.Config {
     var t, var pt = resolveThemes(v.tag);
+    // `pixelThemeFrom` points `pt.system` at the classic table; the host's pushed colours (`prism_tree_set_system_colors`)
+    // live in the tree, so every fixed pixel theme must read THEM (a `sys_*` role under NATIVE/DEFAULT/... is the host's).
+    pt.system = &tree.system_colors;
     var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi, .system = &tree.system_colors };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
@@ -2077,6 +2088,7 @@ pub export fn prism_tree_layout_px_opts(
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
     const opts = opts_ptr orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the session is mid-paint
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const checked = validatePixelOptions(opts) orelse return PRISM_ERR_ARG;
@@ -2114,9 +2126,7 @@ pub export fn prism_tree_layout_px_opts(
 pub export fn prism_tree_frame_px(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
-    // Same re-entrancy reasoning as `prism_tree_frame`: no control's measure/arrange/render invokes a C
-    // callback, so this needs no `in_callback` bracket (and a callback MAY repaint its own tree — item 5
-    // withholds only `destroy`/`run`).
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // same as `prism_tree_frame`: from a row-style callback the session is mid-paint
     //
     // An overlay change does not dirty the ROOT (an entry is a root of its own), so left alone a popup
     // opened since the last frame would never be drawn and a closed one never erased — exactly the case
@@ -2297,10 +2307,12 @@ pub const PRISM_SYSTEM_COLORS_HIGH_CONTRAST: u8 = 2;
 /// the pixel seam; a tree on any other theme with no `sys_*` colour repaints the same pixels. Valid before the first `prism_tree_layout_px`
 /// (they are taken by the session it creates) and at any time after: the surface repaints on the next frame, with no layout pass. Call it
 /// again whenever the host's colours change (the OS theme, high contrast, light and dark). An unknown flag bit is `PRISM_ERR_ARG` and changes
-/// nothing. Safe from inside a callback: it only marks the surface for repaint.
+/// nothing. Safe from any callback except a row-style one (`PRISM_ERR_STATE`: the paint in progress is reading the colours); otherwise it only
+/// marks the surface for repaint.
 pub export fn prism_tree_set_system_colors(t: ?*PrismTree, colors: ?[*]const u32, flags: u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const c = colors orelse return PRISM_ERR_NULL;
+    if (tree.in_draw > 0) return PRISM_ERR_STATE; // from a row-style callback: the paint reads these colours (tearing)
     if (flags & ~(PRISM_SYSTEM_COLORS_DARK | PRISM_SYSTEM_COLORS_HIGH_CONTRAST) != 0) return PRISM_ERR_ARG;
     tree.system_colors = .{
         .bg = c[0] & 0xFFFFFF,

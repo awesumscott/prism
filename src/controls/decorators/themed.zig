@@ -136,6 +136,21 @@ test "Themed: a control's own style wins inside the scope; nested scopes: the in
     try testing.expectEqual(core.Color.blue, s2.at(0, 0).fg);
 }
 
+test "Themed: a style on the Themed itself has no effect, even over a scope whose bg is .default (F9)" {
+    var pal = scope;
+    pal.bg = .default; // leaves the scope's own fill with nothing to fill: a stray style fill would show
+    var tb = TextBlock.init("hi");
+    var th = Themed.init(&tb.control, &pal);
+    th.control.style = .{ .bg = .blue, .fg = .red };
+    var s = try cellsOf(&th.control, 6, 1);
+    defer s.deinit(testing.allocator);
+    for (s.cells) |cl| {
+        try testing.expect(cl.bg != .blue);
+        try testing.expect(cl.fg != .red);
+    }
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // the scope's fg, as ever
+}
+
 fn pixelsUnder(root: *Control, w: u16, h: u16) !PixelSurface {
     var ps = try PixelSurface.init(testing.allocator, w, h);
     const theme = &pxt.native_theme;
@@ -189,6 +204,45 @@ test "Themed: pixel paint reads every token from the scope (ink, bevel); outside
     th3.control.render(&adapter.surface);
     pixel_surface.paintControl(&th3.control, &ps3, &pxt.native_theme, &adapter);
     try testing.expect(has(ps3.pixels[0..n], ps3.theme.resolveCell(.white, true)));
+}
+
+test "Themed: a system scope inside a fixed pixel theme paints the HOST's bg and fg (F2: sys_bg / sys_fg), the cell adapter included" {
+    const sys_palette: Palette = .{
+        .bg = core.theme.system.bg,
+        .fg = core.theme.system.fg,
+        .accent = core.theme.system.accent,
+        .danger = core.theme.system.danger,
+        .hover = core.theme.system.hover,
+        .border = core.theme.system.border,
+        .bevel_light = core.theme.system.bevel_light,
+        .bevel_dark = core.theme.system.bevel_dark,
+    };
+    const host = core.SystemColors{ .bg = 0x123456, .fg = 0xFEDCBA, .accent = 0x010203, .danger = 0x040506, .hover = 0x070809, .border = 0x0A0B0C, .bevel_light = 0x0D0E0F, .bevel_dark = 0x101112 };
+    var tb = TextBlock.init("hi");
+    var th = Themed.init(&tb.control, &sys_palette);
+    var ps = try PixelSurface.init(testing.allocator, 200, 80);
+    defer ps.deinit(testing.allocator);
+    var pt = pixel_surface.default_pixel_theme;
+    pt.system = &host;
+    ps.theme = &pt;
+    var adapter = try pixel_surface.CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    _ = th.control.measure(.{ .w = 6, .h = 2 }, core.layout.cell);
+    th.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 2 });
+    th.control.render(&adapter.surface);
+    pixel_surface.paintControl(&th.control, &ps, &pxt.native_theme, &adapter);
+    const n = @as(usize, 200) * 80;
+    try testing.expect(has(ps.pixels[0..n], host.bg)); // the scope's field is the host's, not the fixed theme's
+    try testing.expect(has(ps.pixels[0..n], host.fg)); // and so is the ink
+    try testing.expect(ps.theme.bg != host.bg); // (the outer theme's own bg really differs)
+
+    // A terminal projection is unchanged: both roles are the default colours (SGR 39 / 49).
+    var s = try cellsOf(&th.control, 4, 1);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.sys_fg, s.at(0, 0).fg);
+    try testing.expectEqual(core.Color.sys_bg, s.at(3, 0).bg);
+    try testing.expectEqual(core.Color.default, render.framebuffer.terminalRole(.sys_fg).?);
+    try testing.expectEqual(core.Color.default, render.framebuffer.terminalRole(.sys_bg).?);
 }
 
 const DensityProbe = struct {

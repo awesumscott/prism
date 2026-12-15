@@ -94,6 +94,44 @@ public class StyleCopyTests
     }
 
     [Fact]
+    public void RowStyle_that_re_enters_the_tree_throws_State_and_the_draw_survives()
+    {
+        using var tree = new PrismTree();
+        var list = new List(tree, new[] { "aa", "bb" });
+        tree.Root = list;
+        var seen = new global::System.Collections.Generic.List<string>();
+        var done = false;
+        list.RowStyle = row =>
+        {
+            if (done) return default;
+            done = true;
+            // The tree is mid-paint: each of these would free or replace what is being drawn. Each throws State BEFORE touching
+            // native or managed state (a different size would free the surface under the render).
+            foreach (var (name, act) in new (string, Action)[]
+            {
+                ("Layout", () => tree.Layout(30, 9)),
+                ("Frame", () => tree.Frame()),
+                ("LayoutPixels", () => tree.LayoutPixels(100, 40)),
+                ("FramePixels", () => tree.FramePixels()),
+                ("SetFocus", () => tree.SetFocus(list)),
+                ("SetSystemColors", () => tree.SetSystemColors(default)),
+                ("Dispose", () => tree.Dispose()),
+            })
+            {
+                var ex = Assert.Throws<PrismException>(act);
+                Assert.Equal(PrismStatus.State, ex.Status);
+                seen.Add(name);
+            }
+            return default;
+        };
+        tree.Layout(20, 5);
+        Assert.Equal(7, seen.Count);
+        // The guard lifted: the same calls work from outside the callback, and the tree is still alive.
+        tree.Layout(30, 9);
+        tree.Frame();
+    }
+
+    [Fact]
     public void Copy_chord_runs_CopyText_and_reports_the_clipboard_result_to_Copied()
     {
         using var tree = new PrismTree();

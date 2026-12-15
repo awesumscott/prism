@@ -83,8 +83,8 @@ comptime {
     // `Color` is `default` followed by the eight ANSI colours in ANSI order (black, red, green, yellow,
     // blue, magenta, cyan, white): `paletteIndex`, the compositor's SGR code and the VGA attribute all
     // derive from that order. Reordering `Color` fails here, not silently on screen.
-    // The six `sys_*` roles follow, appended (`terminalRole`).
-    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "sys_accent", "sys_danger", "sys_hover", "sys_border", "sys_bevel_light", "sys_bevel_dark" };
+    // The `sys_*` roles follow, appended (`terminalRole`).
+    const names = [_][]const u8{ "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "sys_accent", "sys_danger", "sys_hover", "sys_border", "sys_bevel_light", "sys_bevel_dark", "sys_bg", "sys_fg" };
     const fields = @typeInfo(Color).@"enum".field_names;
     std.debug.assert(fields.len == names.len);
     for (names, 0..) |n, i| {
@@ -94,14 +94,14 @@ comptime {
 }
 
 /// A `sys_*` role in a terminal-like surface (no host `SystemColors`): `sys_accent` yellow, `sys_danger` red,
-/// `sys_hover` cyan, `sys_border` the default foreground, `sys_bevel_light` white, `sys_bevel_dark` black. Null for
-/// a colour that is not a `sys_*` role. `sys_border` is `.default` (SGR 39 / 49); the rest are the named colour.
+/// `sys_hover` cyan, `sys_border` the default foreground, `sys_bevel_light` white, `sys_bevel_dark` black, `sys_bg` / `sys_fg` the default colours. Null for
+/// a colour that is not a `sys_*` role. `sys_border`, `sys_bg` and `sys_fg` are `.default` (SGR 39 / 49); the rest are the named colour.
 pub fn terminalRole(c: Color) ?Color {
     return switch (c) {
         .sys_accent => .yellow,
         .sys_danger => .red,
         .sys_hover => .cyan,
-        .sys_border => .default,
+        .sys_border, .sys_bg, .sys_fg => .default,
         .sys_bevel_light => .white,
         .sys_bevel_dark => .black,
         else => null,

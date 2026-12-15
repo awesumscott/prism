@@ -50,7 +50,7 @@ fn abbrevOf(c: Color) []const u8 {
         .cyan => "Cy",
         .white => "Wh",
         // A host-role colour is not a swatch the picker offers (`SWATCHES`).
-        .sys_accent, .sys_danger, .sys_hover, .sys_border, .sys_bevel_light, .sys_bevel_dark => "",
+        .sys_accent, .sys_danger, .sys_hover, .sys_border, .sys_bevel_light, .sys_bevel_dark, .sys_bg, .sys_fg => "",
     };
 }
 

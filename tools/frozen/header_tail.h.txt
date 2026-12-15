@@ -185,7 +185,7 @@ uint8_t prism_tree_take_composition_cancel(PrismTree* t);
  * border, bevel_light, bevel_dark (the same order as PrismPixelOptions.colors). They are what PRISM_THEME_SYSTEM and every
  * PRISM_COLOR_SYS_* cell colour paint in on the pixel seam (until a host reports, the built-in classic light set); a tree
  * on a fixed theme with no sys_* colour repaints the same pixels. Valid before the first prism_tree_layout_px (the session
- * it creates takes them) and at any time after, from any callback: the surface repaints on the next frame, with no layout
+ * it creates takes them) and at any time after, from any callback but a row-style one (PRISM_ERR_STATE): the surface repaints on the next frame, with no layout
  * pass. Call it again whenever the host's colours change (OS theme, high contrast, light and dark). NULL colours is
  * PRISM_ERR_NULL; an unknown flags bit is PRISM_ERR_ARG and nothing changes. */
 int32_t prism_tree_set_system_colors(PrismTree* t, const uint32_t* colors, uint8_t flags);

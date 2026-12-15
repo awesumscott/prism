@@ -132,12 +132,17 @@ const known_gaps = [_]Gap{
 };
 
 var failures: usize = 0;
+/// Which `known_gaps` entries `expectSeen` reached: an entry whose control the test never probes would stay listed forever unchecked.
+var gap_probed: [known_gaps.len]bool = @splat(false);
 
 fn expectSeen(name: []const u8, r: Seen) !void {
     const all = r.cell_fg and r.cell_bg and r.px_fg and r.px_bg;
     var gap = false;
-    for (known_gaps) |g| {
-        if (std.mem.eql(u8, g.name, name)) gap = true;
+    for (known_gaps, 0..) |g, i| {
+        if (std.mem.eql(u8, g.name, name)) {
+            gap = true;
+            gap_probed[i] = true;
+        }
     }
     if (gap) {
         if (!(r.cell_bg and r.px_bg)) {
@@ -158,6 +163,7 @@ fn expectSeen(name: []const u8, r: Seen) !void {
 
 test "style census: fg and bg are visible in cell render and pixel paint" {
     failures = 0;
+    gap_probed = @splat(false);
     defer failures = 0;
     var tb = TextBlock.init("text");
     try expectSeen("TextBlock", try census(&tb.control, 12, 1, 120, 24));
@@ -274,6 +280,12 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     try expectSeen("Repl", try census(&repl.control, 12, 3, 120, 70));
     var border = Border.init(&inner.control);
     try expectSeen("Border", try census(&border.control, 8, 3, 80, 70));
+    for (known_gaps, gap_probed) |g, probed| {
+        if (!probed) {
+            std.debug.print("style census: known_gaps lists {s}, which the census never probed\n", .{g.name});
+            failures += 1;
+        }
+    }
     try testing.expectEqual(@as(usize, 0), failures);
 }
 

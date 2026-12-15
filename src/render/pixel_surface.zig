@@ -156,6 +156,8 @@ pub const PixelTheme = struct {
             .sys_border => self.system.border,
             .sys_bevel_light => self.system.bevel_light,
             .sys_bevel_dark => self.system.bevel_dark,
+            .sys_bg => self.system.bg,
+            .sys_fg => self.system.fg,
             // A per-theme palette overrides the dim-ANSI default for the named colors; null → default.
             else => (self.palette orelse &default_palette)[paletteIndex(c, is_bg)],
         };
@@ -233,6 +235,8 @@ pub fn pixelThemeFromSys(t: *const core.Theme, sys: *const core.SystemColors) Pi
             .sys_border => sys.border,
             .sys_bevel_light => sys.bevel_light,
             .sys_bevel_dark => sys.bevel_dark,
+            .sys_bg => sys.bg,
+            .sys_fg => sys.fg,
             else => default_palette[paletteIndex(c, is_bg)],
         };
     }
@@ -1739,7 +1743,7 @@ fn paintNode(
         // A set `style.bg` fills the node's rect before its paint body draws (the body engages: `paintsNative`
         // requires it). A cell node needs no prefill: its `render` already put the bg in its cells
         // (`Surface.fillDefaultBg`), and the flush below would overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
-        if (node.style.bg) |bg| ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
+        if (node.style.bg) |bg| if (!node.vtable.paints_own_bg) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.initCut(ps, node_clip, node_outer);

@@ -515,8 +515,8 @@ pub const classic_system_colors = SystemColors{
 /// value; the surface that rasterizes the cell supplies it (`SystemColors`; a terminal's SGR default / ANSI roles).
 /// Cell-only, density 0. `theme.default` (black/green) stays available by name and is not this.
 pub const system = Theme{
-    .bg = .default,
-    .fg = .default,
+    .bg = .sys_bg,
+    .fg = .sys_fg,
     .accent = .sys_accent,
     .danger = .sys_danger,
     .hover = .sys_hover,
