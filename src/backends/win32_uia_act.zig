@@ -149,6 +149,17 @@ pub fn setRange(t: Target, v: f64, caps: CapSet) Outcome {
     return .unsupported;
 }
 
+/// TextRange.Select: the control puts its selection at `[lo, hi)` and its caret at `hi` through `VTable.semanticSelect` (the model's own
+/// selection, as a shifted arrow leaves it). A control with no such hook (a Console's read-only scrollback) offers nothing, and a disabled
+/// one is left as it is. Selecting changes no text, so no verb gates it.
+pub fn selectText(t: Target, lo: usize, hi: usize) Outcome {
+    const c = t.control;
+    const f = c.vtable.semanticSelect orelse return .unsupported;
+    if (c.sem_state.disabled) return .disabled;
+    f(c, lo, hi);
+    return .done;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
@@ -236,4 +247,24 @@ test "uia act: select picks a radio, a list row, and a tab stub through its verb
     try testing.expectEqual(Outcome.done, select(.{ .control = &list.rows[2].control, .parent = &list.control, .index = 2 }, .{}));
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     try testing.expectEqual(Outcome.unsupported, select(.{ .control = &list.rows[2].control, .parent = &list.control, .index = 9 }, .{}));
+}
+
+test "uia act: selectText puts the selection and caret of a field and an area, snaps to scalars, and a Console has none to set" {
+    var ti = prism.TextInput.init();
+    ti.setText("h\u{e9}llo");
+    try testing.expectEqual(Outcome.done, selectText(.{ .control = &ti.control }, 1, 4));
+    try testing.expectEqual(@as(usize, 4), ti.ed.caret);
+    try testing.expectEqual(@as(?usize, 1), ti.ed.anchor);
+    try testing.expectEqual(Outcome.done, selectText(.{ .control = &ti.control }, 2, 2)); // mid-scalar: down to its start; a caret
+    try testing.expectEqual(@as(usize, 1), ti.ed.caret);
+    try testing.expect(ti.ed.anchor == null);
+    var ta = prism.TextArea.init();
+    try ta.setText("one\ntwo");
+    try testing.expectEqual(Outcome.done, selectText(.{ .control = &ta.control }, 2, 6));
+    try testing.expectEqual(@as(usize, 2), ta.selRange().?.lo);
+    try testing.expectEqual(@as(usize, 6), ta.selRange().?.hi);
+    ta.control.sem_state.disabled = true;
+    try testing.expectEqual(Outcome.disabled, selectText(.{ .control = &ta.control }, 0, 1));
+    var con = prism.Console.init();
+    try testing.expectEqual(Outcome.unsupported, selectText(.{ .control = &con.control }, 0, 0));
 }

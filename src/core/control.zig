@@ -319,6 +319,9 @@ pub const NativeWidget = struct {
     }
 };
 
+/// A text control's caret, selection anchor and first visible line (`VTable.semanticCaret`), as byte offsets into its text.
+pub const SemanticCaret = struct { caret: usize, anchor: usize, view: usize = 0 };
+
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
 /// Calendar/Stepper special case (Scott, 2026-09-11, tracker 01M28M28Q: "Calendar can expose a
 /// 'Selected' property as a datetime or something, it doesn't need subcontrols exposed — those are
@@ -652,6 +655,14 @@ pub const Control = struct {
         /// node table (UI Automation's read-only Value) takes it; the wire, text and mirror projections do not carry it. `null` (default)
         /// ⇒ none.
         semanticText: ?*const fn (*const Control, w: *std.Io.Writer) std.Io.Writer.Error!void = null,
+        /// Where a text control's caret and selection sit in the text the node carries (`semanticText`, or an edit's own text), and where
+        /// its view starts, for UI Automation's Text pattern. Byte offsets at scalar boundaries; the node table clamps them. `null`
+        /// (default) ⇒ a `semanticText` control's caret is its end, a control with neither is no text node. A masked field supplies
+        /// it too and the node ignores it (a password's text is never exposed).
+        semanticCaret: ?*const fn (*const Control) SemanticCaret = null,
+        /// Put the selection at `[lo, hi)` (the caret at `hi`, the anchor at `lo`; equal is a caret): the Text pattern's `Select`. The
+        /// control repaints. `null` (default) ⇒ the control has no selection a client can set.
+        semanticSelect: ?*const fn (*Control, lo: usize, hi: usize) void = null,
         /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
         /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
         /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.

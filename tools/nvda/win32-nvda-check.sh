@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # NVDA check of the Win32 backend's UI Automation providers (task 01M9V871W, design section 5): a portable NVDA with the "No speech"
 # synthesizer reads a prism window the way a user would, and the check asserts on what NVDA would have spoken. The window is the
-# win32-verify "nvda target" test (an island holding a button and a checkbox, beside a native radio group in a GroupBox), held open
+# win32-verify "nvda target" test (an island holding a button and a checkbox, beside a native radio group in a GroupBox, and a three-line Console), held open
 # while this runs. NVDA follows the foreground and takes keys through a hook, neither of which a process started through WSL
 # interop can use, so the plugin (tools/nvda/prismdrive.py) calls what the keys would: the gainFocus event on an object (the groupings
 # entered and the object, spoken) and UI Automation patterns, whose events NVDA then speaks the state change of.
@@ -121,6 +121,18 @@ echo "== events =="
 send "mark toggled" "toggle Remember_me" "listen 3"
 sync || bad "NVDA failed to toggle"
 expect toggled 'not checked' 'a Toggle through UI Automation: NVDA speaks the new state, from the island'"'"'s property-changed event'
+
+echo "== a Console read line by line (the Text pattern, 01M9VPQDG) =="
+send "mark lines" "readlines Log 3"
+sync || bad "NVDA failed to read the Console by line"
+expect lines 'build started' 'the first line of the scrollback is spoken'
+expect lines 'build ok' 'the second line is spoken'
+expect lines 'tests passed' 'the third line is spoken'
+if seg lines | grep -E 'build started' | grep -q 'build ok'; then bad 'the lines are spoken one at a time, not the whole scrollback as one string'; else ok 'the lines are spoken one at a time, not the whole scrollback as one string'; fi
+send "mark words" "readwords Log 3"
+sync || bad "NVDA failed to read the Console by word"
+expect words '(^|[ ])build' 'a word of the scrollback is spoken'
+if seg words | grep -E 'tests' | grep -q 'build'; then bad 'the words are spoken one at a time'; else ok 'the words are spoken one at a time'; fi
 
 echo "== what NVDA spoke (speech.txt) =="
 sed 's/^/   /' "${WORK}/speech.txt"

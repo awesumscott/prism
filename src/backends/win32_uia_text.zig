@@ -1,0 +1,470 @@
+//! The text model behind UI Automation's Text pattern (task 01M9VPQDG), platform-free so its host tests run on any host: ranges are
+//! byte spans `[start, end)` over the UTF-8 text a snapshot node carries (`Node.value`), moved by character (a UTF-8 scalar), word,
+//! line and document. `win32_uia.zig` holds the COM objects and asks this file; nothing here knows a control, a window or COM.
+//!
+//! Units. A character is one scalar. A line is a hard line: it runs from after one `\n` to after the next (the `\n` belongs to it), so
+//! "a\nb\n" is "a\n", "b\n" and the empty line at the end that the caret sits on after the last break. A word is a run of letters,
+//! digits and `_` (every non-ASCII scalar counts as a letter), or a run of other marks, together with the blanks that follow it and
+//! one line break after those; a break with nothing before it on its line is a word of its own (an empty line). A document is the
+//! whole text. UI Automation's Format and Paragraph substitute the next larger unit this model has (Word and Line), Page the document.
+//!
+//! A unit "start" is a position a unit begins at; an endpoint may sit on any start or at the end of the text. `Move` lands on starts
+//! only (a range of one unit), `MoveEndpointByUnit` on starts and the end.
+
+const std = @import("std");
+const prism = @import("prism");
+
+pub const Unit = enum { character, word, line, document };
+
+/// UI Automation's `TextUnit` (UIAutomationClient.h: Character 0, Format 1, Word 2, Line 3, Paragraph 4, Page 5, Document 6) as one
+/// of this model's units; null for a value outside the enum.
+pub fn unitOf(id: i32) ?Unit {
+    return switch (id) {
+        0 => .character,
+        1, 2 => .word,
+        3, 4 => .line,
+        5, 6 => .document,
+        else => null,
+    };
+}
+
+pub const Span = struct { start: usize, end: usize };
+
+const Class = enum { word, mark, blank, newline };
+
+fn classAt(t: []const u8, p: usize) Class {
+    return switch (t[p]) {
+        '\n' => .newline,
+        ' ', '\t', '\r' => .blank,
+        'a'...'z', 'A'...'Z', '0'...'9', '_' => .word,
+        0x80...0xff => .word,
+        else => .mark,
+    };
+}
+
+fn isCont(b: u8) bool {
+    return (b & 0xC0) == 0x80;
+}
+
+/// The scalar before `p` (p > 0): its first byte's index.
+fn prevScalarStart(t: []const u8, p: usize) usize {
+    var q = p - 1;
+    while (q > 0 and isCont(t[q])) q -= 1;
+    return q;
+}
+
+/// Does a unit of kind `u` begin at `p` (0 <= p <= t.len)?
+pub fn isStart(t: []const u8, p: usize, u: Unit) bool {
+    if (p == 0) return true;
+    if (p > t.len) return false;
+    switch (u) {
+        .document => return false,
+        .character => return p < t.len and !isCont(t[p]),
+        .line => return t[p - 1] == '\n',
+        .word => {
+            if (p >= t.len or isCont(t[p])) return false;
+            const c = classAt(t, p);
+            switch (c) {
+                .blank => return false,
+                .newline => return t[p - 1] == '\n',
+                .word, .mark => return classAt(t, prevScalarStart(t, p)) != c,
+            }
+        },
+    }
+}
+
+/// The largest start at or before `p` (clamped to the text).
+pub fn startAtOrBefore(t: []const u8, p_in: usize, u: Unit) usize {
+    var p = @min(p_in, t.len);
+    while (p > 0 and !isStart(t, p, u)) p -= 1;
+    return p;
+}
+
+/// The smallest start after `p`, or null.
+pub fn nextStart(t: []const u8, p: usize, u: Unit) ?usize {
+    switch (u) {
+        .document => return null,
+        .line => {
+            var q = p;
+            while (q < t.len) : (q += 1) if (t[q] == '\n') return q + 1;
+            return null;
+        },
+        else => {
+            var q = p + 1;
+            while (q <= t.len) : (q += 1) if (isStart(t, q, u)) return q;
+            return null;
+        },
+    }
+}
+
+/// The largest start before `p`, or null (`p` is 0).
+pub fn prevStart(t: []const u8, p: usize, u: Unit) ?usize {
+    if (p == 0) return null;
+    var q = @min(p, t.len + 1) - 1;
+    while (true) : (q -= 1) {
+        if (isStart(t, q, u)) return q;
+        if (q == 0) return 0;
+    }
+}
+
+/// The span of the unit that starts at `s`: to the next start, or the end of the text.
+fn unitFrom(t: []const u8, s: usize, u: Unit) Span {
+    return .{ .start = s, .end = nextStart(t, s, u) orelse t.len };
+}
+
+/// `ExpandToEnclosingUnit`: the unit the span starts in (a longer span shrinks to it, a shorter grows).
+pub fn expand(t: []const u8, sp: Span, u: Unit) Span {
+    return unitFrom(t, startAtOrBefore(t, sp.start, u), u);
+}
+
+pub const Moved = struct { span: Span, moved: i32 };
+
+/// `Move`: the span's first unit (as `expand`), then `count` units forward or back, as the one unit it lands on; `moved` is how many it
+/// could (fewer at either end).
+pub fn move(t: []const u8, sp: Span, u: Unit, count: i32) Moved {
+    var s = startAtOrBefore(t, sp.start, u);
+    var done: i32 = 0;
+    if (count > 0) {
+        while (done < count) {
+            s = nextStart(t, s, u) orelse break;
+            done += 1;
+        }
+    } else {
+        while (done > count) {
+            s = prevStart(t, s, u) orelse break;
+            done -= 1;
+        }
+    }
+    return .{ .span = unitFrom(t, s, u), .moved = done };
+}
+
+pub const Endpoint = enum { start, end };
+
+/// The smallest position after `p` an endpoint can take: a start or the end of the text.
+fn nextPos(t: []const u8, p: usize, u: Unit) ?usize {
+    if (p >= t.len) return null;
+    return nextStart(t, p, u) orelse t.len;
+}
+
+/// `MoveEndpointByUnit`: one endpoint by `count` units (over starts and the end of the text); the other follows when the move would
+/// cross it, so the span is never reversed.
+pub fn moveEndpoint(t: []const u8, sp: Span, which: Endpoint, u: Unit, count: i32) Moved {
+    var p = if (which == .start) sp.start else sp.end;
+    p = @min(p, t.len);
+    var done: i32 = 0;
+    if (count > 0) {
+        while (done < count) {
+            p = nextPos(t, p, u) orelse break;
+            done += 1;
+        }
+    } else {
+        while (done > count) {
+            p = prevStart(t, p, u) orelse break;
+            done -= 1;
+        }
+    }
+    var out = sp;
+    switch (which) {
+        .start => {
+            out.start = p;
+            if (out.end < p) out.end = p;
+        },
+        .end => {
+            out.end = p;
+            if (out.start > p) out.start = p;
+        },
+    }
+    return .{ .span = out, .moved = done };
+}
+
+/// Both ends at or before the end of the text, on scalar boundaries, in order: what a span held across a change to the text becomes.
+pub fn clamp(t: []const u8, sp: Span) Span {
+    const s = prism.unicode.floorScalar(t, sp.start);
+    const e = prism.unicode.floorScalar(t, sp.end);
+    return .{ .start = @min(s, e), .end = e };
+}
+
+// ── geometry on the cell grid ─────────────────────────────────────────────────────────────────────────────
+
+/// Which hard line holds byte `p`: the number of breaks before it.
+pub fn lineIndex(t: []const u8, p: usize) usize {
+    return std.mem.count(u8, t[0..@min(p, t.len)], "\n");
+}
+
+/// The first byte of hard line `i`, or null when the text has fewer lines.
+pub fn lineStartOf(t: []const u8, i: usize) ?usize {
+    var s: usize = 0;
+    var n: usize = 0;
+    while (n < i) : (n += 1) s = (nextStart(t, s, .line)) orelse return null;
+    return s;
+}
+
+/// The end of the line starting at `s`, before its break.
+pub fn lineEnd(t: []const u8, s: usize) usize {
+    return std.mem.indexOfScalarPos(u8, t, s, '\n') orelse t.len;
+}
+
+/// Display columns of `t[a..b]` (a wide scalar is two).
+pub fn columns(t: []const u8, a: usize, b: usize) u32 {
+    return prism.unicode.displayWidth(t[a..b]);
+}
+
+/// The byte offset in the line `[ls, le)` whose cell column `col` falls in: a wide scalar answers for both its columns.
+pub fn offsetAtColumn(t: []const u8, ls: usize, le: usize, col: u32) usize {
+    var p = ls;
+    var c: u32 = 0;
+    while (p < le) {
+        const n = prism.unicode.nextScalar(t, p, le);
+        const w: u32 = prism.unicode.displayWidth(t[p..n]);
+        if (col < c + @max(w, 1)) return p;
+        c += w;
+        p = n;
+    }
+    return le;
+}
+
+/// Where the text is drawn: the node's rect and the cell, and the first visible line's offset.
+pub const Frame = struct { x: i32, y: i32, w: u32, h: u32, cell_w: u32, cell_h: u32, view: usize };
+
+pub const Box = struct { x: i32, y: i32, w: u32, h: u32 };
+
+/// The boxes (island pixels) a span covers, one per hard line it touches that is on screen, clipped to the frame; an empty span is one
+/// box of no width where it sits. At most `out.len` are written; the count is returned.
+pub fn boxes(t: []const u8, f: Frame, sp: Span, out: []Box) usize {
+    if (f.cell_w == 0 or f.cell_h == 0 or f.w == 0 or f.h == 0) return 0;
+    const first = lineIndex(t, f.view);
+    const rows: usize = f.h / f.cell_h;
+    var n: usize = 0;
+    var li = lineIndex(t, sp.start);
+    var ls = lineStartOf(t, li) orelse return 0;
+    while (n < out.len) {
+        const le = lineEnd(t, ls);
+        const a = @max(sp.start, ls);
+        const b = @min(sp.end, le);
+        if (li >= first and li - first < rows and a <= b) {
+            const x0 = columns(t, ls, a) * f.cell_w;
+            const x1 = columns(t, ls, b) * f.cell_w;
+            if (x0 < f.w) {
+                out[n] = .{ .x = f.x + @as(i32, @intCast(x0)), .y = f.y + @as(i32, @intCast((li - first) * f.cell_h)), .w = @min(x1, f.w) - x0, .h = f.cell_h };
+                n += 1;
+            }
+        }
+        if (sp.end <= le + 1) break; // the span ends on this line, break included; one reaching past it goes on to the next
+        ls = (nextStart(t, ls, .line)) orelse break;
+        li += 1;
+    }
+    return n;
+}
+
+/// The offset nearest the point (island pixels): the line and column the cell under it holds; the ends of the text for a point beyond.
+pub fn offsetAtPoint(t: []const u8, f: Frame, px: i32, py: i32) usize {
+    if (f.cell_w == 0 or f.cell_h == 0) return 0;
+    const first = lineIndex(t, f.view);
+    const row: i64 = @divFloor(@as(i64, py) - f.y, f.cell_h);
+    const col: i64 = @divFloor(@as(i64, px) - f.x, f.cell_w);
+    if (row < 0) return f.view;
+    const ls = lineStartOf(t, first + @as(usize, @intCast(row))) orelse return t.len;
+    return offsetAtColumn(t, ls, lineEnd(t, ls), @intCast(@max(col, 0)));
+}
+
+/// The span from the first visible line through `rows` lines: what `GetVisibleRanges` answers.
+pub fn visible(t: []const u8, view: usize, rows: usize) Span {
+    var e = @min(view, t.len);
+    var n: usize = 0;
+    while (n < rows) : (n += 1) e = nextStart(t, e, .line) orelse return .{ .start = @min(view, t.len), .end = t.len };
+    return .{ .start = @min(view, t.len), .end = e };
+}
+
+/// UTF-16 units of `s` cut at `max` (a negative `max` is no limit), at a scalar: the length `GetText(max)` returns.
+pub fn cutUtf16(s: []const u8, max: i32) []const u8 {
+    if (max < 0) return s;
+    var units: usize = 0;
+    var p: usize = 0;
+    while (p < s.len) {
+        const n = prism.unicode.nextScalar(s, p, s.len);
+        const k: usize = if (n - p == 4) 2 else 1;
+        if (units + k > @as(usize, @intCast(max))) break;
+        units += k;
+        p = n;
+    }
+    return s[0..p];
+}
+
+/// The first (or, `backward`, last) place `needle` is in `hay`, case-folded over ASCII when `nocase`; null for none or an empty needle.
+pub fn find(hay: []const u8, needle: []const u8, backward: bool, nocase: bool) ?usize {
+    if (needle.len == 0 or needle.len > hay.len) return null;
+    const last = hay.len - needle.len;
+    var i: usize = if (backward) last + 1 else 0;
+    while (true) {
+        if (backward) {
+            if (i == 0) return null;
+            i -= 1;
+        } else if (i > last) return null;
+        const w = hay[i..][0..needle.len];
+        if (if (nocase) std.ascii.eqlIgnoreCase(w, needle) else std.mem.eql(u8, w, needle)) return i;
+        if (!backward) i += 1;
+    }
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+
+fn str(t: []const u8, sp: Span) []const u8 {
+    return t[sp.start..sp.end];
+}
+
+test "text model: lines are hard lines, the break belongs to its line, and a trailing break leaves an empty line" {
+    const t = "alpha\nbeta\n";
+    var sp = expand(t, .{ .start = 2, .end = 2 }, .line);
+    try testing.expectEqualStrings("alpha\n", str(t, sp));
+    var m = move(t, sp, .line, 1);
+    try testing.expectEqualStrings("beta\n", str(t, m.span));
+    try testing.expectEqual(@as(i32, 1), m.moved);
+    m = move(t, m.span, .line, 1);
+    try testing.expectEqualStrings("", str(t, m.span)); // the line the caret sits on after the last break
+    try testing.expectEqual(t.len, m.span.start);
+    try testing.expectEqual(@as(i32, 1), m.moved);
+    m = move(t, m.span, .line, 5);
+    try testing.expectEqual(@as(i32, 0), m.moved); // nowhere further
+    m = move(t, m.span, .line, -9);
+    try testing.expectEqual(@as(i32, -2), m.moved);
+    try testing.expectEqualStrings("alpha\n", str(t, m.span));
+    sp = expand(t, .{ .start = t.len, .end = t.len }, .line);
+    try testing.expectEqual(@as(usize, 0), sp.end - sp.start);
+}
+
+test "text model: words carry their trailing blanks and one break; punctuation is a word; an empty line is a word" {
+    const t = "foo  bar, baz\n\nend";
+    var sp = expand(t, .{ .start = 0, .end = 0 }, .word);
+    try testing.expectEqualStrings("foo  ", str(t, sp));
+    sp = move(t, sp, .word, 1).span;
+    try testing.expectEqualStrings("bar", str(t, sp));
+    sp = move(t, sp, .word, 1).span;
+    try testing.expectEqualStrings(", ", str(t, sp));
+    sp = move(t, sp, .word, 1).span;
+    try testing.expectEqualStrings("baz\n", str(t, sp));
+    sp = move(t, sp, .word, 1).span;
+    try testing.expectEqualStrings("\n", str(t, sp));
+    sp = move(t, sp, .word, 1).span;
+    try testing.expectEqualStrings("end", str(t, sp));
+    try testing.expectEqual(@as(i32, 0), move(t, sp, .word, 1).moved);
+    // from the middle of a word, back by one lands on the start of the word before
+    const back = move(t, .{ .start = 7, .end = 7 }, .word, -1);
+    try testing.expectEqualStrings("foo  ", str(t, back.span));
+}
+
+test "text model: a character is a scalar; the end is a position but no character starts there" {
+    const t = "a\u{e9}\u{1f600}z";
+    var sp = expand(t, .{ .start = 0, .end = 0 }, .character);
+    try testing.expectEqualStrings("a", str(t, sp));
+    sp = move(t, sp, .character, 1).span;
+    try testing.expectEqualStrings("\u{e9}", str(t, sp));
+    sp = move(t, sp, .character, 1).span;
+    try testing.expectEqualStrings("\u{1f600}", str(t, sp));
+    sp = move(t, sp, .character, 5).span;
+    try testing.expectEqualStrings("z", str(t, sp));
+    // a start inside a scalar snaps back to it
+    try testing.expectEqualStrings("\u{1f600}", str(t, expand(t, .{ .start = 5, .end = 5 }, .character)));
+    // the end is a position an endpoint can take
+    const e = moveEndpoint(t, .{ .start = 0, .end = 3 }, .end, .character, 10);
+    try testing.expectEqual(t.len, e.span.end);
+}
+
+test "text model: MoveEndpointByUnit moves one end and drags the other when they would cross" {
+    const t = "one two three";
+    var r = moveEndpoint(t, .{ .start = 0, .end = 0 }, .end, .word, 2);
+    try testing.expectEqualStrings("one two ", str(t, r.span));
+    try testing.expectEqual(@as(i32, 2), r.moved);
+    r = moveEndpoint(t, r.span, .start, .word, 1);
+    try testing.expectEqualStrings("two ", str(t, r.span));
+    r = moveEndpoint(t, r.span, .start, .word, 5); // runs out at the end of the text: the end follows
+    try testing.expectEqual(@as(i32, 2), r.moved);
+    try testing.expectEqual(t.len, r.span.start);
+    try testing.expectEqual(t.len, r.span.end);
+    r = moveEndpoint(t, .{ .start = 4, .end = 7 }, .end, .word, -3);
+    try testing.expectEqual(@as(usize, 0), r.span.end); // crossed the start: the start follows
+    try testing.expectEqual(@as(usize, 0), r.span.start);
+    r = moveEndpoint(t, .{ .start = 0, .end = 3 }, .end, .document, 1);
+    try testing.expectEqual(t.len, r.span.end);
+}
+
+test "text model: document, substituted units and an empty text" {
+    const t = "x\ny";
+    try testing.expectEqual(Unit.word, unitOf(1).?);
+    try testing.expectEqual(Unit.line, unitOf(4).?);
+    try testing.expectEqual(Unit.document, unitOf(5).?);
+    try testing.expect(unitOf(7) == null);
+    try testing.expectEqual(Span{ .start = 0, .end = 3 }, expand(t, .{ .start = 2, .end = 2 }, .document));
+    try testing.expectEqual(@as(i32, 0), move(t, .{ .start = 0, .end = 3 }, .document, 1).moved);
+    const e = move("", .{ .start = 0, .end = 0 }, .line, 1);
+    try testing.expectEqual(@as(i32, 0), e.moved);
+    try testing.expectEqual(Span{ .start = 0, .end = 0 }, expand("", .{ .start = 0, .end = 0 }, .word));
+}
+
+test "text model: a span held across a change snaps to the new text" {
+    try testing.expectEqual(Span{ .start = 2, .end = 2 }, clamp("ab", .{ .start = 5, .end = 9 }));
+    try testing.expectEqual(Span{ .start = 1, .end = 1 }, clamp("a\u{e9}", .{ .start = 2, .end = 1 }));
+}
+
+test "text model: boxes sit on the cell grid by line and column, clipped to the frame and the rows shown" {
+    const t = "ab\ncde\nf";
+    const f = Frame{ .x = 10, .y = 100, .w = 80, .h = 32, .cell_w = 8, .cell_h = 16, .view = 0 };
+    var out: [4]Box = undefined;
+    // "b\nc": the end of line 0 and the start of line 1
+    var n = boxes(t, f, .{ .start = 1, .end = 4 }, &out);
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual(Box{ .x = 18, .y = 100, .w = 8, .h = 16 }, out[0]);
+    try testing.expectEqual(Box{ .x = 10, .y = 116, .w = 8, .h = 16 }, out[1]);
+    // a caret: one box of no width
+    n = boxes(t, f, .{ .start = 5, .end = 5 }, &out);
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expectEqual(Box{ .x = 26, .y = 116, .w = 0, .h = 16 }, out[0]);
+    // line 2 is below the two rows shown
+    try testing.expectEqual(@as(usize, 0), boxes(t, f, .{ .start = 7, .end = 8 }, &out));
+    // a view that starts on line 1 shows line 2 on the second row
+    var g = f;
+    g.view = 3;
+    n = boxes(t, g, .{ .start = 7, .end = 8 }, &out);
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expectEqual(@as(i32, 116), out[0].y);
+}
+
+test "text model: a point finds its cell, and the ends of the text beyond it" {
+    const t = "ab\ncde\nf";
+    const f = Frame{ .x = 10, .y = 100, .w = 80, .h = 48, .cell_w = 8, .cell_h = 16, .view = 0 };
+    try testing.expectEqual(@as(usize, 4), offsetAtPoint(t, f, 20, 120)); // row 1, column 1
+    try testing.expectEqual(@as(usize, 6), offsetAtPoint(t, f, 80, 120)); // past the end of "cde"
+    try testing.expectEqual(@as(usize, 7), offsetAtPoint(t, f, 10, 140)); // row 2
+    try testing.expectEqual(@as(usize, 8), offsetAtPoint(t, f, 10, 400)); // below the text
+    try testing.expectEqual(@as(usize, 0), offsetAtPoint(t, f, 10, 50)); // above it
+}
+
+test "text model: the visible span and GetText's cut in UTF-16 units" {
+    const t = "a\nb\nc\nd";
+    try testing.expectEqual(Span{ .start = 2, .end = 6 }, visible(t, 2, 2));
+    try testing.expectEqual(Span{ .start = 4, .end = 7 }, visible(t, 4, 5));
+    try testing.expectEqualStrings("ab", cutUtf16("abc", 2));
+    try testing.expectEqualStrings("abc", cutUtf16("abc", -1));
+    try testing.expectEqualStrings("a", cutUtf16("a\u{1f600}", 2)); // the pair does not fit in one more unit
+    try testing.expectEqualStrings("a\u{1f600}", cutUtf16("a\u{1f600}", 3));
+}
+
+test "text model: find goes forward or back, case-sensitive or not" {
+    const t = "Foo foo FOO";
+    try testing.expectEqual(@as(?usize, 4), find(t, "foo", false, false));
+    try testing.expectEqual(@as(?usize, 0), find(t, "foo", false, true));
+    try testing.expectEqual(@as(?usize, 8), find(t, "foo", true, true));
+    try testing.expectEqual(@as(?usize, 4), find(t, "foo", true, false));
+    try testing.expectEqual(@as(?usize, null), find(t, "bar", false, true));
+    try testing.expectEqual(@as(?usize, null), find(t, "", false, true));
+    try testing.expectEqual(@as(?usize, 8), find(t, "FOO", false, false));
+}
+
+test "text model: a span covering a whole line, break included, gets one box and no stray one on the next line" {
+    const t = "ab\ncd\n";
+    const f = Frame{ .x = 0, .y = 0, .w = 80, .h = 64, .cell_w = 8, .cell_h = 16, .view = 0 };
+    var out: [4]Box = undefined;
+    try testing.expectEqual(@as(usize, 1), boxes(t, f, .{ .start = 0, .end = 3 }, &out));
+    try testing.expectEqual(@as(u32, 16), out[0].w);
+}

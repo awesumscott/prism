@@ -73,6 +73,11 @@ pub const IID_IUIAutomationGridPattern = guid("414c3cdc-856b-4f5b-8538-3131c6302
 pub const IID_IUIAutomationGridItemPattern = guid("78f8ef57-66c3-4e09-bd7c-e79b2004894d");
 pub const IID_IUIAutomationTablePattern = guid("620e691c-ea96-4710-a850-754b24ce2417");
 pub const IID_IUIAutomationTableItemPattern = guid("0b964eb3-ef2e-4464-9c79-61d61737a27e");
+pub const IID_ITextProvider = guid("3589c92c-63f3-4367-99bb-ada653b77cf2");
+pub const IID_ITextRangeProvider = guid("5347ad7b-c355-46f8-aff5-909033582f63");
+pub const IID_IUIAutomationTextPattern = guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a");
+pub const IID_IUIAutomationTextRange = guid("a543cc6a-f4ae-494b-8239-c814481187a8");
+pub const IID_IUIAutomationTextRangeArray = guid("ce4ae76a-e717-4c98-81ea-47371d028eb6");
 pub const IID_IUIAutomationEventHandler = guid("146c3c17-f12e-4e22-8c27-f894b9b79c69");
 pub const IID_IUIAutomationFocusChangedEventHandler = guid("c270f6b5-5c69-4290-9745-7a7f97169468");
 pub const IID_IUIAutomationPropertyChangedEventHandler = guid("40cd37d4-c756-4b0c-8c6f-bddfeeb13b50");
@@ -127,6 +132,7 @@ extern "oleaut32" fn SafeArrayAccessData(*SAFEARRAY, *?*anyopaque) callconv(.win
 extern "oleaut32" fn SafeArrayUnaccessData(*SAFEARRAY) callconv(.winapi) HRESULT;
 extern "oleaut32" fn SafeArrayPutElement(*SAFEARRAY, *const i32, ?*anyopaque) callconv(.winapi) HRESULT;
 extern "oleaut32" fn SafeArrayDestroy(*SAFEARRAY) callconv(.winapi) HRESULT;
+extern "oleaut32" fn SafeArrayGetUBound(*SAFEARRAY, c_uint, *i32) callconv(.winapi) HRESULT;
 extern "ole32" fn CoInitializeEx(?*anyopaque, u32) callconv(.winapi) HRESULT;
 extern "ole32" fn CoUninitialize() callconv(.winapi) void;
 extern "ole32" fn CoCreateInstance(*const GUID, ?*anyopaque, u32, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT;
@@ -212,6 +218,37 @@ pub fn safeArrayOfUnknown(items: []const *anyopaque) ?*SAFEARRAY {
         }
     }
     return sa;
+}
+
+/// A one-dimensional SAFEARRAY of `VT_R8` holding `vals` (a text range's bounding rectangles: left, top, width, height per rectangle),
+/// or null on failure.
+pub fn safeArrayOfDouble(vals: []const f64) ?*SAFEARRAY {
+    const sa = SafeArrayCreateVector(VT_R8, 0, @intCast(vals.len)) orelse return null;
+    if (vals.len == 0) return sa;
+    var data: ?*anyopaque = null;
+    if (SafeArrayAccessData(sa, &data) != S_OK or data == null) {
+        _ = SafeArrayDestroy(sa);
+        return null;
+    }
+    const dst: [*]f64 = @ptrCast(@alignCast(data.?));
+    @memcpy(dst[0..vals.len], vals);
+    _ = SafeArrayUnaccessData(sa);
+    return sa;
+}
+
+/// The doubles of a `VT_R8` SAFEARRAY into `out` (cut to its length), and the array freed: a client test reading what a provider returned.
+pub fn takeDoubles(sa: *SAFEARRAY, out: []f64) []const f64 {
+    defer _ = SafeArrayDestroy(sa);
+    var ub: i32 = -1;
+    if (SafeArrayGetUBound(sa, 1, &ub) != S_OK) return out[0..0];
+    const n: usize = @intCast(ub + 1);
+    var data: ?*anyopaque = null;
+    if (SafeArrayAccessData(sa, &data) != S_OK or data == null) return out[0..0];
+    defer _ = SafeArrayUnaccessData(sa);
+    const src: [*]const f64 = @ptrCast(@alignCast(data.?));
+    const k = @min(n, out.len);
+    @memcpy(out[0..k], src[0..k]);
+    return out[0..k];
 }
 
 // ── the provider interfaces (uiautomationcore.h): a vtable per interface, `*anyopaque` as `This` ─────────────
@@ -377,12 +414,60 @@ pub const ITableItemProvider = extern struct {
 
 // ── uiautomationcore.dll (uiautomationcoreapi.h) ─────────────────────────────────────────────────────
 
+/// `UiaPoint`: a screen point as the Text pattern takes it (by value, a pair of doubles).
+pub const UiaPoint = extern struct { x: f64, y: f64 };
+
+/// `TextUnit`, `TextPatternRangeEndpoint` and `SupportedTextSelection` (UIAutomationCore.h).
+pub const SupportedTextSelection = struct {
+    pub const none: i32 = 0;
+    pub const single: i32 = 1;
+};
+
+pub const ITextProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        GetSelection: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        GetVisibleRanges: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        RangeFromChild: *const fn (*anyopaque, ?*IRawElementProviderSimple, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        RangeFromPoint: *const fn (*anyopaque, UiaPoint, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        get_DocumentRange: *const fn (*anyopaque, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        get_SupportedTextSelection: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+
+pub const ITextRangeProvider = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Clone: *const fn (*anyopaque, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        Compare: *const fn (*anyopaque, ?*ITextRangeProvider, *i32) callconv(.winapi) HRESULT,
+        CompareEndpoints: *const fn (*anyopaque, i32, ?*ITextRangeProvider, i32, *i32) callconv(.winapi) HRESULT,
+        ExpandToEnclosingUnit: *const fn (*anyopaque, i32) callconv(.winapi) HRESULT,
+        FindAttribute: *const fn (*anyopaque, i32, VARIANT, i32, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        FindText: *const fn (*anyopaque, ?[*:0]const u16, i32, i32, *?*ITextRangeProvider) callconv(.winapi) HRESULT,
+        GetAttributeValue: *const fn (*anyopaque, i32, *VARIANT) callconv(.winapi) HRESULT,
+        GetBoundingRectangles: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        GetEnclosingElement: *const fn (*anyopaque, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT,
+        GetText: *const fn (*anyopaque, i32, *?[*:0]u16) callconv(.winapi) HRESULT,
+        Move: *const fn (*anyopaque, i32, i32, *i32) callconv(.winapi) HRESULT,
+        MoveEndpointByUnit: *const fn (*anyopaque, i32, i32, i32, *i32) callconv(.winapi) HRESULT,
+        MoveEndpointByRange: *const fn (*anyopaque, i32, ?*ITextRangeProvider, i32) callconv(.winapi) HRESULT,
+        Select: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        AddToSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        RemoveFromSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        ScrollIntoView: *const fn (*anyopaque, i32) callconv(.winapi) HRESULT,
+        GetChildren: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+    };
+};
+
 pub const UiaRootObjectId: i32 = -25;
 pub const UiaAppendRuntimeId: i32 = 3;
 
 pub extern "uiautomationcore" fn UiaReturnRawElementProvider(?*anyopaque, usize, isize, ?*IRawElementProviderSimple) callconv(.winapi) isize;
 pub extern "uiautomationcore" fn UiaHostProviderFromHwnd(?*anyopaque, *?*IRawElementProviderSimple) callconv(.winapi) HRESULT;
 pub extern "uiautomationcore" fn UiaDisconnectProvider(?*IRawElementProviderSimple) callconv(.winapi) HRESULT;
+pub extern "uiautomationcore" fn UiaGetReservedNotSupportedValue(*?*anyopaque) callconv(.winapi) HRESULT;
 pub extern "uiautomationcore" fn UiaClientsAreListening() callconv(.winapi) i32;
 pub extern "uiautomationcore" fn UiaRaiseAutomationEvent(?*IRawElementProviderSimple, i32) callconv(.winapi) HRESULT;
 pub extern "uiautomationcore" fn UiaRaiseAutomationPropertyChangedEvent(?*IRawElementProviderSimple, i32, VARIANT, VARIANT) callconv(.winapi) HRESULT;
@@ -533,6 +618,50 @@ pub const IUIAutomationTableItemPattern = extern struct {
     };
 };
 
+pub const IUIAutomationTextRange = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        Clone: *const fn (*anyopaque, *?*IUIAutomationTextRange) callconv(.winapi) HRESULT,
+        Compare: *const fn (*anyopaque, *IUIAutomationTextRange, *i32) callconv(.winapi) HRESULT,
+        CompareEndpoints: *const fn (*anyopaque, i32, *IUIAutomationTextRange, i32, *i32) callconv(.winapi) HRESULT,
+        ExpandToEnclosingUnit: *const fn (*anyopaque, i32) callconv(.winapi) HRESULT,
+        _p1: [2]Slot, // FindAttribute, FindText
+        GetAttributeValue: *const fn (*anyopaque, i32, *VARIANT) callconv(.winapi) HRESULT,
+        GetBoundingRectangles: *const fn (*anyopaque, *?*SAFEARRAY) callconv(.winapi) HRESULT,
+        GetEnclosingElement: *const fn (*anyopaque, *?*IUIAutomationElement) callconv(.winapi) HRESULT,
+        GetText: *const fn (*anyopaque, i32, *?[*:0]u16) callconv(.winapi) HRESULT,
+        Move: *const fn (*anyopaque, i32, i32, *i32) callconv(.winapi) HRESULT,
+        MoveEndpointByUnit: *const fn (*anyopaque, i32, i32, i32, *i32) callconv(.winapi) HRESULT,
+        MoveEndpointByRange: *const fn (*anyopaque, i32, *IUIAutomationTextRange, i32) callconv(.winapi) HRESULT,
+        Select: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        AddToSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        RemoveFromSelection: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+        ScrollIntoView: *const fn (*anyopaque, i32) callconv(.winapi) HRESULT,
+        _p2: [1]Slot, // GetChildren
+    };
+};
+pub const IUIAutomationTextRangeArray = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        get_Length: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+        GetElement: *const fn (*anyopaque, i32, *?*IUIAutomationTextRange) callconv(.winapi) HRESULT,
+    };
+};
+pub const IUIAutomationTextPattern = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        base: IUnknownVtbl,
+        RangeFromPoint: *const fn (*anyopaque, Point, *?*IUIAutomationTextRange) callconv(.winapi) HRESULT,
+        RangeFromChild: *const fn (*anyopaque, *IUIAutomationElement, *?*IUIAutomationTextRange) callconv(.winapi) HRESULT,
+        GetSelection: *const fn (*anyopaque, *?*IUIAutomationTextRangeArray) callconv(.winapi) HRESULT,
+        GetVisibleRanges: *const fn (*anyopaque, *?*IUIAutomationTextRangeArray) callconv(.winapi) HRESULT,
+        get_DocumentRange: *const fn (*anyopaque, *?*IUIAutomationTextRange) callconv(.winapi) HRESULT,
+        get_SupportedTextSelection: *const fn (*anyopaque, *i32) callconv(.winapi) HRESULT,
+    };
+};
+
 pub const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 pub const Point = extern struct { x: i32, y: i32 };
 
@@ -635,6 +764,20 @@ comptime {
     std.debug.assert(slot(IGridProvider.Vtbl, "get_ColumnCount") == 6 and slot(IGridItemProvider.Vtbl, "get_ContainingGrid") == 8);
     std.debug.assert(slot(ITableProvider.Vtbl, "get_RowOrColumnMajor") == 6 and slot(ITableItemProvider.Vtbl, "GetColumnHeaderItems") == 5);
     std.debug.assert(slot(IValueProvider.Vtbl, "get_IsReadOnly") == 6 and slot(IExpandCollapseProvider.Vtbl, "get_ExpandCollapseState") == 6);
+    // Text pattern (uiautomationcore.h / uiautomationclient.h, header order): ITextProvider GetSelection 4 .. get_SupportedTextSelection 9;
+    // ITextRangeProvider Clone 4, Compare 5, CompareEndpoints 6, ExpandToEnclosingUnit 7, FindAttribute 8, FindText 9, GetAttributeValue 10,
+    // GetBoundingRectangles 11, GetEnclosingElement 12, GetText 13, Move 14, MoveEndpointByUnit 15, MoveEndpointByRange 16, Select 17,
+    // AddToSelection 18, RemoveFromSelection 19, ScrollIntoView 20, GetChildren 21; the client's range is the same, its pattern RangeFromPoint 4 ..
+    // get_SupportedTextSelection 9, its array get_Length 4, GetElement 5.
+    std.debug.assert(slot(ITextProvider.Vtbl, "GetSelection") == 4 and slot(ITextProvider.Vtbl, "RangeFromPoint") == 7 and slot(ITextProvider.Vtbl, "get_SupportedTextSelection") == 9);
+    std.debug.assert(slot(ITextRangeProvider.Vtbl, "Clone") == 4 and slot(ITextRangeProvider.Vtbl, "CompareEndpoints") == 6 and slot(ITextRangeProvider.Vtbl, "FindText") == 9);
+    std.debug.assert(slot(ITextRangeProvider.Vtbl, "GetBoundingRectangles") == 11 and slot(ITextRangeProvider.Vtbl, "GetText") == 13 and slot(ITextRangeProvider.Vtbl, "Move") == 14);
+    std.debug.assert(slot(ITextRangeProvider.Vtbl, "MoveEndpointByRange") == 16 and slot(ITextRangeProvider.Vtbl, "Select") == 17 and slot(ITextRangeProvider.Vtbl, "GetChildren") == 21);
+    std.debug.assert(slot(IUIAutomationTextRange.Vtbl, "Clone") == 4 and slot(IUIAutomationTextRange.Vtbl, "GetAttributeValue") == 10 and slot(IUIAutomationTextRange.Vtbl, "GetText") == 13);
+    std.debug.assert(slot(IUIAutomationTextRange.Vtbl, "MoveEndpointByUnit") == 15 and slot(IUIAutomationTextRange.Vtbl, "ScrollIntoView") == 20 and slot(IUIAutomationTextRange.Vtbl, "_p2") == 21);
+    std.debug.assert(slot(IUIAutomationTextPattern.Vtbl, "RangeFromPoint") == 4 and slot(IUIAutomationTextPattern.Vtbl, "get_SupportedTextSelection") == 9);
+    std.debug.assert(slot(IUIAutomationTextRangeArray.Vtbl, "GetElement") == 5);
+    std.debug.assert(@sizeOf(UiaPoint) == 16);
     // Provider vtables: IUnknown's three, then the interface's own in header order.
     std.debug.assert(slot(IRawElementProviderSimple.Vtbl, "get_HostRawElementProvider") == 7);
     std.debug.assert(slot(IRawElementProviderFragment.Vtbl, "get_FragmentRoot") == 9 and slot(IRawElementProviderFragment.Vtbl, "Navigate") == 4);

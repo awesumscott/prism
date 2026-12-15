@@ -154,6 +154,19 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   each cell a GridItem and TableItem. A Console or Repl is a Document whose read-only Value is its scrollback (`VTable.semanticText`). Fragment
   `SetFocus` moves the ring and the island's window. Events are in 3b below.
 
+  **Text pattern** (`win32_uia_text.zig` is the pure model, the COM objects are in `win32_uia.zig`). A node is a text node (`Node.text`) when its
+  control is an unmasked TextInput or TextArea or has `semanticText` (a Console, a Repl); a masked field offers no Text pattern (its Value is the
+  stars). The text is the node's own `value`, with the caret, selection anchor and first visible line (`VTable.semanticCaret`, byte offsets;
+  a `semanticText` control without the hook has its caret at the end of its text). A range is a byte span held with its provider and resolved against the
+  island's current table on every call, clamped to the text as it then is (a range keeps its bytes, so it does not grow with the text; ask for
+  `DocumentRange` again). Units: a character is a scalar; a line is a hard line (`\n` ends it and belongs to it, and a text ending in `\n` has
+  the empty line the caret sits on); a word is a run of letters/digits or of other marks with the blanks after it and one line break; Format and
+  Paragraph take Word and Line, Page the Document. Boxes (`GetBoundingRectangles`, `RangeFromPoint`) are on the island's cell grid from the node's
+  rect, one per hard line, so a wrapped TextArea's rows beyond its first row of a line are not told apart. `Select` goes through `VTable.semanticSelect`
+  (TextInput, TextArea; a Console's scrollback has none and answers `UIA_E_NOTSUPPORTED`, and `SupportedTextSelection` is None for it);
+  `FindAttribute`, `ScrollIntoView` and the attribute values other than IsReadOnly are not supported. A change of text raises `TextChanged`, a
+  change of caret or selection (a node that can select) `TextSelectionChanged`, both from the snapshot diff (3b).
+
 What it **discards** (why it's a third framework, not cheap reuse):
 - **The event loop inverts.** `runLive` owns a poll loop; Win32 owns the message pump (`GetMessage`/
   `DispatchMessage`) and paints on `WM_PAINT` asynchronously. The scheduler, the front/back `Surface`

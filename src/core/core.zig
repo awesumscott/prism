@@ -62,6 +62,7 @@ pub const PUBLIC = control.PUBLIC;
 pub const ID_MAX = control.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Action = control.Action;
 pub const SemanticValue = control.SemanticValue;
+pub const SemanticCaret = control.SemanticCaret;
 pub const TypedStyle = control.TypedStyle;
 pub const formatTyped = control.formatTyped;
 pub const CapSet = control.CapSet;

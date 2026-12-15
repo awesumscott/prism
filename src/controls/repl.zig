@@ -160,7 +160,13 @@ pub fn ReplTyped(
             // widget = null — cell-composite only
             .native = .owner_draw,
             .semanticText = semanticTextFn,
+            .semanticCaret = semanticCaretFn,
         };
+
+        fn semanticCaretFn(c: *const Control) core.SemanticCaret {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.console.scrollbackCaret(self.console.control.rect.h);
+        }
 
         /// The scrollback (its own console's), for a screen reader: see `Console.writeScrollback`.
         fn semanticTextFn(c: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {

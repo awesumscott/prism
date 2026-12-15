@@ -22,6 +22,7 @@ const prism = @import("prism");
 const com = @import("win32_com.zig");
 const map = @import("win32_uia_map.zig");
 const act = @import("win32_uia_act.zig");
+const txt = @import("win32_uia_text.zig");
 
 const Table = prism.SemanticNodeTable;
 const Element = map.Element;
@@ -64,6 +65,7 @@ pub const Request = union(enum) {
     select,
     set_text: []const u8,
     set_range: f64,
+    select_text: struct { lo: usize, hi: usize },
 };
 
 pub fn run(req: Request, t: act.Target, caps: prism.CapSet) act.Outcome {
@@ -74,6 +76,7 @@ pub fn run(req: Request, t: act.Target, caps: prism.CapSet) act.Outcome {
         .select => act.select(t, caps),
         .set_text => |text| act.setText(t, text, caps),
         .set_range => |v| act.setRange(t, v, caps),
+        .select_text => |r| act.selectText(t, r.lo, r.hi),
     };
 }
 
@@ -545,6 +548,7 @@ fn newPattern(p: *Provider, pat: map.Pattern) ?*anyopaque {
         .grid_item => newPat(p, &com.IID_IGridItemProvider, &griditem_vtbl),
         .table => newPat(p, &com.IID_ITableProvider, &table_vtbl),
         .table_item => newPat(p, &com.IID_ITableItemProvider, &tableitem_vtbl),
+        .text => newPat(p, &com.IID_ITextProvider, &text_vtbl),
     };
 }
 
@@ -849,6 +853,367 @@ fn itemColHeaders(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRE
     return headerArray(c, cell.table, cell.col, out);
 }
 const tableitem_vtbl = com.ITableItemProvider.Vtbl{ .base = pat_base, .GetRowHeaderItems = itemRowHeaders, .GetColumnHeaderItems = itemColHeaders };
+
+// ── Text pattern (01M9VPQDG) ─────────────────────────────────────────────────────────────────────────
+// The text is the snapshot node's own (`Node.value`, with its caret and anchor): a range is a byte span over it, held with the provider it
+// came from and resolved against the island's CURRENT table on every call, clamped to the text as it now is, so a range outlives a rebuild
+// and a change the way a UI Automation range of an Edit does. The unit arithmetic is `win32_uia_text`; this is its COM.
+
+const Tx = struct { p: *Provider, t: *const Table, e: Element, n: *const prism.node_table.Node, body: []const u8 };
+
+fn txOf(p: *Provider) ?Tx {
+    const v = p.view() orelse return null;
+    const n = v.t.get(v.e);
+    if (!n.text) return null;
+    return .{ .p = p, .t = v.t, .e = v.e, .n = n, .body = n.value };
+}
+
+fn txFrame(x: Tx) txt.Frame {
+    const r = x.n.rect;
+    return .{ .x = @intCast(r.x), .y = @intCast(r.y), .w = r.w, .h = r.h, .cell_w = x.t.cell_w, .cell_h = x.t.cell_h, .view = x.n.view };
+}
+
+fn txCur(x: Tx) Cur {
+    return .{ .p = x.p, .v = .{ .t = x.t, .e = x.e } };
+}
+
+const Range = struct {
+    iface: com.ITextRangeProvider,
+    refs: std.atomic.Value(u32) = .init(1),
+    prov: *Provider,
+    span: txt.Span,
+};
+
+/// A new range over `p`'s text (its reference the caller's); `p` is held.
+fn newRange(p: *Provider, sp: txt.Span) ?*com.ITextRangeProvider {
+    const r = gpa.create(Range) catch return null;
+    p.ref();
+    r.* = .{ .iface = .{ .vtbl = &text_range_vtbl }, .refs = .init(1), .prov = p, .span = sp };
+    return &r.iface;
+}
+
+fn rSelf(this: *anyopaque) *Range {
+    return @ptrCast(@alignCast(this));
+}
+
+/// A range of ours handed back through the interface, or null for a foreign object.
+fn asRange(q: ?*com.ITextRangeProvider) ?*Range {
+    const x = q orelse return null;
+    if (x.vtbl != &text_range_vtbl) return null;
+    return rSelf(x);
+}
+
+fn sameNode(a: *Range, b: *Range) bool {
+    return a.prov.island == b.prov.island and a.prov.key == b.prov.key;
+}
+
+const Rx = struct { r: *Range, x: Tx, sp: txt.Span };
+
+fn rx(this: *anyopaque) ?Rx {
+    const r = rSelf(this);
+    const x = txOf(r.prov) orelse return null;
+    return .{ .r = r, .x = x, .sp = txt.clamp(x.body, r.span) };
+}
+
+fn rQueryInterface(this: *anyopaque, iid: *const GUID, out: *?*anyopaque) callconv(.winapi) HRESULT {
+    out.* = null;
+    if (!(iid.eql(&com.IID_IUnknown) or iid.eql(&com.IID_ITextRangeProvider))) return com.E_NOINTERFACE;
+    out.* = this;
+    _ = rSelf(this).refs.fetchAdd(1, .monotonic);
+    return com.S_OK;
+}
+
+fn rAddRef(this: *anyopaque) callconv(.winapi) u32 {
+    return rSelf(this).refs.fetchAdd(1, .monotonic) + 1;
+}
+
+fn rRelease(this: *anyopaque) callconv(.winapi) u32 {
+    const r = rSelf(this);
+    const left = r.refs.fetchSub(1, .acq_rel) - 1;
+    if (left == 0) {
+        _ = r.prov.unref();
+        gpa.destroy(r);
+    }
+    return left;
+}
+
+fn rClone(this: *anyopaque, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    out.* = null;
+    const r = rSelf(this);
+    out.* = newRange(r.prov, r.span) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn rCompare(this: *anyopaque, other: ?*com.ITextRangeProvider, out: *i32) callconv(.winapi) HRESULT {
+    out.* = 0;
+    const a = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const b = asRange(other) orelse return com.E_INVALIDARG;
+    out.* = flag(sameNode(a.r, b) and a.sp.start == txt.clamp(a.x.body, b.span).start and a.sp.end == txt.clamp(a.x.body, b.span).end);
+    return com.S_OK;
+}
+
+fn endpointOf(sp: txt.Span, which: i32) ?usize {
+    return switch (which) {
+        0 => sp.start,
+        1 => sp.end,
+        else => null,
+    };
+}
+
+fn rCompareEndpoints(this: *anyopaque, ep: i32, other: ?*com.ITextRangeProvider, other_ep: i32, out: *i32) callconv(.winapi) HRESULT {
+    out.* = 0;
+    const a = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const b = asRange(other) orelse return com.E_INVALIDARG;
+    if (!sameNode(a.r, b)) return com.E_INVALIDARG;
+    const x = endpointOf(a.sp, ep) orelse return com.E_INVALIDARG;
+    const y = endpointOf(txt.clamp(a.x.body, b.span), other_ep) orelse return com.E_INVALIDARG;
+    out.* = if (x < y) -1 else if (x > y) 1 else 0;
+    return com.S_OK;
+}
+
+fn rExpand(this: *anyopaque, unit: i32) callconv(.winapi) HRESULT {
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const u = txt.unitOf(unit) orelse return com.E_INVALIDARG;
+    q.r.span = txt.expand(q.x.body, q.sp, u);
+    return com.S_OK;
+}
+
+fn rFindAttribute(this: *anyopaque, id: i32, val: com.VARIANT, backward: i32, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    _ = .{ this, id, val, backward };
+    out.* = null;
+    return com.UIA_E_NOTSUPPORTED;
+}
+
+fn rFindText(this: *anyopaque, w: ?[*:0]const u16, backward: i32, ignore_case: i32, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    out.* = null;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const src = w orelse return com.E_INVALIDARG;
+    const needle = std.unicode.utf16LeToUtf8Alloc(gpa, src[0..std.mem.len(src)]) catch |e| return if (e == error.OutOfMemory) com.E_OUTOFMEMORY else com.E_INVALIDARG;
+    defer gpa.free(needle);
+    const at = txt.find(q.x.body[q.sp.start..q.sp.end], needle, backward != 0, ignore_case != 0) orelse return com.S_OK;
+    out.* = newRange(q.r.prov, .{ .start = q.sp.start + at, .end = q.sp.start + at + needle.len }) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+const attr_is_read_only = 40015;
+
+fn rAttribute(this: *anyopaque, id: i32, out: *com.VARIANT) callconv(.winapi) HRESULT {
+    out.* = .{};
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (id == attr_is_read_only) {
+        out.* = com.VARIANT.boolean(map.valueReadOnly(q.x.n.*));
+        return com.S_OK;
+    }
+    var unk: ?*anyopaque = null; // an attribute this provider does not carry: UI Automation's reserved "not supported" value
+    if (com.UiaGetReservedNotSupportedValue(&unk) != com.S_OK) return com.UIA_E_NOTSUPPORTED;
+    out.* = .{ .vt = com.VT_UNKNOWN, .data = .{ .ptr = unk } };
+    return com.S_OK;
+}
+
+fn rBounds(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    out.* = null;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    var bx: [256]txt.Box = undefined;
+    const n = txt.boxes(q.x.body, txFrame(q.x), q.sp, &bx);
+    var vals: [256 * 4]f64 = undefined;
+    const o = q.r.prov.origin();
+    for (bx[0..n], 0..) |b, i| {
+        vals[i * 4 + 0] = @floatFromInt(@as(i64, o.x) + b.x);
+        vals[i * 4 + 1] = @floatFromInt(@as(i64, o.y) + b.y);
+        vals[i * 4 + 2] = @floatFromInt(b.w);
+        vals[i * 4 + 3] = @floatFromInt(b.h);
+    }
+    out.* = com.safeArrayOfDouble(vals[0 .. n * 4]) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn rEnclosing(this: *anyopaque, out: *?*com.IRawElementProviderSimple) callconv(.winapi) HRESULT {
+    out.* = null;
+    const r = rSelf(this);
+    if (txOf(r.prov) == null) return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const q = Provider.create(r.prov.island, r.prov.key) orelse return com.E_OUTOFMEMORY;
+    out.* = &q.simple;
+    return com.S_OK;
+}
+
+fn rGetText(this: *anyopaque, max: i32, out: *?[*:0]u16) callconv(.winapi) HRESULT {
+    out.* = null;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (max < -1) return com.E_INVALIDARG;
+    out.* = com.bstrFromUtf8(txt.cutUtf16(q.x.body[q.sp.start..q.sp.end], max)) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn rMove(this: *anyopaque, unit: i32, count: i32, moved: *i32) callconv(.winapi) HRESULT {
+    moved.* = 0;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const u = txt.unitOf(unit) orelse return com.E_INVALIDARG;
+    const m = txt.move(q.x.body, q.sp, u, count);
+    q.r.span = m.span;
+    moved.* = m.moved;
+    return com.S_OK;
+}
+
+fn rMoveEndpoint(this: *anyopaque, ep: i32, unit: i32, count: i32, moved: *i32) callconv(.winapi) HRESULT {
+    moved.* = 0;
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const u = txt.unitOf(unit) orelse return com.E_INVALIDARG;
+    const which: txt.Endpoint = switch (ep) {
+        0 => .start,
+        1 => .end,
+        else => return com.E_INVALIDARG,
+    };
+    const m = txt.moveEndpoint(q.x.body, q.sp, which, u, count);
+    q.r.span = m.span;
+    moved.* = m.moved;
+    return com.S_OK;
+}
+
+fn rMoveEndpointByRange(this: *anyopaque, ep: i32, target: ?*com.ITextRangeProvider, target_ep: i32) callconv(.winapi) HRESULT {
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const t = asRange(target) orelse return com.E_INVALIDARG;
+    if (!sameNode(q.r, t)) return com.E_INVALIDARG;
+    const to = endpointOf(txt.clamp(q.x.body, t.span), target_ep) orelse return com.E_INVALIDARG;
+    var sp = q.sp;
+    switch (ep) {
+        0 => {
+            sp.start = to;
+            if (sp.end < to) sp.end = to;
+        },
+        1 => {
+            sp.end = to;
+            if (sp.start > to) sp.start = to;
+        },
+        else => return com.E_INVALIDARG,
+    }
+    q.r.span = sp;
+    return com.S_OK;
+}
+
+/// Select: the control's selection and caret become the span (`VTable.semanticSelect`); a control that offers none (a Console's scrollback) says so.
+fn rSelect(this: *anyopaque) callconv(.winapi) HRESULT {
+    const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (!q.x.n.text_sel) return com.UIA_E_NOTSUPPORTED;
+    return doAct(txCur(q.x), .{ .select_text = .{ .lo = q.sp.start, .hi = q.sp.end } });
+}
+
+/// The selection is one span, set by `Select`: there is nothing to add to or take from it.
+fn rAdd(this: *anyopaque) callconv(.winapi) HRESULT {
+    return if (rx(this) == null) com.UIA_E_ELEMENTNOTAVAILABLE else com.UIA_E_INVALIDOPERATION;
+}
+
+fn rScroll(this: *anyopaque, top: i32) callconv(.winapi) HRESULT {
+    _ = top;
+    return if (rx(this) == null) com.UIA_E_ELEMENTNOTAVAILABLE else com.UIA_E_NOTSUPPORTED;
+}
+
+fn rChildren(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    out.* = null;
+    if (rx(this) == null) return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = com.safeArrayOfUnknown(&.{}) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+const text_range_vtbl = com.ITextRangeProvider.Vtbl{
+    .base = .{ .QueryInterface = rQueryInterface, .AddRef = rAddRef, .Release = rRelease },
+    .Clone = rClone,
+    .Compare = rCompare,
+    .CompareEndpoints = rCompareEndpoints,
+    .ExpandToEnclosingUnit = rExpand,
+    .FindAttribute = rFindAttribute,
+    .FindText = rFindText,
+    .GetAttributeValue = rAttribute,
+    .GetBoundingRectangles = rBounds,
+    .GetEnclosingElement = rEnclosing,
+    .GetText = rGetText,
+    .Move = rMove,
+    .MoveEndpointByUnit = rMoveEndpoint,
+    .MoveEndpointByRange = rMoveEndpointByRange,
+    .Select = rSelect,
+    .AddToSelection = rAdd,
+    .RemoveFromSelection = rAdd,
+    .ScrollIntoView = rScroll,
+    .GetChildren = rChildren,
+};
+
+// The pattern itself
+
+fn tPat(this: *anyopaque) ?Tx {
+    return txOf(patSelf(this).prov);
+}
+
+/// The ranges in `spans` as a SAFEARRAY of range providers (the array holds its own references).
+fn rangeArray(p: *Provider, spans: []const txt.Span, out: *?*com.SAFEARRAY) HRESULT {
+    var objs: [4]*anyopaque = undefined;
+    var n: usize = 0;
+    defer for (objs[0..n]) |o| {
+        _ = @as(*com.ITextRangeProvider, @ptrCast(@alignCast(o))).vtbl.base.Release(o);
+    };
+    for (spans[0..@min(spans.len, objs.len)]) |sp| {
+        objs[n] = newRange(p, sp) orelse return com.E_OUTOFMEMORY;
+        n += 1;
+    }
+    out.* = com.safeArrayOfUnknown(objs[0..n]) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn tSelection(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    out.* = null;
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const a: usize = x.n.anchor;
+    const c: usize = x.n.caret;
+    const sp = txt.Span{ .start = @min(a, c), .end = @max(a, c) };
+    return rangeArray(patSelf(this).prov, &.{sp}, out);
+}
+
+fn tVisible(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
+    out.* = null;
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    const rows: usize = if (x.t.cell_h == 0) 1 else @max(1, x.n.rect.h / x.t.cell_h);
+    return rangeArray(patSelf(this).prov, &.{txt.visible(x.body, x.n.view, rows)}, out);
+}
+
+fn tFromChild(this: *anyopaque, child: ?*com.IRawElementProviderSimple, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    _ = child;
+    out.* = null;
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = newRange(patSelf(this).prov, .{ .start = 0, .end = x.body.len }) orelse return com.E_OUTOFMEMORY; // the text holds no child elements
+    return com.S_OK;
+}
+
+fn tFromPoint(this: *anyopaque, pt: com.UiaPoint, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    out.* = null;
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    if (!std.math.isFinite(pt.x) or !std.math.isFinite(pt.y)) return com.E_INVALIDARG;
+    var cp = POINT{ .x = @intFromFloat(std.math.clamp(pt.x, -1e9, 1e9)), .y = @intFromFloat(std.math.clamp(pt.y, -1e9, 1e9)) };
+    _ = ScreenToClient(x.p.island.hwnd, &cp);
+    const at = txt.offsetAtPoint(x.body, txFrame(x), cp.x, cp.y);
+    out.* = newRange(patSelf(this).prov, .{ .start = at, .end = at }) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn tDocument(this: *anyopaque, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
+    out.* = null;
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = newRange(patSelf(this).prov, .{ .start = 0, .end = x.body.len }) orelse return com.E_OUTOFMEMORY;
+    return com.S_OK;
+}
+
+fn tSupported(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
+    const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
+    out.* = if (x.n.text_sel) com.SupportedTextSelection.single else com.SupportedTextSelection.none;
+    return com.S_OK;
+}
+
+const text_vtbl = com.ITextProvider.Vtbl{
+    .base = pat_base,
+    .GetSelection = tSelection,
+    .GetVisibleRanges = tVisible,
+    .RangeFromChild = tFromChild,
+    .RangeFromPoint = tFromPoint,
+    .get_DocumentRange = tDocument,
+    .get_SupportedTextSelection = tSupported,
+};
 
 // ── IRawElementProviderFragment ─────────────────────────────────────────────────────────────────────
 

@@ -66,6 +66,7 @@ pub const Pattern = enum(u32) {
     table = 10012,
     table_item = 10013,
     selection_item = 10010,
+    text = 10014,
     toggle = 10015,
 };
 pub const PatternSet = std.EnumSet(Pattern);
@@ -140,7 +141,7 @@ pub fn controlTypeOf(t: *const Table, i: u32) ControlType {
     const base = controlType(n.role, n.kind);
     if (isTabStub(t, i)) return .tab_item;
     // a region that carries text of its own (a Console's scrollback) is a Document, whose Value a screen reader reads
-    if (base == .pane and n.kind == null and n.value.len > 0) return .document;
+    if (base == .pane and n.kind == null and n.text) return .document;
     if (base != .list_item) return base;
     if (n.state.tree.expanded != null) return .tree_item;
     const p = n.parent orelse return base;
@@ -180,6 +181,7 @@ pub fn patterns(n: Node) PatternSet {
     } else if (n.kind == .edit or n.kind == .textarea or n.kind == .combo or n.role == .field or n.has(.set_value) or n.typed != .none or n.value.len > 0) {
         s.insert(.value);
     }
+    if (n.text) s.insert(.text);
     if (n.role == .list) s.insert(.selection);
     if (n.kind) |k| switch (k) {
         .listbox, .tab, .tree, .completion_list => s.insert(.selection),
@@ -435,6 +437,8 @@ pub const prop = struct {
 pub const evt = struct {
     pub const focus_changed: i32 = 20005;
     pub const element_selected: i32 = 20012;
+    pub const text_selection_changed: i32 = 20014;
+    pub const text_changed: i32 = 20015;
 };
 /// `StructureChangeType`.
 pub const structure = struct {
@@ -500,6 +504,7 @@ pub fn raises(arena: std.mem.Allocator, old: *const Table, new: *const Table, ch
                     } else if (ps.contains(.value)) {
                         try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.value, .old = try textValue(arena, o), .new = try textValue(arena, n) } });
                     }
+                    if (n.text and !std.mem.eql(u8, o.value, n.value)) try out.append(arena, .{ .automation = .{ .key = pc.key, .id = evt.text_changed } });
                 },
                 .checked, .selected => {
                     // a radio's checked state and any other item's selected state are one thing to a client: IsSelected
@@ -517,6 +522,7 @@ pub fn raises(arena: std.mem.Allocator, old: *const Table, new: *const Table, ch
                     try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.position_in_set, .old = .{ .int = @intCast(o.group_pos) }, .new = .{ .int = @intCast(n.group_pos) } } });
                     try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.size_of_set, .old = .{ .int = @intCast(o.group_size) }, .new = .{ .int = @intCast(n.group_size) } } });
                 },
+                .caret => if (n.text) try out.append(arena, .{ .automation = .{ .key = pc.key, .id = evt.text_selection_changed } }),
                 .bounds => {},
             }
         },
@@ -997,4 +1003,116 @@ test "uia events: a text change raises Name and Value as text with the old and t
         else => {},
     };
     try testing.expectEqual(@as(usize, 1), inv2);
+}
+
+test "uia text: an unmasked field, an area, a Console and a Repl offer the Text pattern with their caret; a password field and a plain label do not" {
+    var ti = controls.TextInput.init();
+    ti.setText("hello");
+    ti.ed.caret = 2;
+    ti.ed.anchor = 4;
+    var secret = controls.TextInput.init();
+    secret.mask = true;
+    secret.setText("hunter2");
+    var ta = controls.TextArea.init();
+    try ta.setText("one\ntwo");
+    var con = controls.Console.init();
+    con.appendLine("first");
+    con.append("par");
+    var repl = controls.Repl.init();
+    repl.console.appendLine("ok");
+    var label = controls.TextBlock.init("plain");
+    var kids = [_]*Control{ &ti.control, &secret.control, &ta.control, &con.control, &repl.control, &label.control };
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    var kb: [8]u8 = undefined;
+    const tin = t.get(t.find(@intFromPtr(&ti.control)).?);
+    try testing.expect(properties(&t, t.find(@intFromPtr(&ti.control)).?, &kb).patterns.contains(.text));
+    try testing.expect(tin.text and tin.text_sel);
+    try testing.expectEqual(@as(u32, 2), tin.caret);
+    try testing.expectEqual(@as(u32, 4), tin.anchor);
+    try testing.expectEqualStrings("hello", tin.value);
+    try testing.expect(!properties(&t, t.find(@intFromPtr(&secret.control)).?, &kb).patterns.contains(.text)); // a secret is never walked
+    try testing.expect(!properties(&t, t.find(@intFromPtr(&label.control)).?, &kb).patterns.contains(.text));
+    const tar = t.get(t.find(@intFromPtr(&ta.control)).?);
+    try testing.expect(tar.text and tar.text_sel);
+    try testing.expectEqualStrings("one\ntwo", tar.value);
+    // a Console's caret is the end of its scrollback and nothing in it can be selected by a client
+    const cn = t.get(t.find(@intFromPtr(&con.control)).?);
+    try testing.expect(cn.text and !cn.text_sel);
+    try testing.expectEqual(@as(u32, @intCast(cn.value.len)), cn.caret);
+    try testing.expectEqualStrings("first\npar", cn.value);
+    try testing.expect(properties(&t, t.find(@intFromPtr(&con.control)).?, &kb).patterns.contains(.text));
+    const rp = t.get(t.find(@intFromPtr(&repl.control)).?);
+    try testing.expect(rp.text and !rp.text_sel);
+    try testing.expectEqualStrings("ok\n", rp.value);
+    // an empty Console is still a Document with the pattern
+    var empty = controls.Console.init();
+    var k2 = [_]*Control{&empty.control};
+    var r2 = controls.StackPanel.init(&k2);
+    try build(&t, &r2.control, &.{});
+    const ei = t.find(@intFromPtr(&empty.control)).?;
+    try testing.expectEqual(ControlType.document, controlTypeOf(&t, ei));
+    try testing.expect(properties(&t, ei, &kb).patterns.contains(.text));
+}
+
+test "uia text: a caret move raises TextSelectionChanged, typing raises TextChanged and selection, and a Console's growth only TextChanged" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ti = controls.TextInput.init();
+    ti.setText("abc");
+    var con = controls.Console.init();
+    con.appendLine("one");
+    var kids = [_]*Control{ &ti.control, &con.control };
+    var root = controls.StackPanel.init(&kids);
+    var old = Table.init(testing.allocator);
+    defer old.deinit();
+    var new = Table.init(testing.allocator);
+    defer new.deinit();
+    try build(&old, &root.control, &.{});
+
+    // a caret move alone
+    ti.ed.caret = 1;
+    try build(&new, &root.control, &.{});
+    var rs: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs);
+    var sel: usize = 0;
+    var changed: usize = 0;
+    for (rs.items) |r| switch (r) {
+        .automation => |e| {
+            if (e.key == @intFromPtr(&ti.control) and e.id == evt.text_selection_changed) sel += 1;
+            if (e.id == evt.text_changed) changed += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), sel);
+    try testing.expectEqual(@as(usize, 0), changed);
+
+    // typing: the text and the caret change
+    old.deinit();
+    old = Table.init(testing.allocator);
+    try build(&old, &root.control, &.{});
+    ti.setText("abcd");
+    con.appendLine("two");
+    new.deinit();
+    new = Table.init(testing.allocator);
+    try build(&new, &root.control, &.{});
+    var rs2: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs2);
+    var field_changed: usize = 0;
+    var console_changed: usize = 0;
+    var console_sel: usize = 0;
+    for (rs2.items) |r| switch (r) {
+        .automation => |e| {
+            if (e.id == evt.text_changed and e.key == @intFromPtr(&ti.control)) field_changed += 1;
+            if (e.id == evt.text_changed and e.key == @intFromPtr(&con.control)) console_changed += 1;
+            if (e.id == evt.text_selection_changed and e.key == @intFromPtr(&con.control)) console_sel += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), field_changed);
+    try testing.expectEqual(@as(usize, 1), console_changed);
+    try testing.expectEqual(@as(usize, 0), console_sel); // the scrollback has no selection to change
 }

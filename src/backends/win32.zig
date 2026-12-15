@@ -10864,6 +10864,7 @@ test "uia: a hosted radio group is a Group holding the radios, which carry posit
 // crosses the real UI Automation core into the provider, which acts through prism's cap-checked verbs and setters.
 
 const uia_pat = struct {
+    const text: i32 = 10014;
     const invoke: i32 = 10000;
     const selection: i32 = 10001;
     const value: i32 = 10002;
@@ -10936,7 +10937,15 @@ fn uiaOnWorker(job: anytype) !void {
     var done = std.atomic.Value(bool).init(false);
     var err: ?anyerror = null;
     const th = try std.Thread.spawn(.{}, Run.go, .{ job, &done, &err });
-    const finished = vPumpUntil(&done, 120_000);
+    // a job that must change the model from this thread (the window's own) while its client waits declares `tick`, called between pumps
+    const finished = if (@hasDecl(Job, "tick")) blk: {
+        const end = GetTickCount64() + 120_000;
+        while (!done.load(.acquire) and GetTickCount64() < end) {
+            vPump(5);
+            job.tick();
+        }
+        break :blk done.load(.acquire);
+    } else vPumpUntil(&done, 120_000);
     if (!finished) std.debug.print("uia worker: still running after 120s\n", .{});
     th.join();
     if (err) |e| return e;
@@ -12982,6 +12991,12 @@ const UiaSink = struct {
     const struct_vtbl = com.IUIAutomationStructureChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiStruct, .AddRef = addRef, .Release = release }, .HandleStructureChangedEvent = onStruct };
     const event_vtbl = com.IUIAutomationEventHandler.Vtbl{ .base = .{ .QueryInterface = qiEvent, .AddRef = addRef, .Release = release }, .HandleAutomationEvent = onEvent };
 
+    /// The Text pattern's two events on `top`'s subtree.
+    fn attachText(self: *UiaSink, ui: UiaClient, top: *com.IUIAutomationElement) !void {
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.text_selection_changed, top, com.TreeScope_Subtree, null, &self.event_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.text_changed, top, com.TreeScope_Subtree, null, &self.event_if));
+    }
+
     /// Register every handler on `top`'s subtree (and focus globally), for the property ids a screen reader follows.
     fn attach(self: *UiaSink, ui: UiaClient, top: *com.IUIAutomationElement) !void {
         const props = [_]i32{ uia_prop.name, uia_prop.enabled, uia_prop.value, uia_prop.range_value, uia_prop.toggle_state, uia_prop.expand_state, uia_prop.is_selected };
@@ -13005,6 +13020,8 @@ const uia_prop = struct {
 const uia_evt = struct {
     const focus: i32 = 20005;
     const element_selected: i32 = 20012;
+    const text_selection_changed: i32 = 20014;
+    const text_changed: i32 = 20015;
 };
 
 test "uia events: a ring move raises focus, a toggle, an expand and a page raise property changes, an expander's content raises structure" {
@@ -13069,6 +13086,274 @@ test "uia events: a ring move raises focus, a toggle, an expand and a page raise
         }
     };
     var job = Job{ .sink = &sink, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+// ── UI Automation Text pattern (01M9VPQDG) ──────────────────────────────────────────────────────────────────
+// A real client reads a Console, a TextArea and a TextInput through IUIAutomationTextPattern / IUIAutomationTextRange: by line and by
+// word, moving the caret with Select, and hearing TextChanged and TextSelectionChanged.
+
+fn uiaRangeText(r: *com.IUIAutomationTextRange, buf: []u8) ![]const u8 {
+    var b: ?[*:0]u16 = null;
+    try testing.expectEqual(com.S_OK, r.vtbl.GetText(r, -1, &b));
+    defer com.freeBstr(b);
+    return com.bstrToUtf8(b, buf);
+}
+
+/// A new range collapsed at the start of `doc`.
+fn uiaCollapsed(doc: *com.IUIAutomationTextRange) !*com.IUIAutomationTextRange {
+    var c: ?*com.IUIAutomationTextRange = null;
+    try testing.expectEqual(com.S_OK, doc.vtbl.Clone(doc, &c));
+    try testing.expectEqual(com.S_OK, c.?.vtbl.MoveEndpointByRange(c.?, 1, c.?, 0)); // End to Start
+    return c.?;
+}
+
+const uia_unit = struct {
+    const character: i32 = 0;
+    const word: i32 = 2;
+    const line: i32 = 3;
+    const document: i32 = 6;
+};
+
+const UiaTextFixture = struct {
+    log: prism.Console = undefined,
+    notes: prism.TextArea = undefined,
+    name: prism.TextInput = undefined,
+    secret: prism.TextInput = undefined,
+    kids: [4]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+    card: prism.Card = undefined,
+    ring_items: [3]*prism.Control = undefined,
+    ring: prism.FocusRing = undefined,
+
+    fn init(self: *UiaTextFixture) !void {
+        self.log = prism.Console.init();
+        self.log.control.name = "Log";
+        self.log.appendLine("build started");
+        self.log.appendLine("build ok");
+        self.log.appendLine("last line");
+        self.notes = prism.TextArea.init();
+        self.notes.control.name = "Notes";
+        try self.notes.setText("alpha beta\ngamma delta\nepsilon");
+        self.name = prism.TextInput.init();
+        self.name.control.name = "Name";
+        self.name.setText("ada");
+        self.secret = prism.TextInput.init();
+        self.secret.control.name = "Secret";
+        self.secret.mask = true;
+        self.secret.setText("hunter2");
+        self.kids = .{ &self.log.control, &self.notes.control, &self.name.control, &self.secret.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+        self.card = prism.Card.init("Text", &self.stack.control);
+        self.ring_items = .{ &self.notes.control, &self.name.control, &self.secret.control };
+        self.ring = prism.FocusRing.init(&self.ring_items);
+    }
+};
+
+test "uia text: a client reads a Console by line and word, moves a TextArea's caret and selection, and hears TextChanged and TextSelectionChanged; a password field has no text" {
+    var fx = UiaTextFixture{};
+    try fx.init();
+    var w = try Window.open("verify uia text", 640, 480);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        fx: *UiaTextFixture,
+        win: *Window,
+        sink: *UiaSink,
+        hwnd: HWND,
+        /// 0: nothing asked; 1: the worker asks the window's thread to print another line; 2: done.
+        req: std.atomic.Value(u32) = .init(0),
+
+        pub fn tick(self: *@This()) void {
+            if (self.req.load(.acquire) != 1) return;
+            self.fx.log.appendLine("later output");
+            self.win.sync();
+            self.req.store(2, .release);
+        }
+
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            var buf: [256]u8 = undefined;
+            var moved: i32 = 0;
+
+            // ── the Console: read-only, one Document of its scrollback, caret at the end ──
+            const log = try uiaMust(ui, top.?, "Log");
+            defer com.release(log);
+            const ltp = uiaPattern(com.IUIAutomationTextPattern, log, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ltp);
+            var supported: i32 = -1;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_SupportedTextSelection(ltp, &supported));
+            try testing.expectEqual(@as(i32, 0), supported); // none: a client cannot select in a scrollback
+            var ldoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_DocumentRange(ltp, &ldoc));
+            defer com.release(ldoc.?);
+            try testing.expectEqualStrings("build started\nbuild ok\nlast line\n", try uiaRangeText(ldoc.?, &buf));
+            var enc: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ldoc.?.vtbl.GetEnclosingElement(ldoc.?, &enc));
+            defer com.release(enc.?);
+            try testing.expectEqualStrings("Log", uiaName(enc.?, &buf));
+
+            // by line, forward and back; the empty line the caret sits on closes the document
+            const lr = try uiaCollapsed(ldoc.?);
+            defer com.release(lr);
+            try testing.expectEqual(com.S_OK, lr.vtbl.ExpandToEnclosingUnit(lr, uia_unit.line));
+            try testing.expectEqualStrings("build started\n", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, 1, &moved));
+            try testing.expectEqual(@as(i32, 1), moved);
+            try testing.expectEqualStrings("build ok\n", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, 9, &moved));
+            try testing.expectEqual(@as(i32, 2), moved);
+            try testing.expectEqualStrings("", try uiaRangeText(lr, &buf));
+            try testing.expectEqual(com.S_OK, lr.vtbl.Move(lr, uia_unit.line, -1, &moved));
+            try testing.expectEqualStrings("last line\n", try uiaRangeText(lr, &buf));
+
+            // by word, and by character
+            const wr = try uiaCollapsed(ldoc.?);
+            defer com.release(wr);
+            try testing.expectEqual(com.S_OK, wr.vtbl.ExpandToEnclosingUnit(wr, uia_unit.word));
+            try testing.expectEqualStrings("build ", try uiaRangeText(wr, &buf));
+            try testing.expectEqual(com.S_OK, wr.vtbl.Move(wr, uia_unit.word, 1, &moved));
+            try testing.expectEqualStrings("started\n", try uiaRangeText(wr, &buf));
+            try testing.expectEqual(com.S_OK, wr.vtbl.ExpandToEnclosingUnit(wr, uia_unit.character));
+            try testing.expectEqualStrings("s", try uiaRangeText(wr, &buf));
+
+            // endpoints compare and move; a clone compares equal
+            var cmp: i32 = -9;
+            var dup: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ldoc.?.vtbl.Clone(ldoc.?, &dup));
+            defer com.release(dup.?);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.Compare(dup.?, ldoc.?, &cmp));
+            try testing.expectEqual(@as(i32, 1), cmp);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.MoveEndpointByUnit(dup.?, 0, uia_unit.line, 1, &moved)); // Start by one line
+            try testing.expectEqualStrings("build ok\nlast line\n", try uiaRangeText(dup.?, &buf));
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.Compare(dup.?, ldoc.?, &cmp));
+            try testing.expectEqual(@as(i32, 0), cmp);
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.CompareEndpoints(dup.?, 0, ldoc.?, 0, &cmp));
+            try testing.expectEqual(@as(i32, 1), cmp); // its start is after the document's
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.CompareEndpoints(dup.?, 1, ldoc.?, 1, &cmp));
+            try testing.expectEqual(@as(i32, 0), cmp); // the same end
+
+            // geometry: boxes inside the element, one per line the range touches
+            var er: com.Rect = undefined;
+            try testing.expectEqual(com.S_OK, log.vtbl.get_CurrentBoundingRectangle(log, &er));
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, dup.?.vtbl.GetBoundingRectangles(dup.?, &rects));
+            var rv: [32]f64 = undefined;
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 8), got.len); // two lines, four numbers each
+            try testing.expect(got[0] >= @as(f64, @floatFromInt(er.left)) and got[1] >= @as(f64, @floatFromInt(er.top)));
+            try testing.expect(got[5] > got[1]); // the second line is lower
+            try testing.expect(got[2] > 0 and got[3] > 0);
+            // a point on the first line finds the first line (screen coordinates, as a magnifier or a mouse review asks)
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.RangeFromPoint(ltp, .{ .x = er.left + 2, .y = er.top + 2 }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.line));
+            try testing.expectEqualStrings("build started\n", try uiaRangeText(at.?, &buf));
+            // selecting in a read-only scrollback is refused, the caret is its end, and a visible range is the lines shown
+            try testing.expect(lr.vtbl.Select(lr) != com.S_OK);
+            var sel: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.GetSelection(ltp, &sel));
+            defer com.release(sel.?);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, sel.?.vtbl.get_Length(sel.?, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+            var vis: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ltp.vtbl.GetVisibleRanges(ltp, &vis));
+            defer com.release(vis.?);
+            try testing.expectEqual(com.S_OK, vis.?.vtbl.get_Length(vis.?, &n));
+            try testing.expectEqual(@as(i32, 1), n);
+
+            // ── listen, then the TextArea: caret and selection set from the client ──
+            try s.attachText(ui, top.?);
+            const notes = try uiaMust(ui, top.?, "Notes");
+            defer com.release(notes);
+            const ntp = uiaPattern(com.IUIAutomationTextPattern, notes, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ntp);
+            try testing.expectEqual(com.S_OK, ntp.vtbl.get_SupportedTextSelection(ntp, &supported));
+            try testing.expectEqual(@as(i32, 1), supported);
+            var ndoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ntp.vtbl.get_DocumentRange(ntp, &ndoc));
+            defer com.release(ndoc.?);
+            try testing.expectEqualStrings("alpha beta\ngamma delta\nepsilon", try uiaRangeText(ndoc.?, &buf));
+
+            const nr = try uiaCollapsed(ndoc.?);
+            defer com.release(nr);
+            try testing.expectEqual(com.S_OK, nr.vtbl.Move(nr, uia_unit.word, 1, &moved)); // "alpha " -> "beta\n"
+            try testing.expectEqualStrings("beta\n", try uiaRangeText(nr, &buf));
+            const before = s.count();
+            try testing.expectEqual(com.S_OK, nr.vtbl.Select(nr));
+            try testing.expectEqual(@as(usize, 6), self.fx.notes.selRange().?.lo); // the model's own selection
+            try testing.expectEqual(@as(usize, 11), self.fx.notes.selRange().?.hi);
+            try testing.expect(s.waitFor(.automation, uia_evt.text_selection_changed, "Notes") != null);
+            try testing.expect(s.count() > before);
+            try testing.expect(s.find(.automation, uia_evt.text_changed, "Notes") == null); // a selection is not a change of the text
+            var cur: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, ntp.vtbl.GetSelection(ntp, &cur));
+            defer com.release(cur.?);
+            var one: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, cur.?.vtbl.GetElement(cur.?, 0, &one));
+            defer com.release(one.?);
+            try testing.expectEqualStrings("beta\n", try uiaRangeText(one.?, &buf));
+
+            // the caret to the start of the next line: a collapsed selection
+            try testing.expectEqual(com.S_OK, nr.vtbl.Move(nr, uia_unit.line, 1, &moved)); // "gamma delta\n"
+            try testing.expectEqual(com.S_OK, nr.vtbl.MoveEndpointByRange(nr, 1, nr, 0));
+            try testing.expectEqual(com.S_OK, nr.vtbl.Select(nr));
+            try testing.expect(self.fx.notes.selRange() == null);
+            try testing.expectEqual(@as(usize, 11), self.fx.notes.ed.caret);
+
+            // ── a field: SetValue changes its text (TextChanged) and puts the caret at its end ──
+            const name = try uiaMust(ui, top.?, "Name");
+            defer com.release(name);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, name, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            try testing.expectEqual(com.S_OK, vp.vtbl.SetValue(vp, std.unicode.utf8ToUtf16LeStringLiteral("grace hopper")));
+            try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Name") != null);
+            const ttp = uiaPattern(com.IUIAutomationTextPattern, name, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(ttp);
+            var tdoc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, ttp.vtbl.get_DocumentRange(ttp, &tdoc));
+            defer com.release(tdoc.?);
+            try testing.expectEqualStrings("grace hopper", try uiaRangeText(tdoc.?, &buf));
+            try testing.expectEqual(com.S_OK, tdoc.?.vtbl.Select(tdoc.?));
+            try testing.expectEqual(@as(usize, 12), self.fx.name.ed.caret);
+            try testing.expectEqual(@as(?usize, 0), self.fx.name.ed.anchor);
+
+            // ── a password field has no Text pattern, and says so ──
+            const secret = try uiaMust(ui, top.?, "Secret");
+            defer com.release(secret);
+            try testing.expect(uiaPattern(com.IUIAutomationTextPattern, secret, uia_pat.text, &com.IID_IUIAutomationTextPattern) == null);
+            var pw: i32 = 0;
+            try testing.expectEqual(com.S_OK, secret.vtbl.get_CurrentIsPassword(secret, &pw));
+            try testing.expectEqual(@as(i32, 1), pw);
+
+            // ── the Console grows: TextChanged on it, and its range sees the new line ──
+            self.req.store(1, .release);
+            const end = GetTickCount64() + 5000;
+            while (self.req.load(.acquire) != 2 and GetTickCount64() < end) Sleep(5);
+            try testing.expectEqual(@as(u32, 2), self.req.load(.acquire));
+            try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Log") != null);
+            try testing.expect(s.find(.automation, uia_evt.text_selection_changed, "Log") == null); // a scrollback has no selection to move
+            var again: ?*com.IUIAutomationTextRange = null; // a range keeps its bytes (the old one is the old document); a fresh one sees the new line
+            try testing.expectEqual(com.S_OK, ltp.vtbl.get_DocumentRange(ltp, &again));
+            defer com.release(again.?);
+            try testing.expectEqualStrings("build started\nbuild ok\nlast line\nlater output\n", try uiaRangeText(again.?, &buf));
+        }
+    };
+    var job = Job{ .fx = &fx, .win = &w, .sink = &sink, .hwnd = isl.hwnd };
     try uiaOnWorker(&job);
 }
 
@@ -13213,7 +13498,7 @@ fn vWriteIn(dir: []const u8, name: []const u8, text: []const u8) void {
 }
 
 // The window `tools/nvda/win32-nvda-check.sh` reads with a portable NVDA (U4, 01M9V871W): an island (a Card with a button and a checkbox) beside a native
-// radio group in a GroupBox. Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
+// radio group in a GroupBox, and a Console of three lines in a Card of its own (read line by line, 01M9VPQDG). Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
 test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_DIR holds no stop file" {
     var dir_buf: [300]u8 = undefined;
     const dir = vEnv(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_NVDA_DIR"), &dir_buf) orelse return error.SkipZigTest;
@@ -13225,7 +13510,15 @@ test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_D
     var rkids = [_]*prism.Control{ &r0.control, &r1.control };
     var rstack = prism.StackPanel.init(&rkids);
     var gb = prism.GroupBox.init("Size", &rstack.control);
-    var kids = [_]*prism.Control{ &fx.card.control, &gb.control };
+    var log = prism.Console.init(); // read line by line through the Text pattern (01M9VPQDG)
+    log.control.name = "Log";
+    log.appendLine("build started");
+    log.appendLine("build ok");
+    log.appendLine("tests passed");
+    var lkids = [_]*prism.Control{&log.control};
+    var lstack = prism.StackPanel.init(&lkids);
+    var lcard = prism.Card.init("Output", &lstack.control);
+    var kids = [_]*prism.Control{ &fx.card.control, &gb.control, &lcard.control };
     var root = prism.StackPanel.init(&kids);
     var items = [_]*prism.Control{ &fx.save.control, &fx.remember.control };
     var ring = prism.FocusRing.init(&items);
