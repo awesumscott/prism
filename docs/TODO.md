@@ -14,19 +14,17 @@
   Hands-on checks of prism's desktop window (docs/desktop-host.md, "What each tier can prove" > Hands-on). Record each one as seen or not…
 - [ ] `01M8QSBED` prism web host: screen-reader validation of the accessibility mirror (NVDA, VoiceOver, TalkBack) — the hands-on list no harness reaches #prism #wasm #semantic #scott-testing
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
-- [ ] `01M9SXV0M` TableView, TreeView and List copy the selection on Ctrl+C themselves, on every host, with an app override #prism #feature
-  Owner decision 2026-12-14: copying belongs in the controls, not in each app. Today only examples/win32_checks_view.zig copies (it wraps the…
 - [ ] `01M9V1JDT` Mnemonics everywhere: labelled controls interpret & like menus on every host (stripped text, underline, Alt+letter), fixing Win32's divergent & handling #prism #feature #design
   Owner decision 2026-12-14: mnemonics everywhere. Today Win32 creates STATIC/BUTTON (label, button, checkbox, radio, group box;…
 - [ ] `01M9V1JDV` Style overrides: one shared fg/bg/elevation override on every control with one resolver (replaces 24 per-control fg fields and the contentInk+resolveColor two-step) #prism #api #design
   Found 2026-12-14 (owner-requested controls review). Per-instance style overrides are per-control fields, inconsistently: 24 controls carry…
-- [ ] `01M9VC1N0` Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups #prism #a11y #wasm
+- [c] <a id="01M9VC1N0Y20KTV87ED9DQWVNZ"></a>`01M9VC1N0` Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups #prism #a11y #wasm
   Follow-up from 01M9VBGEE (2026-12-14): prism now treats a radio group as one Tab stop with arrows moving and selecting inside it (FocusRing…
-- [ ] `01M9VDHAT` C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView) #prism #cabi
+- [c] <a id="01M9VDHATAVMK3F6Z7G6PF8D3Q"></a>`01M9VDHAT` C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView) #prism #cabi
   Found 2026-12-14 by the review-fix lane: List gained on_context(..., source, ctx) and requestContext(row, x, y, source) in Zig, but the C…
-- [ ] `01M9VDHZT` paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region) #prism #bug
+- [c] <a id="01M9VDHZTYCVKAGQ9T03SHR1Q4"></a>`01M9VDHZT` paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region) #prism #bug
   Found 2026-12-14 by the style review-fix lane (src/render/pixel_surface.zig paintNode). dispatch.paintsNative(node, theme) answers true…
-- [ ] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
+- [c] <a id="01M9V871C1CVCFV77272SRSJ3C"></a>`01M9V871C` M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers #prism
   Needs: S1 (shares `pixel_surface.zig`, `surface.zig`). Signature change (`paintIndicatorLabel`). Fulfils 01M9V1JDT. Design §2 "API".
 - [ ] <a id="01M9V871CYR90EW6R3H2B9CTFT"></a>`01M9V871CY` M2: The control mnemonic face, the router, and the Alt-chord step in every key router #prism
   Needs: M1. Signature change (`LoopKey.passed`: every `switch` on it; `Control.VTable` fields). Fulfils 01M9V1JDT. Design §2.
@@ -63,7 +61,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 ## Arc: copy, mnemonics, no-cascade style, system theme, Win32 dark mode, UIA, native mappings (design 2026-12-14)  (01M9V8716)
 \# Build tasks, in dependency order
 
-- [ ] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
+- [c] [`01M9V871C`](#01M9V871C1CVCFV77272SRSJ3C) M1: The mnemonic scanner moves to core with underline position, display, native text and label draw helpers
 - [ ] [`01M9V871CY`](#01M9V871CYR90EW6R3H2B9CTFT) M2: The control mnemonic face, the router, and the Alt-chord step in every key router
 - [ ] [`01M9V871D`](#01M9V871DV0MBVW6TPTBW8MN39) M3: Button, Checkbox, RadioButton take mnemonics; TextBlock opts in
 - [ ] [`01M9V871E`](#01M9V871EQJQQGZ0NPAWKD8SQP) M4: GroupBox, Expander, Accordion, TabControl and ToolBar take mnemonics
@@ -95,6 +93,9 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
   Needs: N1. New work.
 - [ ] `01M9V871Z` N4: Separator is a native etched STATIC on Win32 #prism
   Needs: N1. New work.
+- [c] [`01M9VC1N0`](#01M9VC1N0Y20KTV87ED9DQWVNZ) Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups
+- [c] [`01M9VDHAT`](#01M9VDHATAVMK3F6Z7G6PF8D3Q) C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView)
+- [c] [`01M9VDHZT`](#01M9VDHZTYCVKAGQ9T03SHR1Q4) paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
