@@ -468,6 +468,7 @@ pub fn build(b: *std.Build) !void {
     // their host-unit tests run on any host; win32.zig re-exports them. `prism` is whether the root imports the library (the
     // pure ones import nothing). Add one by appending here: a root left out of this table is a test file no leg reaches.
     const win32_host_roots = [_]struct { file: []const u8, prism: bool, wgz_input: bool = false }{
+        .{ .file = "win32_uia_map", .prism = true }, // UI Automation: role + kind to ControlType, patterns, properties, synthesized radio groups (U1, 01M9V871F)
         .{ .file = "win32_theme", .prism = true }, // colorToGdiRgb / themedButtonColors / themedItemColors
         .{ .file = "win32_tooltip", .prism = false }, // Tooltip TTM_*/TOOLINFOW helpers (01KXK2Q75)
         .{ .file = "win32_coords", .prism = true }, // host px / island px / island cells; click and owner-draw layout (01M28TC8H)

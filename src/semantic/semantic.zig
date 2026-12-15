@@ -27,6 +27,9 @@ pub const streamWellFormed = wire_sink.streamWellFormed; // consumer-side struct
 pub const SemanticMirror = @import("mirror_sink.zig").SemanticMirror;
 pub const mirror_sink = @import("mirror_sink.zig"); // the mirror stream's Reader and constants
 
+pub const node_table = @import("node_table.zig"); // the platform-free snapshot sink and its diff (UI Automation, design U1)
+pub const SemanticNodeTable = node_table.SemanticNodeTable;
+
 const a11y = @import("a11y_reader.zig");
 pub const A11yReader = a11y.A11yReader;
 pub const A11yEntry = a11y.Entry;
@@ -37,4 +40,5 @@ test {
     _ = wire_sink;
     _ = a11y;
     _ = mirror_sink;
+    _ = node_table;
 }
