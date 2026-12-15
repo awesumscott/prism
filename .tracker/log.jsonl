@@ -1654,3 +1654,5 @@
 {"op":"setState","id":"01M9VJ85YY3289EX9GSCC9CENT","state":"leased","holder":"lane-g3","ts":1797295594202}
 {"op":"setState","id":"01M9V871N39CM5WSYT64GBXKF8","state":"leased","holder":"lane-m6","ts":1797295612711}
 {"op":"setState","id":"01M9VJ8606QKKTCNN5PAKQDNQQ","state":"leased","holder":"lane-g4","ts":1797295702532}
+{"op":"appendBody","id":"01M9V871JFQQ32R6K7GVM89JCP","text":"From S2 (2026-12-14): PixelPainter.sunkenField / raisedPanel take no elevation yet; their callers (TextInput, TextArea, ComboBox, NumericUpDown, DatePicker, TimePicker, Tooltip, Popup, ContextMenu, StatusBar, CompletionPopup, List, TableView, TreeView) do not read style.elevation. S3 gives both an elevation parameter (Style.elevationOr at each call site, default unchanged) for the controls in its batch and S4 finishes the rest; docs/rendering-projections.md 'Style overrides' lists which honour elevation. Also combo_box.zig ~477's test sets cb.fg: migrate it with ComboBox.","ts":1797295736670}
+{"op":"setState","id":"01M9V871JFQQ32R6K7GVM89JCP","state":"leased","holder":"lane-s3","ts":1797295741103}

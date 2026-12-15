@@ -38,7 +38,7 @@
   Needs: S1, C1, M4, 01M9V1JDS merged. Fulfils 01M9V1JDV. Design §1 "No cascade".
 - [c] <a id="01M9V871HF4VZKK4CWRXM3V7BC"></a>`01M9V871H` S2: Per-control fg and elevation fields become style, batch 1 #prism
   Needs: S1, M4. Fulfils 01M9V1JDV.
-- [ ] <a id="01M9V871JFQQ32R6K7GVM89JCP"></a>`01M9V871J` S3: fg fields become style, batch 2 #prism
+- [c] <a id="01M9V871JFQQ32R6K7GVM89JCP"></a>`01M9V871J` S3: fg fields become style, batch 2 #prism
   Needs: S2. Fulfils 01M9V1JDV.
 - [ ] <a id="01M9V871KANGYC345HT2WCS8W9"></a>`01M9V871K` S4: fg fields become style, batch 3; Theme.contentInk deleted #prism
   Needs: S3. Fulfils 01M9V1JDV.
@@ -78,7 +78,7 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9V871F`](#01M9V871FPEF5GAFXQRB22N4R7) U1: A platform-free snapshot of the semantic projection, its diff, and the UIA mapping table
 - [c] [`01M9V871G`](#01M9V871GH0ZTB86PGPJWW4K78) S1c: Part style targets on List, TableView, TreeView and TabControl
 - [c] [`01M9V871H`](#01M9V871HF4VZKK4CWRXM3V7BC) S2: Per-control fg and elevation fields become style, batch 1
-- [ ] [`01M9V871J`](#01M9V871JFQQ32R6K7GVM89JCP) S3: fg fields become style, batch 2
+- [c] [`01M9V871J`](#01M9V871JFQQ32R6K7GVM89JCP) S3: fg fields become style, batch 2
 - [ ] [`01M9V871K`](#01M9V871KANGYC345HT2WCS8W9) S4: fg fields become style, batch 3; Theme.contentInk deleted
 - [ ] [`01M9V871M`](#01M9V871M5VFK3EKRFT2ENND33) M5: Win32 native mnemonics: canonical text to USER32 and Alt+letter from the pump
 - [c] [`01M9V871N`](#01M9V871N39CM5WSYT64GBXKF8) M6: Desktop and web mnemonics; the mirror's aria-keyshortcuts
