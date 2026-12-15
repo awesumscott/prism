@@ -335,6 +335,8 @@ pub const Theme = struct {
     /// themes leave this null; a "native" theme sets it to a `PixelMetrics` value. The dual-mode
     /// invariant: the CELL token fields above are UNCHANGED by the presence or absence of `pixel`.
     pixel: ?PixelMetrics = null,
+    /// What a native target's own controls are told beside the colours (`NativeHints`). Cell and prism-drawn renders ignore it.
+    native_hints: NativeHints = .{},
 
     /// Which cues a content ink answers to; see `ink`.
     pub const InkCue = struct { lit: bool = false, hovered: bool = false };
@@ -345,6 +347,28 @@ pub const Theme = struct {
         if (cue.lit) return self.accent;
         if (cue.hovered) return self.hover;
         return self.fg;
+    }
+
+    /// True when a role is a host colour (a `sys_*` member): the theme is the system theme, or a copy of it adjusted. `.default`
+    /// alone does not make it so: under any other theme it keeps its palette meaning.
+    pub fn isSystem(self: *const Theme) bool {
+        inline for (@typeInfo(ColorToken).@"enum".field_names) |tok_name| {
+            if (@backingInt(@field(self, tok_name)) > @backingInt(Color.white)) return true;
+        }
+        return false;
+    }
+
+    /// Light or dark: `native_hints.scheme` when the author fixed it, else dark when `bg` is darker than `fg` (luminance of the
+    /// default palette, `.default` as background black and as foreground light grey). A system theme (`isSystem`) names no
+    /// palette colour to measure: it is `.light` here, and the host's own report (`SystemColors.scheme`) says which it is.
+    pub fn scheme(self: *const Theme) Scheme {
+        switch (self.native_hints.scheme) {
+            .light => return .light,
+            .dark => return .dark,
+            .auto => {},
+        }
+        if (self.isSystem()) return .light;
+        return if (ansiLuma(self.bg, true) < ansiLuma(self.fg, false)) .dark else .light;
     }
 
     /// Resolve a semantic color token to a concrete `Color`. Controls call this during render so the
@@ -411,6 +435,33 @@ pub const default = Theme{
 
 /// Light or dark: the one scheme fact a host reports beside its colours.
 pub const Scheme = enum { light, dark };
+
+/// What a native target's own controls are asked beside a theme's colours: the one thing a toolkit asks that a universal theme does
+/// not state outright (a theme's colours are applied where the target allows; nothing else here has a native lever to map to).
+pub const NativeHints = struct {
+    /// Which of a platform's own light and dark looks its native controls take. `.auto`: dark when `bg` is darker than `fg`
+    /// (`Theme.scheme`).
+    scheme: enum { auto, light, dark } = .auto,
+};
+
+/// A palette colour's luminance in 0..255000 (Rec. 601 weights) through the eight-colour default palette the cell look rasterizes with
+/// (`framebuffer.default_palette`, pinned by a test in `win32_theme.zig`). `.default` is the background black or the foreground grey.
+fn ansiLuma(c: Color, is_bg: bool) u32 {
+    const rgb: u32 = switch (c) {
+        .default => if (is_bg) 0x000000 else 0xAAAAAA,
+        .black => 0x000000,
+        .red => 0xAA0000,
+        .green => 0x00AA00,
+        .yellow => 0xAA5500,
+        .blue => 0x0000AA,
+        .magenta => 0xAA00AA,
+        .cyan => 0x00AAAA,
+        .white => 0xAAAAAA,
+        // A host colour is not in the palette; the system theme never gets here (`scheme` answers it first).
+        else => if (is_bg) 0x000000 else 0xAAAAAA,
+    };
+    return 299 * ((rgb >> 16) & 0xFF) + 587 * ((rgb >> 8) & 0xFF) + 114 * (rgb & 0xFF);
+}
 
 /// What a host reports as its own colours, `0x00RRGGBB`: the values the `sys_*` cell colours (and `.default`, under
 /// `system`) resolve to. The host owns one and rewrites it in place; the surface holds a pointer and is told with
@@ -873,4 +924,29 @@ test "fillBackground: paints a region in the theme's bg token (the bg consumer)"
     try testing.expectEqual(Color.blue, s.at(2, 1).bg);
     try testing.expectEqual(Color.default, s.at(0, 0).bg); // outside ⇒ untouched (blank default)
     try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), " ")); // a blank cell on the bg
+}
+
+test "Theme.scheme: auto follows bg against fg for each preset, and both overrides win" {
+    try testing.expectEqual(Scheme.dark, default.scheme()); // green on black
+    try testing.expectEqual(Scheme.dark, high_contrast.scheme()); // white on black
+    try testing.expectEqual(Scheme.light, light.scheme());
+    try testing.expectEqual(Scheme.light, classic.scheme());
+    try testing.expectEqual(Scheme.light, native.scheme());
+    // The system theme names no palette colour: the host's own report says dark or light, so the theme says light.
+    try testing.expectEqual(Scheme.light, system.scheme());
+    try testing.expectEqual(Scheme.light, system_native.scheme());
+    var forced_light = default;
+    forced_light.native_hints.scheme = .light;
+    try testing.expectEqual(Scheme.light, forced_light.scheme());
+    var forced_dark = light;
+    forced_dark.native_hints.scheme = .dark;
+    try testing.expectEqual(Scheme.dark, forced_dark.scheme());
+    var sys_dark = system;
+    sys_dark.native_hints.scheme = .dark;
+    try testing.expectEqual(Scheme.dark, sys_dark.scheme());
+    // Equal luminance is light; a copy of a preset with `.default` roles keeps its palette meaning (not a system theme).
+    var flat = light;
+    flat.fg = light.bg;
+    try testing.expectEqual(Scheme.light, flat.scheme());
+    try testing.expect(!default.isSystem() and system.isSystem() and system_native.isSystem());
 }
