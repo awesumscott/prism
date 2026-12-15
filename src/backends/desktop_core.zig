@@ -5,6 +5,7 @@
 //! done) is here, so it is host-tested against a recording `Shell` on every platform.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const prism = @import("prism");
 
 const PixelSession = prism.PixelSession;
@@ -193,6 +194,24 @@ fn ctrlLetter(key: Key, char: u21) ?Key {
     return if (@backingInt(key) <= @backingInt(Key.z)) key else null;
 }
 
+/// The letter or digit key an Alt chord names, keyed by the layout's character as `ctrlLetter` is: AZERTY's A key is
+/// `q`'s physical key and chords as `a`. A printable ASCII character that is neither letter nor digit names none, and
+/// a non-ASCII one is text on Apple (Option's composed character) and the physical key elsewhere (a non-Latin layout); with no character (none, a control
+/// code) the physical letter or digit key counts. A non-ASCII character counts the same way unless `apple`.
+fn altKey(key: Key, char: u21, apple: bool) ?Key {
+    comptime std.debug.assert(@backingInt(Key.digit9) - @backingInt(Key.digit0) == 9);
+    // Option's composed character is text on Apple; elsewhere Alt composes nothing, so a non-ASCII character is a non-Latin
+    // layout's (Cyrillic, Greek) and the physical letter or digit key names the Latin mnemonic.
+    if (char > 0x7E and apple) return null;
+    if (char >= 0x20 and char <= 0x7E) {
+        if (ctrlLetter(key, char)) |letter| return letter;
+        if (char >= '0' and char <= '9') return @fromBackingInt(@intCast(@backingInt(Key.digit0) + @as(u8, @intCast(char - '0'))));
+        return null;
+    }
+    const k = @backingInt(key);
+    return if (k <= @backingInt(Key.z) or (k >= @backingInt(Key.digit0) and k <= @backingInt(Key.digit9))) key else null;
+}
+
 /// The `Keystroke` for one unconsumed key `down` or `repeat`, or null when it has none. A key without a legend
 /// is a named key and translates as a chord with its modifiers, in a text field too (Enter, Tab, Escape,
 /// Backspace, the arrows, Home/End, PgUp/PgDn, Insert, Delete, F1..F12, the Menu key; `numpad_enter` is
@@ -200,17 +219,26 @@ fn ctrlLetter(key: Key, char: u21) ?Key {
 /// Anything else is text: the platform's `char` when it reported a text scalar, else the key's US legend; but
 /// not while a text control is focused (`text_focused`), where text enters once, as committed text, and not
 /// under Ctrl or Meta, which make a chord rather than text (AltGr reads as Ctrl+Alt and keeps the
-/// character the platform reported). Alt with an ASCII letter is a chord too, one this host declines, as the
-/// page does (`translateKey`); any other Alt character (macOS Option's composed one) is text.
+/// character the platform reported). Alt (with or without Shift) and no Ctrl or Meta, with an ASCII letter or digit
+/// (`altKey`), is a chord, in a text field too: the mnemonic router's access key. A non-ASCII Alt character is the physical
+/// key's chord on a non-Apple host (a Cyrillic or Greek layout reaches the Latin mnemonic) and text on macOS (Option's
+/// composed one); any other Alt character is text.
 pub fn translate(key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
+    return translateFor(builtin.os.tag == .macos, key, mods, char, text_focused);
+}
+
+/// `translate` for a platform: `apple` is where Option composes text (macOS), known to the host from its build target.
+pub fn translateFor(apple: bool, key: Key, mods: Mods, char: u21, text_focused: bool) ?Keystroke {
     const m = key_map.get(key);
     if (m.plain == 0) return Keystroke.fromKey(key, mods);
     if (mods.eql(.{ .ctrl = true })) {
         if (ctrlLetter(key, char)) |letter| return Keystroke.with(letter, mods);
     }
+    if (mods.alt and !mods.ctrl and !mods.meta) {
+        if (altKey(key, char, apple)) |k| return Keystroke.with(k, mods);
+    }
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;
-    if (mods.alt and !mods.ctrl and char <= 0x7F and std.ascii.isAlphabetic(@intCast(char))) return null;
     if (prism.isTextScalar(char)) return .{ .text = char };
     if (mods.ctrl or mods.alt) return null;
     const legend = if (mods.shift) m.shifted else m.plain;
@@ -830,7 +858,7 @@ test "translate: named keys are chords, characters follow the reported one then 
     try testing.expectEqual(@as(?Keystroke, Keystroke.char('7')), translate(.numpad7, none, 0, false));
     try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xE9)), translate(.semicolon, none, 0xE9, false));
     try testing.expectEqual(@as(?Keystroke, null), translate(.a, none, 'a', true));
-    try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .alt = true }, 0, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, .{ .alt = true })), translate(.a, .{ .alt = true }, 0, false));
     try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .meta = true }, 'a', false));
     try testing.expectEqual(@as(?Keystroke, Keystroke.char('@')), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr
     try testing.expectEqual(@as(?Keystroke, null), translate(.shift_left, none, 0, false));
@@ -858,7 +886,7 @@ test "translate: every case of the shared key table (key_cases.json, also run th
     const web_core = @import("web_core.zig"); // only for the page's key codes
     const Case = struct {
         name: []const u8,
-        host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool },
+        host: struct { key: []const u8, mods: []const u8, char: u21, text_focused: bool, apple: bool = false },
         /// A reason the host deliberately produces nothing where the page produces `expect`.
         host_declines: ?[]const u8 = null,
         expect: ?struct { text: ?u21 = null, chord: ?[]const u8 = null, dom: ?[]const u8 = null, mods: []const u8 = "", context: ?bool = null },
@@ -869,7 +897,7 @@ test "translate: every case of the shared key table (key_cases.json, also run th
     for (parsed.value.cases) |c| {
         errdefer std.debug.print("key_cases.json: case \"{s}\"\n", .{c.name});
         const key = std.meta.stringToEnum(Key, c.host.key) orelse return error.UnknownKeyName;
-        const got = translate(key, modsOf(c.host.mods), c.host.char, c.host.text_focused);
+        const got = translateFor(c.host.apple, key, modsOf(c.host.mods), c.host.char, c.host.text_focused);
         const e = c.expect orelse {
             try testing.expectEqual(@as(?Keystroke, null), got);
             continue;
@@ -954,4 +982,25 @@ test "key_map: a key is named or a character, never both, and every letter and d
         if (m.plain != 0) try testing.expect(m.shifted != 0);
     }
     inline for (.{ .a, .m, .z, .digit0, .digit9, .space, .numpad0, .slash }) |k| try testing.expect(key_map.get(k).plain != 0);
+}
+
+test "translate: Alt (+Shift) with an ASCII letter or digit is the chord, keyed by the layout's character; AltGr and Option stay text" {
+    const alt = Mods{ .alt = true };
+    const alt_shift = Mods{ .alt = true, .shift = true };
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translate(.a, alt, 'a', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt_shift)), translate(.a, alt_shift, 'A', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translate(.a, alt, 'a', true)); // in a text field too
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translate(.q, alt, 'a', false)); // AZERTY: the A character sits on the physical Q key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.s, alt)), translate(.semicolon, alt, 's', false)); // Dvorak
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.digit7, alt)), translate(.digit7, alt, '7', false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.digit1, alt)), translate(.digit1, alt, 0, false)); // no character: the physical key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translate(.a, alt, 0, false)); // no character: the physical key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('&')), translate(.digit1, alt, '&', false)); // AZERTY's unshifted 1 key types '&': no chord
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char('@')), translate(.q, .{ .ctrl = true, .alt = true }, '@', false)); // AltGr is text
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0xE5)), translateFor(true, .a, alt, 0xE5, false)); // macOS Option+a
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt)), translateFor(false, .a, alt, 0x444, false)); // Cyrillic ф on the A key
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.a, alt_shift)), translateFor(false, .a, alt_shift, 0x424, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.with(.digit3, alt)), translateFor(false, .digit3, alt, 0x3B3, false));
+    try testing.expectEqual(@as(?Keystroke, Keystroke.char(0x444)), translateFor(true, .a, alt, 0x444, false)); // Apple: text
+    try testing.expectEqual(@as(?Keystroke, null), translate(.a, .{ .alt = true, .meta = true }, 'a', false));
 }
