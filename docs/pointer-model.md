@@ -151,6 +151,7 @@ per-instance hooks on `Control`.**
      is `scroll_cursor.wheelRows` over the top anchored line (a page is the rows less two; a partial row is consumed
      unless the view is at that end). A scrolled-up Console is anchored: each committed line raises `scroll_up`, so the
      same lines stay on screen.
+   - `TextInput` (prism-drawn): a primary `down` puts the caret at the nearest cluster boundary through the horizontal view (Shift extends the selection) and takes capture; `move` extends it, and past the left or right edge steps the caret one cluster per event, which scrolls the view (no timer: the pointer keeps moving to keep scrolling); `up` releases. View state, so no cap.
    - `Slider`, `ScrollBar`: `down` sets the value from the position (a ScrollBar's arrows step), `move` drags
      it. A control that offers `set_value` in its `actions` needs that cap held (`Control.verbHeld`); one
      that does not offer it has nothing to gate. A Slider's or NumericUpDown's keys (`RangeValue.stepKey`) pass the same gate, with the caps in `invoke_caps`; a denied key is still consumed (focus does not move), and win32's native trackbar and spinner input is gated the same way and restored to the model's value.

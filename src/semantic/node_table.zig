@@ -88,6 +88,8 @@ pub const Node = struct {
     anchor: u32 = 0,
     /// The first visible row's offset (a row start of `rows`).
     view: u32 = 0,
+    /// The byte offset a one-row text is drawn from, sideways (`SemanticCaret.hview`); null for text that is not scrolled that way.
+    hview: ?u32 = null,
     /// How many lines (rows) are drawn from `view`; null for as many as the rect holds (`SemanticCaret.view_rows`).
     view_rows: ?u32 = null,
     /// The screen row the last line is drawn on, apart from `view_rows` (a Repl's input row); null for none (`SemanticCaret.tail_row`).
@@ -362,6 +364,7 @@ pub const SemanticNodeTable = struct {
             node.caret = @intCast(@min(c.caret, vlen));
             node.anchor = @intCast(@min(c.anchor, vlen));
             node.view = @intCast(@min(c.view, vlen));
+            node.hview = if (c.hview) |v| @intCast(@min(v, vlen)) else null;
             node.view_rows = if (c.view_rows) |v| @intCast(@min(v, std.math.maxInt(u32))) else null;
             node.tail_row = if (c.tail_row) |v| @intCast(@min(v, std.math.maxInt(u32))) else null;
             node.text_caret = c.live or n.vtable.semanticSelect != null;

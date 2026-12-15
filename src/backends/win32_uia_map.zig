@@ -1238,6 +1238,52 @@ test "uia text: a control with text and no scroll hook is done when the range st
     try testing.expectEqual(act_mod.ScrollPlan.act, act_mod.scrollPlan(true, false));
 }
 
+test "uia text: a TextInput scrolled sideways publishes its view, the visible range and shown follow it, and ScrollIntoView scrolls it" {
+    const act_mod = @import("win32_uia_act.zig");
+    const txt_mod = @import("win32_uia_text.zig");
+    var ti = controls.TextInput.init();
+    ti.setText("abcdefghijklmno");
+    _ = ti.control.measure(.{ .w = 10, .h = 1 }, prism.layout.cell);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var kids = [_]*Control{&ti.control};
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    var n = t.get(t.find(@intFromPtr(&ti.control)).?);
+    try testing.expect(n.text and n.text_scroll);
+    try testing.expectEqual(@as(?u32, 6), n.hview); // the caret is at the end, so the view starts six in
+    const frame = txt_mod.Frame{ .x = 0, .y = 0, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = n.view, .hview = if (n.hview) |v| v else null };
+    const d = txt_mod.Doc{ .t = n.value };
+    var sp: [2]txt_mod.Span = undefined;
+    _ = txt_mod.visibleSpans(d, frame, &sp);
+    try testing.expectEqualStrings("ghijklmno", n.value[sp[0].start..sp[0].end]);
+    try testing.expect(!txt_mod.isShown(d, frame, 2)); // 'c' is scrolled off the left
+    try testing.expect(txt_mod.isShown(d, frame, 14));
+    // ScrollIntoView on the start of the text: the plan is to ask the control, which puts it at the left edge
+    try testing.expectEqual(act_mod.ScrollPlan.act, act_mod.scrollPlan(n.text_scroll, txt_mod.isShown(d, frame, 0)));
+    try testing.expectEqual(act_mod.Outcome.done, act_mod.scrollText(.{ .control = &ti.control }, 0, true, .{}));
+    var t2 = Table.init(testing.allocator);
+    defer t2.deinit();
+    try build(&t2, &root.control, &.{});
+    n = t2.get(t2.find(@intFromPtr(&ti.control)).?);
+    try testing.expectEqual(@as(?u32, 0), n.hview);
+    const f2 = txt_mod.Frame{ .x = 0, .y = 0, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = n.view, .hview = if (n.hview) |v| v else null };
+    _ = txt_mod.visibleSpans(d, f2, &sp);
+    try testing.expectEqualStrings("abcdefghij", n.value[sp[0].start..sp[0].end]);
+    try testing.expect(txt_mod.isShown(d, f2, 0) and !txt_mod.isShown(d, f2, 12));
+    // a password field is no text node, so its view is not published
+    var secret = controls.TextInput.init();
+    secret.mask = true;
+    secret.setText("hunter2-hunter2");
+    var kids2 = [_]*Control{&secret.control};
+    var root2 = controls.StackPanel.init(&kids2);
+    var t3 = Table.init(testing.allocator);
+    defer t3.deinit();
+    try build(&t3, &root2.control, &.{});
+    try testing.expectEqual(@as(?u32, null), t3.get(t3.find(@intFromPtr(&secret.control)).?).hview);
+}
+
 test "uia text: a Repl's input caret moving raises TextSelectionChanged and reports one selection; a Console's does not; the node places the input row" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

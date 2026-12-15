@@ -272,6 +272,113 @@ pub fn caretAdvance(m: anytype, bytes: []const u8, off: usize, d: Deco) u16 {
     return @intCast(@min(w, std.math.maxInt(u16)));
 }
 
+// ── horizontal view ───────────────────────────────────────────────────────────────────────────────
+
+/// The start of the cluster of `bytes` that holds `p` (`bytes.len` for `p` at or past the end).
+pub fn floorCluster(bytes: []const u8, p: usize) usize {
+    if (p >= bytes.len) return bytes.len;
+    var it = text_mod.GraphemeIterator.init(bytes);
+    var at: usize = 0;
+    while (it.next()) |cl| {
+        if (p < at + cl.bytes.len) return at;
+        at += cl.bytes.len;
+    }
+    return bytes.len;
+}
+
+/// Where a one-row field's text starts being drawn, as a cluster start in `bytes` (the whole text), so the caret stays in `avail` units
+/// of room (`m` measures: cells or pixels). `prev` is where the view was; it moves only as far as needed:
+/// - `follow`: the caret (`d.caret`, and the IME cursor in `d.preedit`) is inside the view with its own cell free at the right, and a
+///   margin of text around it where there is text to show (right of it too only while some follows);
+/// - always: a view never starts later than the point where everything from there on fits, so deleting pulls the text back from the left
+///   rather than leave the room empty.
+/// `follow` false is a view somebody scrolled (`firstEndingAt`, `VTable.semanticScroll`): the caret may sit outside it.
+pub fn fitFirst(m: anytype, bytes: []const u8, d: Deco, prev: usize, avail: u32, follow: bool) usize {
+    const rel = caretRel(bytes, 0, d) orelse bytes.len;
+    const cw: u32 = pieceWidth(m, "|", false);
+    const pre_before: u32 = if (d.preedit.len > 0 and d.pre_cur != null) pieceWidth(m, d.preedit[0..preSplit(d)[0]], d.mask) else 0;
+    const pre_total: u32 = if (d.preedit.len > 0) pieceWidth(m, d.preedit, d.mask) else 0;
+    var w_rel: u32 = 0;
+    var w_end: u32 = 0;
+    {
+        var it = text_mod.GraphemeIterator.init(bytes);
+        var at: usize = 0;
+        while (it.next()) |cl| : (at += cl.bytes.len) {
+            const w = pieceWidth(m, cl.bytes, d.mask);
+            if (at < rel) w_rel += w else w_end += w;
+        }
+    }
+    const unit: u32 = pieceWidth(m, "0", false);
+    const margin: u32 = @min(2 * unit, (avail -| cw) / 4);
+    const m_right: u32 = @min(margin, w_end);
+    const prev_s = floorCluster(bytes, @min(prev, bytes.len));
+    var lo: usize = rel; // the first start that shows the caret with its margin
+    var lo_set = false;
+    var hi_left: usize = 0; // the last start (up to the caret) that keeps the left margin
+    var p_fit: usize = bytes.len; // the first start from which everything fits
+    var fit_set = false;
+    var left: u32 = 0;
+    var it = text_mod.GraphemeIterator.init(bytes);
+    var at: usize = 0;
+    while (true) {
+        const cl = it.next();
+        if (at <= rel) {
+            const to_caret = w_rel - left;
+            if (!lo_set and to_caret + pre_before + cw + m_right <= avail) {
+                lo = at;
+                lo_set = true;
+            }
+            if (to_caret >= margin) hi_left = at;
+        }
+        if (!fit_set and (w_rel + w_end - left) + pre_total + cw <= avail) {
+            p_fit = at;
+            fit_set = true;
+        }
+        const c = cl orelse break;
+        left += pieceWidth(m, c.bytes, d.mask);
+        at += c.bytes.len;
+    }
+    if (!follow) return @min(prev_s, p_fit);
+    const hi = @min(rel, @min(hi_left, p_fit));
+    return @max(lo, @min(prev_s, hi));
+}
+
+/// The first start of `bytes` from which the cluster ending at `end` (its end, a cluster boundary) is inside `avail`: a view whose last
+/// shown cluster is that one. 0 when all of it fits.
+pub fn firstEndingAt(m: anytype, bytes: []const u8, mask: bool, end: usize, avail: u32) usize {
+    var w_total: u32 = 0;
+    var it = text_mod.GraphemeIterator.init(bytes[0..@min(end, bytes.len)]);
+    while (it.next()) |cl| w_total += pieceWidth(m, cl.bytes, mask);
+    var left: u32 = 0;
+    var at: usize = 0;
+    it = text_mod.GraphemeIterator.init(bytes[0..@min(end, bytes.len)]);
+    while (it.next()) |cl| {
+        if (w_total - left <= avail) return at;
+        left += pieceWidth(m, cl.bytes, mask);
+        at += cl.bytes.len;
+    }
+    return at;
+}
+
+/// The offset of the cluster boundary nearest the point `x` (`m` units from the left of the drawn text), for text drawn from `first` with
+/// `d`'s caret glyph in it (the clusters from the caret on are a caret's width to the right of where they would be); `first` itself for a
+/// point left of it, the end for one past the text.
+pub fn offsetAtX(m: anytype, bytes: []const u8, first: usize, d: Deco, x: i32) usize {
+    const caret_rel = caretRel(bytes, 0, d);
+    const shift: u32 = if (d.sel == null and d.preedit.len == 0 and caret_rel != null) pieceWidth(m, "|", false) else 0;
+    var it = text_mod.GraphemeIterator.init(bytes[@min(first, bytes.len)..]);
+    var at: usize = @min(first, bytes.len);
+    var acc: i64 = 0;
+    while (it.next()) |cl| {
+        const w: i64 = pieceWidth(m, cl.bytes, d.mask);
+        const start: i64 = acc + (if (caret_rel != null and at >= caret_rel.?) @as(i64, shift) else 0);
+        if (2 * @as(i64, x) < 2 * start + w) return at;
+        acc += w;
+        at += cl.bytes.len;
+    }
+    return bytes.len;
+}
+
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;

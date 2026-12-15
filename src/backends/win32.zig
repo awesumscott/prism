@@ -15029,6 +15029,107 @@ test "uia text: a client reads a wrapped TextArea by screen row, and ScrollIntoV
     try uiaOnWorker(&job);
 }
 
+test "uia text: a client reads a TextInput drawn narrower than its text: the visible range follows the caret, Select and ScrollIntoView move it, and a point finds the character under it" {
+    var field = prism.TextInput.init();
+    field.control.name = "Long";
+    const long = "0123456789abcdefghijklmnopqrstuvwxyz";
+    field.setText(long);
+    var ring_items = [_]*prism.Control{&field.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    var w = try Window.open("verify uia hscroll", 520, 200);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var inner = [_]*prism.Control{&field.control};
+    const cols = [_]prism.Track{.{ .fixed = 14 }}; // fourteen columns for thirty-six characters
+    const rows = [_]prism.Track{.{ .fixed = 1 }};
+    const place = [_]prism.GridPos{.{}};
+    var grid = try prism.Grid.init(&cols, &rows, &inner, &place);
+    var card = prism.Card.init("Sideways", &grid.control);
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &ring);
+    const Job = struct {
+        hwnd: HWND,
+
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            var buf: [256]u8 = undefined;
+            var moved: i32 = 0;
+            const el = try uiaMust(ui, top.?, "Long");
+            defer com.release(el);
+            const tp = uiaPattern(com.IUIAutomationTextPattern, el, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
+            defer com.release(tp);
+            var doc: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &doc));
+            defer com.release(doc.?);
+            try testing.expectEqualStrings(long, try uiaRangeText(doc.?, &buf));
+
+            // the caret is at the end, so the tail is what is drawn: the visible range is the end of the text, not all of it
+            const tail = try std.testing.allocator.dupe(u8, try uiaVisibleText(tp, &buf));
+            defer std.testing.allocator.free(tail);
+            try testing.expect(tail.len > 0 and tail.len < long.len);
+            try testing.expect(std.mem.endsWith(u8, long, tail));
+
+            // the start of the text is scrolled off: it has no box; the end has one
+            const home = try uiaCollapsed(doc.?);
+            defer com.release(home);
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, home.vtbl.GetBoundingRectangles(home, &rects));
+            var rv: [32]f64 = undefined;
+            try testing.expectEqual(@as(usize, 0), com.takeDoubles(rects.?, &rv).len);
+
+            // ScrollIntoView on the start: the visible range now begins the text
+            try testing.expectEqual(com.S_OK, home.vtbl.ScrollIntoView(home, 1));
+            vPump(100);
+            const head = try std.testing.allocator.dupe(u8, try uiaVisibleText(tp, &buf));
+            defer std.testing.allocator.free(head);
+            try testing.expect(head.len > 0 and head.len < long.len);
+            try testing.expect(std.mem.startsWith(u8, long, head));
+            try testing.expect(!std.mem.eql(u8, head, tail));
+            try testing.expectEqual(com.S_OK, home.vtbl.GetBoundingRectangles(home, &rects));
+            try testing.expectEqual(@as(usize, 4), com.takeDoubles(rects.?, &rv).len); // now it has its box
+
+            // a point on a character finds it: the third character is at the box of the range [2, 3)
+            const third = try uiaCollapsed(doc.?);
+            defer com.release(third);
+            try testing.expectEqual(com.S_OK, third.vtbl.Move(third, uia_unit.character, 2, &moved));
+            try testing.expectEqual(com.S_OK, third.vtbl.ExpandToEnclosingUnit(third, uia_unit.character));
+            try testing.expectEqualStrings("2", try uiaRangeText(third, &buf));
+            try testing.expectEqual(com.S_OK, third.vtbl.GetBoundingRectangles(third, &rects));
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 4), got.len);
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.RangeFromPoint(tp, .{ .x = @as(i32, @intFromFloat(got[0] + got[2] / 2)), .y = @as(i32, @intFromFloat(got[1] + got[3] / 2)) }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.character));
+            try testing.expectEqualStrings("2", try uiaRangeText(at.?, &buf));
+
+            // ScrollIntoView on the end at the right edge, then Select at the start: moving the caret brings the view back
+            const end = try uiaCollapsed(doc.?);
+            defer com.release(end);
+            try testing.expectEqual(com.S_OK, end.vtbl.MoveEndpointByUnit(end, 1, uia_unit.document, 1, &moved)); // End to the document's end
+            try testing.expectEqual(com.S_OK, end.vtbl.MoveEndpointByRange(end, 0, end, 1)); // Start to End: collapsed at the end
+            try testing.expectEqual(com.S_OK, end.vtbl.ScrollIntoView(end, 0));
+            vPump(100);
+            try testing.expect(std.mem.endsWith(u8, try uiaVisibleText(tp, &buf), "z"));
+            try testing.expectEqual(com.S_OK, home.vtbl.Select(home));
+            vPump(100);
+            try testing.expect(std.mem.startsWith(u8, try uiaVisibleText(tp, &buf), "0123456789"));
+            try testing.expectEqual(com.S_OK, end.vtbl.Select(end));
+            vPump(100);
+            try testing.expect(std.mem.endsWith(u8, try uiaVisibleText(tp, &buf), "z"));
+        }
+    };
+    var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
 test "uia text: a client follows a Repl's typing and reads its geometry: the input row has its box and a point, the undrawn partial line none, and ScrollIntoView scrolls a Repl and a Console" {
     var shell = prism.Repl.init();
     shell.control.name = "Shell";

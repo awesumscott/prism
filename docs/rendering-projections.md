@@ -174,6 +174,7 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   control is an unmasked TextInput or TextArea or has `semanticText` (a Console, a Repl); a masked field offers no Text pattern (its Value is the
   stars). The text is the node's own `value`, with the caret, selection anchor and where it is drawn (`VTable.semanticCaret`, byte offsets: `view`, the first drawn
   row; `view_rows`, how many lines are drawn from it, one screen row each from the top; `tail_row`, the screen row the LAST line is drawn on besides;
+  `hview`, the byte a one-row field (a prism-drawn TextInput) is drawn from sideways, null for text that is not scrolled that way: the text model counts columns from it, so a range left of it has no box, `GetVisibleRanges` is the span the width shows from it, `RangeFromPoint` and `isShown` follow it, and `ScrollIntoView` asks the TextInput (`VTable.semanticScroll`: the offset at its left edge, or the right with `top` false, as far as the text allows);
   `live`, a caret that moves though a client cannot select; a `semanticText` control without the hook has its caret at the end of its text). A Repl's text is its scrollback and then its input
   row (prompt and typed input, on a row of its own after an open partial line), with the caret and anchor at the input cursor, so a typed key is a
   `TextChanged` and a caret move a `TextSelectionChanged` (`SupportedTextSelection` is Single, `Select` still `UIA_E_NOTSUPPORTED`); a Console's text stays
@@ -194,7 +195,7 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   (TextInput, TextArea; a Console's scrollback has none and answers `UIA_E_NOTSUPPORTED`, and `SupportedTextSelection` is None for it).
   `ScrollIntoView` goes through `VTable.semanticScroll` (TextArea, Console, Repl): the control scrolls so the range start's row is at the top
   (`alignToTop`) or the bottom of its view, as far as the text allows, gated by the `scroll` verb and the disabled flag like the other
-  pattern verbs; a control with no such hook (a TextInput, which never scrolls its text: what its width cuts off is out of reach) answers `S_OK` when the start is drawn (on a
+  pattern verbs; a control with no such hook answers `S_OK` when the start is drawn (on a
   drawn line and in a column the width holds) and `UIA_E_NOTSUPPORTED` otherwise.
   `FindAttribute` and the attribute values other than IsReadOnly are not supported. A change of text raises `TextChanged`, a
   change of caret or selection (a node that can select) `TextSelectionChanged`, both from the snapshot diff (3b).

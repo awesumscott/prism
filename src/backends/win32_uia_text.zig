@@ -327,7 +327,15 @@ pub const Frame = struct {
     view: usize,
     shown: usize = std.math.maxInt(usize),
     tail_row: ?usize = null,
+    /// A one-row field drawn from this byte sideways (`SemanticCaret.hview`): the text left of it is off the frame's left edge and column 0 is
+    /// this byte's; null for text that is not scrolled that way.
+    hview: ?usize = null,
 };
+
+/// Where column 0 of the line `[ls, le)` is: its start, or the horizontal view's byte when the frame scrolls sideways.
+fn colOrigin(f: Frame, ls: usize, le: usize) usize {
+    return if (f.hview) |h| @max(ls, @min(h, le)) else ls;
+}
 
 pub const Box = struct { x: i32, y: i32, w: u32, h: u32 };
 
@@ -369,9 +377,12 @@ pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
         const le = textEndOf(d, ls);
         const a = @max(sp.start, ls);
         const b = @min(sp.end, le);
-        if (screenRow(d, f, li)) |row| if (a <= b) {
-            const x0 = columns(t, ls, a) * f.cell_w;
-            const x1 = columns(t, ls, b) * f.cell_w;
+        const org = colOrigin(f, ls, le);
+        // a span wholly left of the horizontal view is not drawn (an empty one at its edge is)
+        const seen = f.hview == null or b > org or (a == b and b == org);
+        if (screenRow(d, f, li)) |row| if (a <= b and seen) {
+            const x0 = columns(t, org, @max(a, org)) * f.cell_w;
+            const x1 = columns(t, org, b) * f.cell_w;
             if (x0 < f.w) {
                 out[n] = .{ .x = f.x + @as(i32, @intCast(x0)), .y = f.y + @as(i32, @intCast(row * f.cell_h)), .w = @min(x1, f.w) - x0, .h = f.cell_h };
                 n += 1;
@@ -394,7 +405,7 @@ pub fn offsetAtPoint(d: Doc, f: Frame, px: i32, py: i32) usize {
     const li = lineAtRow(d, f, @intCast(row)) orelse return d.t.len;
     const ls = lineStartOf(d, li) orelse return d.t.len;
     const te = textEndOf(d, ls);
-    const at = offsetAtColumn(d.t, ls, te, @intCast(@max(col, 0)));
+    const at = offsetAtColumn(d.t, colOrigin(f, ls, te), te, @intCast(@max(col, 0)));
     if (at == te and at > ls and d.rows.len > 0 and rowAfter(d.rows, ls) == te) return prevScalarStart(d.t, te); // soft break: stay on this row
     return at;
 }
@@ -424,6 +435,21 @@ pub fn visibleSpans(d: Doc, f: Frame, out: []Span) usize {
         out[0] = .{ .start = view, .end = view };
         n = 1;
     }
+    if (f.hview != null and f.tail_row == null and f.cell_w > 0) {
+        // a field scrolled sideways shows the text from its view to where the frame's right edge cuts it
+        const ls = lineStartOf(d, lineIndex(d, view)) orelse 0;
+        const te = textEndOf(d, ls);
+        const org = colOrigin(f, ls, te);
+        const room: u32 = @intCast(f.w / f.cell_w);
+        out[0].start = @max(out[0].start, org);
+        var e = org;
+        while (e < te) {
+            const nx = prism.unicode.nextScalar(d.t, e, te);
+            if (columns(d.t, org, nx) > room) break;
+            e = nx;
+        }
+        out[0].end = @min(out[0].end, @max(e, out[0].start));
+    }
     return n;
 }
 
@@ -441,7 +467,10 @@ pub fn isShown(d: Doc, f: Frame, p: usize) bool {
     if (screenRow(d, f, li) == null) return false;
     if (f.cell_w == 0 or f.w == 0) return true;
     const ls = lineStartOf(d, li) orelse return true;
-    return columns(d.t, ls, @min(p, textEndOf(d, ls))) * f.cell_w < f.w or p == ls;
+    const te = textEndOf(d, ls);
+    const org = colOrigin(f, ls, te);
+    if (p < org) return false; // left of the horizontal view
+    return columns(d.t, org, @min(p, te)) * f.cell_w < f.w or p == org;
 }
 
 /// UTF-16 units of `s` cut at `max` (a negative `max` is no limit), at a scalar: the length `GetText(max)` returns.
@@ -867,4 +896,45 @@ test "text model rows: a CRLF break ends its row, belongs to it, and is no part 
     // characters still step over the pair
     const m = move(d, .{ .start = 2, .end = 2 }, .character, 1);
     try testing.expectEqual(@as(usize, 4), m.span.start);
+}
+
+test "text model: a field scrolled sideways draws from its view: boxes, a point, shown and the visible range follow it" {
+    const d = Doc{ .t = "abcdefghijklmno" };
+    // ten columns of 8 px: the view starts at byte 6, so column 0 is 'g' and the text ends at column 9
+    const f = Frame{ .x = 100, .y = 40, .w = 80, .h = 16, .cell_w = 8, .cell_h = 16, .view = 0, .hview = 6 };
+    try testing.expect(!isShown(d, f, 5));
+    try testing.expect(isShown(d, f, 6));
+    try testing.expect(isShown(d, f, 15));
+    var out: [4]Box = undefined;
+    // "ij" is columns 2 and 3
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 8, .end = 10 }, &out));
+    try testing.expectEqual(Box{ .x = 116, .y = 40, .w = 16, .h = 16 }, out[0]);
+    // a span reaching in from the left is cut at the frame's edge; one wholly left of the view has no box
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 4, .end = 8 }, &out));
+    try testing.expectEqual(Box{ .x = 100, .y = 40, .w = 16, .h = 16 }, out[0]);
+    try testing.expectEqual(@as(usize, 0), boxes(d, f, .{ .start = 0, .end = 3 }, &out));
+    try testing.expectEqual(@as(usize, 0), boxes(d, f, .{ .start = 3, .end = 6 }, &out));
+    // the insertion point at the view's edge and at the end of the text
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 6, .end = 6 }, &out));
+    try testing.expectEqual(@as(i32, 100), out[0].x);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 15, .end = 15 }, &out));
+    try testing.expectEqual(@as(i32, 172), out[0].x);
+    // the point over column 3 is byte 9; left of the frame is the view's start
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(d, f, 100 + 3 * 8 + 1, 48));
+    try testing.expectEqual(@as(usize, 6), offsetAtPoint(d, f, 90, 48));
+    // visible: the view to the end of the text, which fits
+    var sp: [2]Span = undefined;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, f, &sp));
+    try testing.expectEqual(Span{ .start = 6, .end = 15 }, sp[0]);
+    // scrolled to the head of a text wider than the frame: the visible range stops where the frame does
+    var h = f;
+    h.hview = 0;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, h, &sp));
+    try testing.expectEqual(Span{ .start = 0, .end = 10 }, sp[0]);
+    try testing.expect(isShown(d, h, 9));
+    try testing.expect(!isShown(d, h, 10));
+    // no horizontal view: the whole line is visible, as before
+    h.hview = null;
+    _ = visibleSpans(d, h, &sp);
+    try testing.expectEqual(Span{ .start = 0, .end = 15 }, sp[0]);
 }
