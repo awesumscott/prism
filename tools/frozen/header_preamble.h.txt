@@ -301,7 +301,10 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 2u  /* major 5: (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
+#define PRISM_ABI_MINOR 3u  /* major 5: (3, 01M9VDHAT) prism_list_on_context(c, fn) -- List's context request, the twin of
+                                prism_tableview_on_context with the same prism_row_context_fn (`row` the row index or PRISM_ROW_NONE); a
+                                menu opened from its callback follows the request's source like the table's and tree's. One new symbol,
+                                nothing existing touched; an ABI-5.2 caller links and runs unchanged. (2, 01M9VBGEE) a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
                                 Shift+Tab only): prism_tree_key answers *out_consumed = 0 for an arrow no control took (a text caret
                                 edge and a radio group's move are still 1), and a radio group is one Tab stop. A caller that read
                                 consumed = 1 as "the arrow was used" must now read 0 as "the host may use it". Also at 2: prism_contextmenu_open no longer

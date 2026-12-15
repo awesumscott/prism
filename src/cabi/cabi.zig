@@ -77,7 +77,7 @@ pub const PRISM_ABI_MAJOR: u32 = 5; // 01M970B84: `key` in `prism_tree_key` and 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 2; // major 5, minor 2 (01M9VBGEE), see above.
+pub const PRISM_ABI_MINOR: u32 = 3; // major 5, minor 3 (01M9VDHAT), see above.
 // major 5, minor 2 (01M9VBGEE): a BEHAVIOR change, no new symbol -- arrows never move focus between controls (Tab and
 // Shift+Tab only); `prism_tree_key` answers 0 for an arrow no control took, and a radio group is one Tab stop (c-abi.md §9).
 // major 5, minor 1 (01M972P74): additive (c-abi.md §9j) -- `prism_tree_preedit`, `prism_tree_text_anchor`,
@@ -891,6 +891,17 @@ pub fn treeContextTrampoline(c: *prism.Control, node_: ?*prism.TreeNode, x: u16,
     _ = fire(node, "row_context_cb", .{ r, x, y });
 }
 
+/// `List.on_context`'s shape (`fn(*Control, ?usize, x, y, source, ctx) void`, `ctx` the node) -- the library hook the
+/// C ABI's `prism_list_on_context` installs; forwards to the registered `row_context_cb` with the row index (the list
+/// has already selected a real row). New in ABI minor 3.
+pub fn listContextTrampoline(_: *prism.Control, row: ?usize, x: u16, y: u16, source: prism.ContextRequest.Source, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    node.tree.pending_context_source = source;
+    defer node.tree.pending_context_source = null;
+    const r: u32 = if (row) |i| std.math.cast(u32, i) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
+    _ = fire(node, "row_context_cb", .{ r, x, y });
+}
+
 /// `List.on_confirm`'s shape (`fn(*Control, index: usize, ctx) void`) — new in ABI minor 5.
 pub fn onListConfirmTrampoline(_: *prism.Control, index: usize, ctx: ?*anyopaque) void {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
@@ -1056,7 +1067,7 @@ pub const Tree = struct {
     /// (`PointerRouter.synth_context`), set by `prism_tree_set_context_synthesis` and carried into every
     /// session `prism_tree_layout_px` creates. Default on: a host that forwards only the buttons gets the request.
     synth_context: bool = true,
-    /// How the context request now running a row-context callback (`tableContextTrampoline` / `treeContextTrampoline`)
+    /// How the context request now running a row-context callback (`tableContextTrampoline` / `treeContextTrampoline` / `listContextTrampoline`)
     /// arrived, null outside one. `prism_contextmenu_open` reads it so a menu opened from that callback opens the
     /// way the request came (a keyboard request highlights the first item) without a new symbol; any other open is a
     /// pointer open.
