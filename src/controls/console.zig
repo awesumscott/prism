@@ -116,7 +116,34 @@ pub fn ConsoleTyped(
             .native = .owner_draw,
             .semanticText = semanticTextFn,
             .semanticCaret = semanticCaretFn,
+            .semanticScroll = semanticScrollFn,
         };
+
+        /// `VTable.semanticScroll`: the scrollback line holding `offset` at the top (or the bottom) of the rows shown.
+        fn semanticScrollFn(c: *Control, offset: usize, align_top: bool) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.scrollIntoView(offset, align_top, c.rect.h);
+        }
+
+        /// Scroll the scrollback so the line holding byte `offset` of `writeScrollback`'s text is the first of the `rows_high - 1` scrollback rows
+        /// shown (`align_top`) or the last. An offset past the committed lines (the partial line, a Repl's input row) is the bottom.
+        pub fn scrollIntoView(self: *Self, offset: usize, align_top: bool, rows_high: u16) void {
+            const count = self.lineCount();
+            if (count == 0) return;
+            const shown: usize = @max(1, @as(usize, rows_high) -| 1);
+            var line: usize = count;
+            var end: usize = 0;
+            for (0..count) |i| {
+                end += self.ring.get(i).?.len + 1;
+                if (offset < end) {
+                    line = i;
+                    break;
+                }
+            }
+            const view_end: usize = if (line >= count) count else if (align_top) @min(count, line + shown) else line + 1;
+            self.scroll_up = count - view_end;
+            self.control.invalidate(.visual);
+        }
 
         /// The scrollback's end is the caret (the input row follows the last line), and the view starts at the first scrollback row shown
         /// (the cell path's window: `r.h - 1` rows ending `scroll_up` lines above the newest).
@@ -138,7 +165,28 @@ pub fn ConsoleTyped(
             }
             if (view_start >= count) bytes = end;
             if (self.partial) end += self.ring.head().len;
-            return .{ .caret = end, .anchor = end, .view = bytes };
+            // the committed lines drawn from the top: `renderFn` and `paintFn` draw no more, the partial line never
+            return .{ .caret = end, .anchor = end, .view = bytes, .view_rows = view_end - @min(view_start, view_end) };
+        }
+
+        /// A Repl's document: the scrollback, then (a row of its own after an open partial line) the input row, the prompt and the typed
+        /// input, so a reader follows what is typed. Its caret and anchor are the input's, the scrollback lines drawn are `view_rows` and
+        /// the input row is the `tail_row` (the bottom row), wherever the scrollback is scrolled to.
+        pub fn writeDocument(self: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try self.writeScrollback(w);
+            if (self.partial) try w.writeByte('\n');
+            try w.writeAll(self.prompt);
+            try w.writeAll(self.inputSlice());
+        }
+
+        pub fn documentCaret(self: *const Self, rows_high: u16) core.SemanticCaret {
+            var sc = self.scrollbackCaret(rows_high);
+            const input_at = sc.caret + @intFromBool(self.partial) + self.prompt.len;
+            sc.caret = input_at + self.ed.caret;
+            sc.anchor = input_at + (self.ed.anchor orelse self.ed.caret);
+            sc.tail_row = @as(usize, rows_high) -| 1; // the input row is always the bottom row, whatever the scrollback shows above it
+            sc.live = true; // the input cursor moves as it is typed in
+            return sc;
         }
 
         /// The scrollback, oldest line first, one per line, then the partial line in progress: what a screen reader (UI Automation's
@@ -1258,4 +1306,44 @@ test "Console: a key, setInput and an empty preedit each clear the preedit" {
     _ = c.control.setPreedit("に", null);
     _ = c.control.setPreedit("", null);
     try testing.expect(!c.preedit.active());
+}
+
+test "Console: semanticScroll puts a scrollback line at the top or bottom of the rows shown, and the view and rows shown say so" {
+    var c = Console.init();
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h" }) |l| c.appendLine(l);
+    c.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 4 }; // three scrollback rows and the input row
+    const f = c.control.vtable.semanticScroll.?;
+    f(&c.control, 2, true); // "b" first
+    var sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 2), sc.view);
+    try testing.expectEqual(@as(usize, 3), sc.view_rows); // the input row is no row of the text
+    f(&c.control, 10, false); // "f" (offset 10) last: "d" "e" "f"
+    try testing.expectEqual(@as(usize, 6), c.control.vtable.semanticCaret.?(&c.control).view);
+    f(&c.control, 14, true); // "h" first: there is nothing after it, so the last rows
+    sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 10), sc.view); // "f" "g" "h"
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    f(&c.control, 0, true);
+    try testing.expectEqual(@as(usize, 0), c.control.vtable.semanticCaret.?(&c.control).view);
+}
+
+test "Console: the rows drawn are the committed lines, so a short or scrolled-up scrollback does not overcount, and the partial line is not drawn" {
+    var c = Console.init();
+    c.appendLine("a");
+    c.appendLine("b");
+    c.appendLine("c");
+    c.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 10 }; // nine scrollback rows, three lines
+    var sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 3), sc.view_rows.?);
+    try testing.expect(sc.tail_row == null); // a Console's input row is no part of its text
+    c.scrollUp(1); // "a" and "b" are drawn
+    sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 2), sc.view_rows.?);
+    try testing.expectEqual(@as(usize, 0), sc.view);
+    c.scrollDown(1);
+    c.append("par"); // a partial line is never drawn: it is not among the rows
+    try testing.expectEqual(@as(usize, 3), c.control.vtable.semanticCaret.?(&c.control).view_rows.?);
+    var empty = Console.init();
+    empty.control.rect = c.control.rect;
+    try testing.expectEqual(@as(usize, 0), empty.control.vtable.semanticCaret.?(&empty.control).view_rows.?);
 }
