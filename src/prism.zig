@@ -71,6 +71,7 @@ pub const layout = core.layout; // per-projection layout metrics (prism.layout.c
 pub const LayoutContext = core.LayoutContext;
 pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, focus ring)
 pub const BevelDepth = core.BevelDepth; // PixelMetrics.bevel_depth: .solid | .gradient
+pub const DateTimeMin = core.DateTimeMin; // a native date / time picker's measured size (PixelMetrics.date_picker_min / time_picker_min)
 pub const CalendarMin = core.CalendarMin; // a native month calendar's measured minimum size (PixelMetrics.calendar_min)
 pub const TabDisplayInset = core.TabDisplayInset; // a native tab control's measured display-rect inset (PixelMetrics.tab_display_inset)
 

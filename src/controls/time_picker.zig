@@ -169,6 +169,8 @@ pub const TimePicker = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
+        // A native time picker has its own size (`PixelMetrics.time_picker_min`, win32's `DTM_GETIDEALSIZE`).
+        if (ctx.pixel) |m| if (m.time_picker_min) |mn| return .{ .w = @min(mn.w, avail.w), .h = @min(mn.h, avail.h) };
         return .{
             .w = @min(naturalW(ctx), avail.w),
             .h = @min(ctx.nativeControlH(avail.h), avail.h),
@@ -565,4 +567,14 @@ test "TimePicker via FocusRing: Tab reaches minute, Tab on minute leaves, Shift+
     try testing.expect(!tp.control.focused);
     try testing.expect(ring.focus(&tp.control));
     try testing.expectEqual(Field.hour, tp.active);
+}
+
+test "TimePicker: a host that measured a native picker (PixelMetrics.time_picker_min) gets that size" {
+    var pm = core.PixelMetrics{};
+    pm.time_picker_min = .{ .w = 70, .h = 24 };
+    const ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    var tp = TimePicker.init(9, 30);
+    const d = tp.control.measure(.{ .w = 400, .h = 400 }, ctx);
+    try testing.expectEqual(@as(u16, 70), d.w);
+    try testing.expectEqual(@as(u16, 24), d.h);
 }

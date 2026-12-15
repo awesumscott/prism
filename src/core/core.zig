@@ -34,6 +34,7 @@ pub const PixelMetrics = theme.PixelMetrics;
 pub const BevelDepth = theme.BevelDepth;
 pub const TabDisplayInset = theme.TabDisplayInset;
 pub const CalendarMin = theme.CalendarMin;
+pub const DateTimeMin = theme.DateTimeMin;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
 /// Chrome geometry — the authoritative pixel dimensions of a compositor title bar (bar_h + glyph pad).

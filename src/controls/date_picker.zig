@@ -130,6 +130,12 @@ pub const DatePicker = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *DatePicker = @fieldParentPtr("control", c);
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
+        // A native date picker is one field at the size the OS gives it (`PixelMetrics.date_picker_min`, win32's `DTM_GETIDEALSIZE`): its
+        // drop-down calendar is the control's own, so nothing sits below it.
+        if (ctx.pixel) |m| if (m.date_picker_min) |mn| {
+            self._header_h = @min(mn.h, avail.h);
+            return .{ .w = @min(mn.w, avail.w), .h = self._header_h };
+        };
         // The header field is one native control high; the calendar sits below it. Kept for arrange and paint.
         self._header_h = @min(ctx.nativeControlH(avail.h), avail.h);
         const cal = self.calendar.control.measure(.{ .w = avail.w, .h = avail.h -| self._header_h }, ctx);
@@ -531,4 +537,17 @@ test "DatePicker: the header is painted from the stored height, not the painter'
     const lit = pixel_surface.default_palette[pixel_surface.paletteIndex(.cyan, false)];
     // The sunken frame's lit bottom edge sits on the last row of the stored header height.
     try testing.expectEqual(lit, ps.get(d.w / 2, 39));
+}
+
+test "DatePicker: a host that measured a native picker (PixelMetrics.date_picker_min) gets one field of that size, no calendar grid below it" {
+    var pm = core.PixelMetrics{};
+    pm.date_picker_min = .{ .w = 120, .h = 24 };
+    const ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    var dp = try DatePicker.init(2025, 6, 15);
+    const d = dp.control.measure(.{ .w = 400, .h = 400 }, ctx);
+    try testing.expectEqual(@as(u16, 120), d.w);
+    try testing.expectEqual(@as(u16, 24), d.h);
+    const small = dp.control.measure(.{ .w = 80, .h = 10 }, ctx);
+    try testing.expectEqual(@as(u16, 80), small.w);
+    try testing.expectEqual(@as(u16, 10), small.h);
 }

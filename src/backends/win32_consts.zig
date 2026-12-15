@@ -195,6 +195,23 @@ pub const MCN_FIRST: u32 = @as(u32, 0) -% 750;
 pub const MCN_SELCHANGE: u32 = MCN_FIRST +% 1; // 0xFFFFFD13: the selected day (or the shown month) changed by the user
 pub const MCN_SELECT: u32 = MCN_FIRST +% 4; // 0xFFFFFD16: the user chose a day (a click, or Enter)
 pub const MCS_NOTODAY: u32 = 0x0010; // no "Today" line under the grid
+// SysDateTimePick32 (commctrl.h). DTM_FIRST = 0x1000. DTN_DATETIMECHANGE is `DTN_FIRST2 - 6` with DTN_FIRST2 = (0U - 753): verified on the desktop.
+pub const DTM_GETSYSTEMTIME: u32 = 0x1001; // lParam = *SYSTEMTIME: GDT_VALID (0), or GDT_NONE (1) when the "none" box is cleared
+pub const DTM_SETSYSTEMTIME: u32 = 0x1002; // wParam = GDT_VALID | GDT_NONE, lParam = *const SYSTEMTIME; FALSE if the date is out of range
+pub const DTM_SETMCCOLOR: u32 = 0x1006; // wParam = MCSC_*, lParam = COLORREF: a colour of the drop-down month calendar
+pub const DTM_GETMCCOLOR: u32 = 0x1007; // wParam = MCSC_*: that colour
+pub const DTM_GETMONTHCAL: u32 = 0x1008; // the drop-down SysMonthCal32's HWND (null until it has been created)
+pub const DTM_GETIDEALSIZE: u32 = 0x100F; // lParam = *SIZE: the size that fits the control's text (Vista and later)
+pub const DTM_SETFORMATW: u32 = 0x1032; // lParam = *const u16 format string (a NUL string restores the style's own)
+pub const GDT_VALID: u32 = 0;
+pub const GDT_NONE: u32 = 1;
+pub const DTS_UPDOWN: u32 = 0x0001; // an up-down spin box in place of the drop-down calendar
+pub const DTS_SHOWNONE: u32 = 0x0002; // a check box that clears the value ("no date")
+pub const DTS_SHORTDATECENTURYFORMAT: u32 = 0x000C; // the locale's short date with a four-digit year
+pub const DTS_TIMEFORMAT: u32 = 0x0009; // the locale's time format (replaced here by "HH:mm")
+pub const DTN_FIRST2: u32 = @as(u32, 0) -% 753;
+pub const DTN_DROPDOWN: u32 = DTN_FIRST2 -% 1; // 0xFFFFFD0E: the drop-down month calendar is about to show (observed)
+pub const DTN_DATETIMECHANGE: u32 = DTN_FIRST2 -% 6; // the user changed the value (NMDATETIMECHANGE)
 pub const SBARS_SIZEGRIP: u32 = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
 pub const CCS_BOTTOM: u32 = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
 pub const SB_SETPARTS: u32 = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
@@ -461,6 +478,8 @@ test "the derived message and notification values equal the header literals" {
     try testing.expectEqual(@as(u32, 0xFFFFFDD9), TCN_SELCHANGE);
     try testing.expectEqual(@as(u32, 0xFFFFFD13), MCN_SELCHANGE);
     try testing.expectEqual(@as(u32, 0xFFFFFD16), MCN_SELECT);
+    try testing.expectEqual(@as(u32, 0xFFFFFD09), DTN_DATETIMECHANGE);
+    try testing.expectEqual(@as(u32, 0xFFFFFD0E), DTN_DROPDOWN);
     try testing.expectEqual(@as(u32, 0xFFFFFD2F), UDN_FIRST);
     try testing.expectEqual(@as(u32, 0xFFFFFD2E), UDN_DELTAPOS);
     try testing.expectEqual(@as(u32, 0xFFFFFE3D), TVN_SELCHANGEDW);

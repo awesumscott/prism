@@ -137,6 +137,9 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
         .listbox,
         .slider,
         .numericupdown,
+        .calendar,
+        .datepicker,
+        .timepicker,
         .tab,
         .tree,
         .table,
@@ -151,10 +154,7 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
         .group,
         .statusbar,
         .rebar,
-        // Prism-drawn here (`win32_realize.realizes`): an island paints them, no native window takes focus.
-        .calendar,
-        .datepicker,
-        .timepicker,
+        // Prism-drawn here (`win32_realize.realizes`): an island paints it, no native window takes focus.
         .separator,
         .context_menu,
         .flyout_popup,
