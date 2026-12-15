@@ -996,6 +996,8 @@ var dpi_api_resolved = false;
 var pGetDpiForWindow: ?GetDpiForWindowFn = null;
 var pSystemParametersInfoForDpi: ?SystemParametersInfoForDpiFn = null;
 var pSetThreadDpiAwarenessContext: ?SetThreadDpiAwarenessContextFn = null;
+const GetSystemMetricsForDpiFn = *const fn (i32, UINT) callconv(.winapi) i32;
+var pGetSystemMetricsForDpi: ?GetSystemMetricsForDpiFn = null;
 
 fn resolveDpiApi() void {
     if (dpi_api_resolved) return;
@@ -1005,6 +1007,16 @@ fn resolveDpiApi() void {
     if (GetProcAddress(u32dll, "GetDpiForWindow")) |p| pGetDpiForWindow = @ptrCast(p);
     if (GetProcAddress(u32dll, "SystemParametersInfoForDpi")) |p| pSystemParametersInfoForDpi = @ptrCast(p);
     if (GetProcAddress(u32dll, "SetThreadDpiAwarenessContext")) |p| pSetThreadDpiAwarenessContext = @ptrCast(p);
+    if (GetProcAddress(u32dll, "GetSystemMetricsForDpi")) |p| pGetSystemMetricsForDpi = @ptrCast(p);
+}
+
+/// One edge of a 3D border at `dpi` (`SM_CXEDGE` / `SM_CYEDGE`, device px): what a native separator measures, re-read with the DPI. Null when the OS cannot
+/// say (before Windows 10 1607), which leaves `Separator` measuring its own rule.
+fn edgeThickness(metric: i32, dpi: u32) ?u16 {
+    resolveDpiApi();
+    const f = pGetSystemMetricsForDpi orelse return null;
+    const v = f(metric, dpi);
+    return if (v > 0 and v < 64) @intCast(v) else null;
 }
 
 /// This window's DPI, or the 96 reference when the OS is too old to say. Every pixel length the backend
@@ -2390,28 +2402,6 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
     };
 }
 
-/// An etched rule through the middle of `rc` (already cleared to the window colour): a shadow line with a highlight line beside it,
-/// each `dpi / 96` pixels thick (at least 1), across the width (horizontal) or down the height (vertical).
-fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32, sys: *const prism.SystemColors) void {
-    const t: i32 = @intCast(@max(1, (dpi + 48) / 96));
-    const sides = [2]struct { color: u32, off: i32 }{ .{ .color = sys.bevel_dark, .off = -t }, .{ .color = sys.bevel_light, .off = 0 } };
-    for (sides) |s| {
-        const brush = CreateSolidBrush(win32_theme.colorrefFromRgb(s.color)) orelse continue;
-        defer _ = DeleteObject(brush);
-        var bar = rc;
-        if (vertical) {
-            const mid = rc.left + @divTrunc(rc.right - rc.left, 2);
-            bar.left = mid + s.off;
-            bar.right = bar.left + t;
-        } else {
-            const mid = rc.top + @divTrunc(rc.bottom - rc.top, 2);
-            bar.top = mid + s.off;
-            bar.bottom = bar.top + t;
-        }
-        _ = FillRect(hdc, &bar, brush);
-    }
-}
-
 /// Paint `control`'s cell render into `hdc` (the child's client DC). Lays the control's subtree out in island
 /// cells sized to the client area (px / cell), renders it into a transient cell Surface, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
@@ -2432,10 +2422,6 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control, win: *const Win
         _ = DeleteObject(brush);
     }
     if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
-
-    // A Separator is a rule, not a cell picture: its cell render would paint the terminal theme's black behind a one-glyph line. Draw the
-    // OS's etched rule on the window colour instead.
-    if (prism.Separator.fromControl(control)) |sep| return paintEtchedRule(hdc, rc, sep.orientation == .vertical, dpiForWindow(hwnd), &win.sys);
 
     const alloc = std.heap.page_allocator;
 
@@ -2992,6 +2978,11 @@ fn setAccessibleName(h: HWND, c: *const prism.Control) void {
     const svc: *AccPropServices = @ptrCast(@alignCast(raw_svc));
     defer _ = svc.vtbl.Release(svc);
     if (name.len == 0) {
+        // A rule has no name, and Windows would give it its nearest preceding label's text (measured): an explicit empty name stops that.
+        if (c.nativeWidget()) |nw| if (nw.kind() == .separator) {
+            _ = svc.vtbl.SetHwndPropStr(svc, h, OBJID_CLIENT, 0, &PROPID_ACC_NAME, std.unicode.utf8ToUtf16LeStringLiteral(""));
+            return;
+        };
         _ = svc.vtbl.ClearHwndProps(svc, h, OBJID_CLIENT, 0, @ptrCast(&PROPID_ACC_NAME), 1);
         return;
     }
@@ -3098,11 +3089,13 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // Popup-family kinds and Tooltip are OWNED surfaces, not fixed-class WS_CHILD widgets: `realize()` returns before
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
-        .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
+        .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
         // The OS date field with a drop-down calendar: the locale's short date and a four-digit year (`DTS_SHOWNONE`, the box that clears it, is added at realize for `allow_none`).
         .datepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_SHORTDATECENTURYFORMAT },
         // The same control as a time of day: a spin box over `HH:mm` (`DTM_SETFORMATW` after create).
         .timepicker => .{ cls_datetime, w32.WS_CHILD | w32.WS_VISIBLE | w32.DTS_TIMEFORMAT | w32.DTS_UPDOWN },
+        // An etched rule: the orientation style (`SS_ETCHEDHORZ` / `SS_ETCHEDVERT`) is added at realize from the descriptor.
+        .separator => .{ cls_static, w32.WS_CHILD | w32.WS_VISIBLE },
         // A month calendar: one day selected, no "Today" line (prism's Calendar has none); the date is pushed after create (MCM_SETCURSEL).
         .calendar => .{ cls_monthcal, w32.WS_CHILD | w32.WS_VISIBLE | w32.MCS_NOTODAY },
     };
@@ -3784,6 +3777,8 @@ pub const Window = struct {
         self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
         self.pixel_metrics.date_picker_min = pickerMin(.datepicker, self.hwnd, self.hinst, self.measure_ctx.font);
         self.pixel_metrics.time_picker_min = pickerMin(.timepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.separator_thick_h = edgeThickness(w32.SM_CYEDGE, self.dpi);
+        self.pixel_metrics.separator_thick_v = edgeThickness(w32.SM_CXEDGE, self.dpi);
         self.layoutTree();
         try self.realize(self.hwnd, root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
@@ -3913,6 +3908,7 @@ pub const Window = struct {
                 style |= if (spec.payload.scrollbar.horizontal) w32.SBS_HORZ else w32.SBS_VERT;
             }
             if (spec.kind() == .label) style = labelStyle(style, spec.payload.label.wrap);
+            if (spec.kind() == .separator) style |= if (spec.payload.separator.horizontal) w32.SS_ETCHEDHORZ else w32.SS_ETCHEDVERT;
             if (spec.kind() == .datepicker and spec.payload.datepicker.allow_none) style |= w32.DTS_SHOWNONE;
             if (realize_plan.clipsSiblings(spec.kind())) style |= w32.WS_CLIPSIBLINGS;
             if (spec.isPassword()) style |= w32.ES_PASSWORD;
@@ -4032,7 +4028,12 @@ pub const Window = struct {
                     .scrollviewer => {}, // handled below (swapped-parent recursion + SCROLLINFO setup)
                     // Popup-family kinds + Tooltip never reach this switch — `realize()` returns before
                     // `mappedClass` (and thus before any `CreateWindowExW`/this population switch) runs for them.
-                    .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
+                    .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                    .separator => {
+                        setAccessibleName(child, c);
+                        const ext = self.extentOf(child, .separator, r.w, @intCast(r.h));
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), ext.w, ext.h, 1);
+                    },
                     .datepicker => |d| {
                         pushDatePicker(child, d);
                         setAccessibleName(child, c);
@@ -4380,6 +4381,8 @@ pub const Window = struct {
         self.pixel_metrics.calendar_min = calendarMin(self.hwnd, self.hinst, self.measure_ctx.font);
         self.pixel_metrics.date_picker_min = pickerMin(.datepicker, self.hwnd, self.hinst, self.measure_ctx.font);
         self.pixel_metrics.time_picker_min = pickerMin(.timepicker, self.hwnd, self.hinst, self.measure_ctx.font);
+        self.pixel_metrics.separator_thick_h = edgeThickness(w32.SM_CYEDGE, self.dpi);
+        self.pixel_metrics.separator_thick_v = edgeThickness(w32.SM_CXEDGE, self.dpi);
         self.resendFont();
         releaseMeasureFont(&old_font); // nothing holds it now
         self.relayout();
@@ -4774,7 +4777,9 @@ pub const Window = struct {
                 .scrollviewer => self.pushScrollHost(e),
                 // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
-                .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
+                .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                // A rule holds no value: the orientation is the style it was created with.
+                .separator => setAccessibleName(e.hwnd, e.control),
                 // The model's value drives the picker (DTM_SETSYSTEMTIME, skipped when it already shows it).
                 .datepicker => {
                     pushDatePicker(e.hwnd, spec.payload.datepicker);
@@ -5232,9 +5237,10 @@ pub const Window = struct {
             // Same readback as `.edit`; a read-only log's only EN_CHANGEs are echoes of our own pushes.
             .textarea => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
-            .context_menu, .flyout_popup, .completion_list, .tooltip, .separator => unreachable,
+            .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
             // A month calendar's and a date / time picker's changes are WM_NOTIFY (MCN_SELCHANGE / MCN_SELECT, DTN_DATETIMECHANGE), never WM_COMMAND.
             .calendar, .datepicker, .timepicker => {},
+            .separator => {}, // a STATIC rule sends nothing
         }
     }
 
@@ -5242,6 +5248,13 @@ pub const Window = struct {
     /// (`MCM_GETMINREQRECT`, `PixelMetrics.calendar_min`) and shows more months in a larger rect, so it keeps that size at the slot's origin
     /// whatever the layout stretched the slot to; every other kind fills its slot.
     fn extentOf(self: *const Window, hwnd: HWND, kind: prism.WidgetKind, w: u32, h: i32) struct { w: i32, h: i32 } {
+        if (kind == .separator) {
+            // A rule is as thick as the OS's etched edge and no thicker: SS_ETCHEDHORZ / SS_ETCHEDVERT draw an edge on each side of whatever
+            // rect the control has, so a taller slot would show two rules. It stays at the slot's origin, across the slot's length.
+            const vertical = hwnd != null and (@as(u32, @truncate(@as(usize, @bitCast(GetWindowLongPtrW(hwnd, w32.GWL_STYLE))))) & w32.SS_TYPEMASK) == w32.SS_ETCHEDVERT;
+            const t: i32 = @intCast((if (vertical) self.pixel_metrics.separator_thick_v else self.pixel_metrics.separator_thick_h) orelse 2);
+            return if (vertical) .{ .w = @min(@as(i32, @intCast(w)), t), .h = h } else .{ .w = @intCast(w), .h = @min(h, t) };
+        }
         if (kind == .calendar) {
             // The live control's own minimum (it differs a little between its visual style and the classic look the dark themes give it);
             // the probe's (`calendar_min`) stands in until it answers.
@@ -8831,58 +8844,192 @@ fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_ou
     return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
 }
 
-test "Separator island: its slot is the window colour with a rule drawn across it, not the terminal theme's black (win32 gallery fault 1, 01M8XW22X)" {
-    var sep = prism.Separator.init(.horizontal);
+/// The Separator fixture of the N4 tests: a label, a rule across, and a row of label, rule down, label.
+const VSeparators = struct {
+    before: prism.TextBlock = prism.TextBlock.init("above"),
+    hs: prism.Separator = prism.Separator.init(.horizontal),
+    left: prism.TextBlock = prism.TextBlock.init("left"),
+    vs: prism.Separator = prism.Separator.init(.vertical),
+    right: prism.TextBlock = prism.TextBlock.init("right"),
+    row_kids: [3]*prism.Control = undefined,
+    row: prism.StackPanel = undefined,
+    kids: [3]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+
+    fn wire(self: *VSeparators) void {
+        self.row_kids = .{ &self.left.control, &self.vs.control, &self.right.control };
+        self.row = prism.StackPanel.init(&self.row_kids);
+        self.row.orientation = .horizontal;
+        self.kids = .{ &self.before.control, &self.hs.control, &self.row.control };
+        self.stack = prism.StackPanel.init(&self.kids);
+    }
+
+    fn style(self: *VSeparators, st: prism.Style) void {
+        self.hs.control.style = st;
+        self.vs.control.style = st;
+    }
+};
+
+fn vSeparatorHwnd(w: *Window, c: *const prism.Control) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == .separator and e.control == c) return e.hwnd;
+    return null;
+}
+
+/// A window's rect in its parent's client px.
+fn vRectInParent(h: HWND) RECT {
+    var r: RECT = undefined;
+    _ = GetWindowRect(h, &r);
+    var tl = POINT{ .x = r.left, .y = r.top };
+    var br = POINT{ .x = r.right, .y = r.bottom };
+    const p = GetParent(h);
+    _ = ScreenToClient(p, &tl);
+    _ = ScreenToClient(p, &br);
+    return .{ .left = tl.x, .top = tl.y, .right = br.x, .bottom = br.y };
+}
+
+test "N4 (real Windows): a Separator realizes as an etched STATIC, SS_ETCHEDHORZ or SS_ETCHEDVERT by orientation, exactly the OS's edge thick, at its arranged rect, and is no island" {
+    var f = VSeparators{};
+    f.wire();
+    try testing.expect(realize_plan.realizes(.separator));
     var w = try Window.open("verify separator", 400, 300);
     defer {
         w.close();
         w.deinit();
     }
-    try w.present(&sep.control);
-    const isl = vOwnerDraw(&w) orelse return error.TestUnexpectedResult;
-    var pw: i32 = 0;
-    var ph: i32 = 0;
-    const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
-    defer testing.allocator.free(px);
-    const face: u32 = w.sys.bg; // the system theme's window colour: COLOR_BTNFACE in light, the fixed dark set when the OS apps mode is dark
-    // The slot's own corners are the window colour: the island must not fill its whole slot with the cell theme's background.
-    try testing.expectEqual(face, px[0] & 0xFFFFFF);
-    try testing.expectEqual(face, px[@intCast(pw * ph - 1)] & 0xFFFFFF);
-    // And the rule itself is there: some pixel on the centre row is not the face colour.
-    var ink = false;
-    const mid: usize = @intCast(@divTrunc(ph, 2));
-    for (px[mid * @as(usize, @intCast(pw)) ..][0..@intCast(pw)]) |p| {
-        if (p & 0xFFFFFF != face) ink = true;
+    try w.present(&f.stack.control);
+    try testing.expect(vOwnerDraw(&w) == null);
+    var n_seps: usize = 0;
+    for (w.widgets[0..w.n_widgets]) |e| {
+        if (e.kind == .separator) n_seps += 1;
     }
-    try testing.expect(ink);
-    // No pixel of the slot is the cell theme's black.
-    for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
+    try testing.expectEqual(@as(usize, 2), n_seps);
+    const edge_h: i32 = edgeThickness(w32.SM_CYEDGE, w.dpi).?;
+    const edge_v: i32 = edgeThickness(w32.SM_CXEDGE, w.dpi).?;
+    try testing.expectEqual(@as(?u16, @intCast(edge_h)), w.pixel_metrics.separator_thick_h); // probed with the window's DPI
+    try testing.expectEqual(@as(?u16, @intCast(edge_v)), w.pixel_metrics.separator_thick_v);
+    const hh = vSeparatorHwnd(&w, &f.hs.control);
+    const vh = vSeparatorHwnd(&w, &f.vs.control);
+    try testing.expect(hh != null and vh != null);
+    try vClassIs(hh, "Static");
+    try vClassIs(vh, "Static");
+    try testing.expectEqual(w32.SS_ETCHEDHORZ, vWindowStyle(hh) & w32.SS_TYPEMASK);
+    try testing.expectEqual(w32.SS_ETCHEDVERT, vWindowStyle(vh) & w32.SS_TYPEMASK);
+    // The window is the rule: the arranged rect across its axis and the OS's edge thick across the other; both take the rect the layout gave.
+    const rh = f.hs.control.rect;
+    const rv = f.vs.control.rect;
+    const wh = vRectInParent(hh);
+    const wv = vRectInParent(vh);
+    try testing.expectEqual(@as(i32, rh.x), wh.left);
+    try testing.expectEqual(@as(i32, rh.y), wh.top);
+    try testing.expectEqual(@as(i32, rh.w), wh.right - wh.left);
+    try testing.expectEqual(edge_h, wh.bottom - wh.top);
+    try testing.expectEqual(@as(i32, rh.h), edge_h); // the layout measured the same thickness
+    try testing.expectEqual(@as(i32, rv.x), wv.left);
+    try testing.expectEqual(@as(i32, rv.y), wv.top);
+    try testing.expectEqual(edge_v, wv.right - wv.left);
+    try testing.expectEqual(@as(i32, rv.w), edge_v);
+    try testing.expectEqual(@as(i32, rv.h), wv.bottom - wv.top);
+    // A resize keeps both rules at the layout's rects.
+    w.relayout();
+    const wh2 = vRectInParent(hh);
+    try testing.expectEqual(@as(i32, f.hs.control.rect.w), wh2.right - wh2.left);
+    try testing.expectEqual(edge_h, wh2.bottom - wh2.top);
 }
 
-test "N1: a Separator carries a widget kind this backend does not realize, so it is one island that paints its own render" {
-    var sep = prism.Separator.init(.horizontal);
-    const cases = [_]*prism.Control{&sep.control};
-    for (cases) |c| {
-        try testing.expect(c.hasNativeWidget() and !realize_plan.realizes(c.nativeWidget().?.kind()));
-        var w = try Window.open("verify unrealized kind", 400, 300);
+test "N4 (real Windows): the OS's edge thickness is read at the window's DPI and again when it changes" {
+    var f = VSeparators{};
+    f.wire();
+    var w = try Window.open("verify separator dpi", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&f.stack.control);
+    resolveDpiApi();
+    const get = pGetSystemMetricsForDpi orelse return error.SkipZigTest;
+    // The metric is the OS's, per DPI; the window's pixel metrics are that, and a changed DPI re-reads it.
+    for ([_]u32{ 96, 216 }) |d| {
+        try testing.expectEqual(@as(?u16, @intCast(get(w32.SM_CYEDGE, d))), edgeThickness(w32.SM_CYEDGE, d));
+        try testing.expectEqual(@as(?u16, @intCast(get(w32.SM_CXEDGE, d))), edgeThickness(w32.SM_CXEDGE, d));
+    }
+    w.dpi = if (w.dpi == 216) 96 else 216; // the window "moved" from another DPI
+    w.pixel_metrics.separator_thick_h = 9;
+    w.pixel_metrics.separator_thick_v = 9;
+    w.reprimeForDpi();
+    try testing.expectEqual(edgeThickness(w32.SM_CYEDGE, w.dpi), w.pixel_metrics.separator_thick_h);
+    try testing.expectEqual(edgeThickness(w32.SM_CXEDGE, w.dpi), w.pixel_metrics.separator_thick_v);
+    try testing.expectEqual(@as(i32, w.pixel_metrics.separator_thick_h.?), @as(i32, f.hs.control.rect.h));
+}
+
+test "N4 (real Windows): the etched rule is drawn in the system 3D colours whatever the window's theme and the control's style are; no colour hook or classic lever reaches it" {
+    // Measured: SS_ETCHEDHORZ / SS_ETCHEDVERT paint an EDGE_ETCHED border in the NON-CLIENT area (the client is 0 px thick), so WM_CTLCOLORSTATIC,
+    // which colours the client, is never asked for it, and the edge is COLOR_3DSHADOW then COLOR_3DHILIGHT as GetSysColor reads them.
+    const shadow = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_3DSHADOW)));
+    const hilight = win32_theme.rgbFromColorref(GetSysColor(@intCast(w32.COLOR_3DHILIGHT)));
+    for ([_]struct { t: ?*const prism.Theme, st: prism.Style, classic: bool, name: []const u8 }{
+        .{ .t = &prism.theme.default, .st = .{}, .classic = false, .name = "dark" }, // dark
+        .{ .t = &prism.theme.light, .st = .{}, .classic = false, .name = "light" },
+        .{ .t = null, .st = .{}, .classic = false, .name = "system" }, // the system theme
+        .{ .t = null, .st = .{ .fg = .red, .bg = .blue }, .classic = false, .name = "style" },
+        .{ .t = &prism.theme.default, .st = .{ .fg = .red, .bg = .blue }, .classic = true, .name = "dark-style-classic" }, // dark and styled, with the classic lever pulled
+    }) |look| {
+        var f = VSeparators{};
+        f.wire();
+        f.style(look.st);
+        var w = try Window.openThemed("verify separator look", 400, 300, look.t);
         defer {
             w.close();
             w.deinit();
         }
-        try w.present(c);
-        try testing.expectEqual(@as(usize, 1), w.n_widgets); // the island, and nothing else
-        const isl = vOwnerDraw(&w) orelse return error.TestUnexpectedResult;
-        try testing.expect(isl.control == c);
-        var pw: i32 = 0;
-        var ph: i32 = 0;
-        const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+        try w.present(&f.stack.control);
+        vSettle(&w);
+        if (look.classic) for (w.widgets[0..w.n_widgets]) |e| {
+            if (e.kind == .separator) _ = SetWindowTheme(e.hwnd, std.unicode.utf8ToUtf16LeStringLiteral(""), std.unicode.utf8ToUtf16LeStringLiteral(""));
+        };
+        vSettle(&w);
+        var cw: i32 = 0;
+        const px = try vComposeClient(testing.allocator, w.hwnd, &cw);
         defer testing.allocator.free(px);
-        const face: u32 = w.sys.bg;
-        var ink = false; // the control's own paint put something besides the window colour in its slot
-        for (px) |p| {
-            if (p & 0xFFFFFF != face) ink = true;
-        }
-        try testing.expect(ink);
+        const o: usize = @intCast(cw);
+        const rh = f.hs.control.rect;
+        const rv = f.vs.control.rect;
+        try testing.expectEqual(shadow, px[rh.y * o + rh.x + 10] & 0xFFFFFF); // horizontal: shadow row on top, highlight row below
+        try testing.expectEqual(hilight, px[(rh.y + 1) * o + rh.x + 10] & 0xFFFFFF);
+        try testing.expectEqual(shadow, px[(rv.y + 10) * o + rv.x] & 0xFFFFFF); // vertical: shadow column left, highlight column right
+        try testing.expectEqual(hilight, px[(rv.y + 10) * o + rv.x + 1] & 0xFFFFFF);
+        // Nothing of the window colour or the style is on the rule's own two pixels.
+        try testing.expect(px[rh.y * o + rh.x + 10] & 0xFFFFFF != w.sys.bg);
+        try vShot(&w, look.name);
+    }
+}
+
+test "N4 (real Windows): Windows' own UI Automation reports a native Separator as a Graphic with no name, and the control's name when it has one; no prism provider covers it" {
+    var f = VSeparators{};
+    f.wire();
+    f.vs.control.name = "Divider";
+    var w = try Window.open("verify separator uia", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&f.stack.control);
+    w.sync();
+    vPump(50);
+    try testing.expect(vOwnerDraw(&w) == null);
+    const ui = try UiaClient.open();
+    defer ui.close();
+    // Measured on Windows 11 (26300): an etched STATIC is a Graphic (UIA Image, 50006), not UIA Separator (50038); it is left as Windows reports it.
+    // The OS names a nameless STATIC after the nearest preceding label ("above" here), so the rule is given an explicit empty name.
+    for ([_]struct { c: *const prism.Control, name: []const u8 }{ .{ .c = &f.hs.control, .name = "" }, .{ .c = &f.vs.control, .name = "Divider" } }) |want| {
+        var el: ?*com.IUIAutomationElement = null;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, vSeparatorHwnd(&w, want.c), &el));
+        defer com.release(el.?);
+        var seen: [8]UiaNode = undefined;
+        var n: usize = 0;
+        ui.walk(el.?, 0, &seen, &n);
+        try testing.expectEqual(@as(usize, 1), n);
+        try testing.expectEqual(@as(i32, 50006), seen[0].ctype);
+        try testing.expectEqualStrings(want.name, seen[0].nameStr());
     }
 }
 

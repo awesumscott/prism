@@ -154,7 +154,7 @@ fn isNativeFocusTarget(kind: prism.WidgetKind) bool {
         .group,
         .statusbar,
         .rebar,
-        // Prism-drawn here (`win32_realize.realizes`): an island paints it, no native window takes focus.
+        // A STATIC rule: nothing to focus.
         .separator,
         .context_menu,
         .flyout_popup,

@@ -275,6 +275,10 @@ pub const PixelMetrics = struct {
     /// the host after scaling like `calendar_min`. Null (the default, and every drawn projection) = the control measures its own text grid.
     date_picker_min: ?DateTimeMin = null,
     time_picker_min: ?DateTimeMin = null,
+    /// A native separator's thickness across its axis (win32: `SM_CYEDGE` for a horizontal rule, `SM_CXEDGE` for a vertical one, at the window's DPI), in
+    /// DEVICE px, set by the host after scaling like `calendar_min`. Null (the default, and every drawn projection) = `Separator` measures its own rule.
+    separator_thick_h: ?u16 = null,
+    separator_thick_v: ?u16 = null,
 
     // ── hover face ─────────────────────────────────────────────────────────────────────────────
     /// How far a hovered Button / Checkbox / RadioButton's face (the lit gradient stop; the indicator box
@@ -288,7 +292,7 @@ pub const PixelMetrics = struct {
     pub const reference_dpi: u16 = 96;
 
     /// `u16` fields that are NOT reference-dpi lengths and so stay as written. Empty today: every `u16`
-    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`, `date_picker_min`, `time_picker_min`) are
+    /// here is a length, and the non-length fields (`bevel_depth`, `hover_mix`, `tab_display_inset`, `calendar_min`, `date_picker_min`, `time_picker_min`, `separator_thick_h`, `separator_thick_v`) are
     /// other types, which `scaledFor` skips by type. A future `u16` that is not a length is listed here.
     const unscaled = [_][]const u8{};
 
