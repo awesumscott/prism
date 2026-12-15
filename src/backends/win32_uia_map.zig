@@ -270,9 +270,11 @@ fn isGridRow(t: *const Table, i: u32) bool {
     return t.get(p).kind == .table;
 }
 
-/// The row index of `i` among its table's rows (header band excluded), or null when `i` is no row of a table.
+/// The row index of `i` as the table shows it (header band excluded), or null when `i` is no row of a table: the host's
+/// `display_row` (a sorted table), else its place among the table's children.
 pub fn rowOf(t: *const Table, i: u32) ?u32 {
     if (!isGridRow(t, i)) return null;
+    if (t.get(i).display_row) |d| return d;
     var it = t.children(t.get(i).parent.?);
     var r: u32 = 0;
     while (it.next()) |c| {
@@ -304,19 +306,15 @@ pub fn gridSize(t: *const Table, table: u32) struct { rows: u32, cols: u32 } {
     return .{ .rows = r, .cols = t.get(table).col_count };
 }
 
-/// The cell at (`row`, `col`) of the table, or null past either edge.
+/// The cell at (`row`, `col`) of the table (`row` as displayed), or null past either edge.
 pub fn gridItem(t: *const Table, table: u32, row: u32, col: u32) ?Element {
     var it = t.children(table);
-    var r: u32 = 0;
     while (it.next()) |rc| {
-        if (t.get(rc).synth != .none) continue;
-        if (r == row) {
-            var ci = t.children(rc);
-            var c: u32 = 0;
-            while (ci.next()) |cc| : (c += 1) if (c == col) return cc;
-            return null;
-        }
-        r += 1;
+        if (t.get(rc).synth != .none or rowOf(t, rc) != row) continue;
+        var ci = t.children(rc);
+        var c: u32 = 0;
+        while (ci.next()) |cc| : (c += 1) if (c == col) return cc;
+        return null;
     }
     return null;
 }

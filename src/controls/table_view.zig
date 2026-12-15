@@ -647,8 +647,8 @@ pub const TableView = struct {
         return null;
     }
 
-    /// The inverse of `sortedRow`: where the record `d` is shown.
-    fn displayRow(self: *const TableView, d: DataRow) DisplayRow {
+    /// The inverse of `sortedRow`: where the record `d` is shown (identity with no active sort).
+    pub fn displayRow(self: *const TableView, d: DataRow) DisplayRow {
         if (self.perm) |p| {
             for (p, 0..) |v, i| if (v == d) return .at(i);
         }
@@ -3066,4 +3066,16 @@ test "TableView style: pixels: row over column over table, header_style on the h
     const row = pxSpan(&ps, pxt.rgbaOf(.magenta, false)).?;
     try testing.expect(red[0] > hdr[1] and row[0] > hdr[1]); // header above every data row
     try testing.expect(row[1] - row[0] >= lh / 2); // row 1 drew its colour
+}
+
+test "TableView: displayRow is the inverse of sortedRow, identity unsorted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const rows = [_][]const []const u8{ &.{ "a", "12" }, &.{ "b", "340" }, &.{ "c", "7" } };
+    var tbl = try TableView.init(arena.allocator(), &sample_cols, &rows);
+    try testing.expectEqual(@as(usize, 1), tbl.displayRow(.at(1)).index());
+    tbl.clickHeader(1);
+    tbl.clickHeader(1);
+    for (0..3) |d| try testing.expectEqual(d, tbl.displayRow(tbl.sortedRow(.at(d))).index());
+    try testing.expectEqual(@as(usize, 0), tbl.displayRow(.at(2)).index()); // "7" sorts first, descending as text
 }

@@ -2212,7 +2212,33 @@ fn uiaBuild(ctx: *anyopaque, table: *prism.SemanticNodeTable) bool {
         }
     };
     coords.inIslandScope(d.control, font, Walk{ .table = table, .control = d.control, .host_focused = uiaHostFocused(d, win) }, Walk.run);
-    return table.finish();
+    if (!table.finish()) return false;
+    uiaRefine(table);
+    return true;
+}
+
+/// What the table cannot know, added by the host right after a build, while the tree it was built from is live (each key is a control
+/// address of this very walk). Node VISIBILITY stays under the table's public caps; but a verb the user holds under the caps its own
+/// activation presents (`activationCaps`, what the keyboard presents) is offered as well, so a screen reader can do what the keyboard can
+/// (a cap not held stays hidden and refuses at call time). And a sorted TableView's rows get the place they are shown at.
+fn uiaRefine(table: *prism.SemanticNodeTable) void {
+    for (table.nodes.items, 0..) |*n, i| {
+        if (n.tomb or n.synth != .none) continue;
+        const c: *prism.Control = @ptrFromInt(@as(usize, @intCast(n.key)));
+        const caps = activation.activationCaps(c);
+        if (caps.held.len > 0) for (c.actionList()) |a| {
+            if (caps.has(a.cap)) n.verbs.insert(a.verb);
+        };
+        if (n.kind == .table) if (prism.TableView.fromControl(c)) |tv| {
+            var it = table.children(@intCast(i));
+            var data: usize = 0;
+            while (it.next()) |row| {
+                if (table.nodes.items[row].synth != .none) continue;
+                table.nodes.items[row].display_row = @intCast(tv.displayRow(prism.DataRow.at(data)).index());
+                data += 1;
+            }
+        };
+    }
 }
 
 /// The live control whose node key is `key` in the island's own subtree (the projection's resolver: a key is an address, compared and
@@ -3243,8 +3269,6 @@ pub const Window = struct {
     /// The thread's DPI-awareness context from BEFORE this window entered PMv2, restored in `deinit`
     /// so a host thread that opens a prism window gets its own context back afterwards.
     prev_dpi_ctx: ?DpiAwarenessContext = null,
-    /// `open` entered this thread's COM apartment (an STA, which UI Automation's `UseComThreading` providers need): `deinit` leaves it.
-    com_entered: bool = false,
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -3384,11 +3408,10 @@ pub const Window = struct {
             );
             _ = SetWindowPos(hwnd, null, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
         }
-        const com_entered = com.initializeApartment(); // before the window can be asked for its provider
+        _ = com.initializeApartment(); // an STA for the life of the thread (`deinit` keeps it): UI Automation's `UseComThreading` providers need it, before the window can be asked for its provider
         _ = ShowWindow(hwnd, w32.SW_SHOW);
         _ = UpdateWindow(hwnd);
         return .{
-            .com_entered = com_entered,
             .hwnd = hwnd,
             .hinst = hinst,
             .dpi = dpi,
@@ -6255,10 +6278,10 @@ pub const Window = struct {
             self.tooltip_hwnd = null;
         }
         releaseMeasureFont(&self.measure_ctx); // last: the window's own font, once every child that drew with it (shells included) is gone
-        if (self.com_entered) {
-            self.com_entered = false;
-            com.uninitialize();
-        }
+        // The thread's COM apartment is NOT left here: it lives as long as the thread. UI Automation ties a `UseComThreading` provider to the
+        // apartment it first saw, and a thread whose last window left the apartment (the count reaching zero) then re-entered it for the
+        // next window gets `E_INVALIDARG` from `UiaReturnRawElementProvider`, so every later window is a bare pane to a screen reader
+        // (reproduced: a client reads one window, it closes and is `deinit`ed, the next window's root request fails).
     }
 };
 
@@ -10685,32 +10708,10 @@ fn uiaPattern(comptime T: type, el: *com.IUIAutomationElement, pid: i32, iid: *c
     return @ptrCast(@alignCast(out.?));
 }
 
-var uia_mta_keeper = std.atomic.Value(bool).init(false);
-
-/// A thread that holds the process's multithreaded apartment open for the rest of the run. UI Automation's client binds to the
-/// apartment its first user ran in, and one client instance kept for the run: when the last client of an in-process provider goes (a
-/// test's `close`), UI Automation answers the next window's `UiaReturnRawElementProvider` with `E_INVALIDARG`, so the next test's client
-/// reads a bare pane. A real client is another process and never sits here. One parked thread keeps both alive across tests.
-fn uiaKeepApartments() void {
-    if (uia_mta_keeper.swap(true, .acq_rel)) return;
-    _ = com.initializeApartment(); // this thread's STA too: `Window.deinit` balances its own `open`, and one more keeps the count above zero
-    const Park = struct {
-        fn run() void {
-            _ = com.initializeMultithreaded();
-            _ = UiaClient.open() catch {}; // never closed: see above
-            while (true) Sleep(60_000);
-        }
-    };
-    const th = std.Thread.spawn(.{}, Park.run, .{}) catch return;
-    th.detach();
-    Sleep(50);
-}
-
 /// Run `job.run()` on a worker thread in the multithreaded apartment while this thread pumps: the client then reaches the
 /// provider as a screen reader does (a call from another thread, marshalled to the window's own through the message queue). A
 /// client on the window's own thread blocks that thread in each call, and UI Automation then waits seconds per pattern for it.
 fn uiaOnWorker(job: anytype) !void {
-    uiaKeepApartments();
     const Job = @typeInfo(@TypeOf(job)).pointer.child;
     const Run = struct {
         fn go(j: *Job, done: *std.atomic.Value(bool), err: *?anyerror) void {
@@ -10742,6 +10743,7 @@ const UiaPatFixture = struct {
     closes: u32 = 0,
     tag: prism.Tag = undefined,
     gated_tag: prism.Tag = undefined,
+    held_tag: prism.Tag = undefined,
     check: prism.Checkbox = undefined,
     inner: prism.TextBlock = undefined,
     exp: prism.Expander = undefined,
@@ -10749,13 +10751,14 @@ const UiaPatFixture = struct {
     step: prism.Stepper = undefined,
     one: prism.Button = undefined,
     two: prism.Button = undefined,
-    kids: [8]*prism.Control = undefined,
+    kids: [9]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
     card: prism.Card = undefined,
     ring_items: [6]*prism.Control = undefined,
     ring: prism.FocusRing = undefined,
 
     const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));
+    const admin_held = [_]prism.Cap{ADMIN};
 
     fn close(_: *prism.Control, ctx: ?*anyopaque) void {
         const n: *u32 = @ptrCast(@alignCast(ctx.?));
@@ -10767,6 +10770,10 @@ const UiaPatFixture = struct {
         self.tag.control.ctx = &self.closes;
         self.gated_tag = prism.Tag.initClosable("secret", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
         self.gated_tag.control.ctx = &self.closes;
+        // gated behind a cap the user's own activation presents (as the keyboard would): offered and runs
+        self.held_tag = prism.Tag.initClosable("trusted", .{ .verb = .invoke, .cap = ADMIN, .handler = close });
+        self.held_tag.control.ctx = &self.closes;
+        self.held_tag.invoke_caps = .{ .held = &admin_held };
         self.check = prism.Checkbox.init("Wrap", false);
         self.inner = prism.TextBlock.init("inner");
         self.exp = prism.Expander.init("More", &self.inner.control);
@@ -10776,7 +10783,7 @@ const UiaPatFixture = struct {
         self.step.control.name = "Steps";
         self.one = prism.Button.init("One", &.{.{ .verb = .invoke }});
         self.two = prism.Button.init("Two", &.{.{ .verb = .invoke }});
-        self.kids = .{ &self.tag.control, &self.gated_tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.step.control, &self.one.control, &self.two.control };
+        self.kids = .{ &self.tag.control, &self.gated_tag.control, &self.held_tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.step.control, &self.one.control, &self.two.control };
         self.stack = prism.StackPanel.init(&self.kids);
         self.card = prism.Card.init("Patterns", &self.stack.control);
         self.ring_items = .{ &self.tag.control, &self.check.control, &self.exp.control, &self.pager.control, &self.one.control, &self.two.control };
@@ -10827,10 +10834,20 @@ test "uia patterns: the client invokes a Tag's close, toggles a Checkbox, expand
             const secret = try uiaMust(ui, top.?, "secret");
             defer com.release(secret);
             try testing.expect(uiaPattern(com.IUIAutomationInvokePattern, secret, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) == null);
+            // A close gated behind a cap the user's own activation holds (what the keyboard presents) is offered, and runs.
+            const trusted = try uiaMust(ui, top.?, "trusted");
+            defer com.release(trusted);
+            const tinv = uiaPattern(com.IUIAutomationInvokePattern, trusted, uia_pat.invoke, &com.IID_IUIAutomationInvokePattern) orelse return error.NoInvoke;
+            defer com.release(tinv);
+            try testing.expectEqual(com.S_OK, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
+            f.held_tag.invoke_caps = .{}; // the user stops holding it: the call refuses
+            try testing.expectEqual(com.E_ACCESSDENIED, tinv.vtbl.Invoke(tinv));
+            try testing.expectEqual(@as(u32, 2), f.closes);
             // The close turns cap-gated after the client took its pattern: the action is refused, not run.
             f.tag.kind = .{ .closable = .{ .verb = .invoke, .cap = UiaPatFixture.ADMIN, .handler = UiaPatFixture.close } };
             try testing.expectEqual(com.E_ACCESSDENIED, inv.vtbl.Invoke(inv));
-            try testing.expectEqual(@as(u32, 1), f.closes);
+            try testing.expectEqual(@as(u32, 2), f.closes);
 
             // Toggle: the state flips through the checkbox's own toggle verb, and the next read shows it.
             const wrap = try uiaMust(ui, top.?, "Wrap");
@@ -11218,6 +11235,74 @@ test "uia patterns: a Console's scrollback is a read-only Value on a Document" {
         }
     };
     var job = Job{ .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia patterns: a sorted TableView is addressed in display order: GetItem, GridItem.Row and Select name the row as shown" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" }, &.{ "c.txt", "7" } };
+    var tv = try prism.TableView.init(arena.allocator(), &cols, &rows);
+    tv.control.name = "Files";
+    tv.clickHeader(1);
+    tv.clickHeader(1); // Size, descending as text: "7", "340", "12" (data rows 2, 1, 0)
+    tv.setRowCursor(prism.DisplayRow.at(2));
+    var kids = [_]*prism.Control{&tv.control};
+    var stack = prism.StackPanel.init(&kids);
+    var card = prism.Card.init("Sorted", &stack.control);
+    var w = try Window.open("verify uia sorted grid", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, null);
+    const Job = struct {
+        tv: *prism.TableView,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            const grid_el = try uiaMust(ui, top.?, "Files");
+            defer com.release(grid_el);
+            const gp = uiaPattern(com.IUIAutomationGridPattern, grid_el, uia_pat.grid, &com.IID_IUIAutomationGridPattern) orelse return error.NoGrid;
+            defer com.release(gp);
+            // display row 0 is the "7" row (data row 2)
+            var cell: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, gp.vtbl.GetItem(gp, 0, 1, &cell));
+            defer com.release(cell.?);
+            const vp = uiaPattern(com.IUIAutomationValuePattern, cell.?, uia_pat.value, &com.IID_IUIAutomationValuePattern) orelse return error.NoValue;
+            defer com.release(vp);
+            var b: ?[*:0]u16 = null;
+            try testing.expectEqual(com.S_OK, vp.vtbl.get_CurrentValue(vp, &b));
+            var nb: [32]u8 = undefined;
+            try testing.expectEqualStrings("7", com.bstrToUtf8(b, &nb));
+            com.freeBstr(b);
+            const gi = uiaPattern(com.IUIAutomationGridItemPattern, cell.?, uia_pat.grid_item, &com.IID_IUIAutomationGridItemPattern) orelse return error.NoGridItem;
+            defer com.release(gi);
+            var n: i32 = -1;
+            try testing.expectEqual(com.S_OK, gi.vtbl.get_CurrentRow(gi, &n));
+            try testing.expectEqual(@as(i32, 0), n);
+            // Select the row the cell sits in: the displayed first row becomes the selected one (it was the third)
+            var row_el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.walker.vtbl.GetParentElement(ui.walker, cell.?, &row_el));
+            defer com.release(row_el.?);
+            const sp = uiaPattern(com.IUIAutomationSelectionItemPattern, row_el.?, uia_pat.selection_item, &com.IID_IUIAutomationSelectionItemPattern) orelse return error.NoSelItem;
+            defer com.release(sp);
+            try testing.expectEqual(com.S_OK, sp.vtbl.Select(sp));
+            try testing.expectEqual(@as(usize, 0), self.tv.row_cursor.index());
+            try testing.expectEqual(@as(usize, 2), self.tv.sortedRow(self.tv.row_cursor).index());
+            var sel: i32 = 0;
+            try testing.expectEqual(com.S_OK, sp.vtbl.get_CurrentIsSelected(sp, &sel));
+            try testing.expectEqual(@as(i32, 1), sel);
+        }
+    };
+    var job = Job{ .tv = &tv, .hwnd = isl.hwnd };
     try uiaOnWorker(&job);
 }
 

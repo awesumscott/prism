@@ -149,7 +149,7 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   ExpandCollapse, SelectionItem and Selection, Value, RangeValue, Grid, GridItem, Table and TableItem. Each acts through `win32_uia_act.zig`:
   a verb the control offers runs through `invokeAction` with `activationCaps` (what the keyboard presents), a value (a number, text, a row)
   through the control's typed setter after the same cap and disabled gate, so a cap not held answers `E_ACCESSDENIED` and a disabled
-  control `UIA_E_ELEMENTNOTENABLED`; the table is built with the public caps, so a cap-gated verb is not offered as a pattern. A `TableView`
+  control `UIA_E_ELEMENTNOTENABLED`; the table is built with the public caps (visibility), and the host then adds the verbs the control offers under its own `activationCaps`, so a verb the user holds is offered and one not held is hidden and refuses. A `TableView`
   is a DataGrid: the table node carries a header band and one HeaderItem per column (synthesized nodes, `Node.synth`), a row is a DataItem and
   each cell a GridItem and TableItem. A Console or Repl is a Document whose read-only Value is its scrollback (`VTable.semanticText`). Fragment
   `SetFocus` moves the ring and the island's window. Events follow in U4.

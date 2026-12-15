@@ -91,6 +91,9 @@ pub const Node = struct {
     /// Not a control: a node the table adds for a `.table` widget's column header (UI Automation's Table pattern reads the
     /// headers as elements). `col_header_row` is the header band (first child of the table), `col_header` one column's title.
     synth: Synth = .none,
+    /// A row of a `.table` node: where it is shown, when that is not its place among the table's children (a sorted TableView keeps
+    /// its row children in data order). Set by the host after the build; null reads as the child's own place.
+    display_row: ?u32 = null,
     /// A `col_header`'s column.
     col: u32 = 0,
     /// A `.table` node's column count.

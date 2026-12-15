@@ -458,7 +458,7 @@ fn doAct(c: Cur, req: Request) HRESULT {
     const n = c.v.t.get(c.v.e);
     if (n.state.tree.disabled) return com.UIA_E_ELEMENTNOTENABLED;
     const pk: u64 = if (n.parent) |par| c.v.t.get(par).key else 0;
-    const idx = siblingIndex(c.v.t, c.v.e);
+    const idx: usize = map.rowOf(c.v.t, c.v.e) orelse siblingIndex(c.v.t, c.v.e); // a table's row by where it is shown
     const host = c.p.island.host;
     return switch (host.act(host.ctx, n.key, pk, idx, req)) {
         .done => com.S_OK,
