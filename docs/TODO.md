@@ -98,6 +98,14 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9VDHZT`](#01M9VDHZTYCVKAGQ9T03SHR1Q4) paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)
 - [ ] `01M9VHK06` Radio groups can be named: an accessible name for the group (web role=radiogroup, UIA Group) that today is synthesized unnamed #prism #a11y #design
   From 01M9VC1N0 (2026-12-14): radios share a Signal and no container node, so the web mirror synthesizes one role=radiogroup per (parent,…
+- [ ] `01M9VJ85T` G1: FocusRing answers a radio group's host, position and stop; a caption's access key lands on the group's stop #prism #a11y
+  \### G1: `FocusRing` answers a radio group's host, a member's position, and a member's stop; a caption's access key lands on the stop
+- [ ] `01M9VJ85X` G2: Mirror stream v6: the host is the radiogroup, radios carry position and size, the synthesized element is removed #prism #a11y
+  \### G2: Mirror stream v6: the host is the `radiogroup`, radios carry position and size, the synthesized element is removed
+- [ ] `01M9VJ85Y` G3: The UIA snapshot and map carry the radio group host and set position (replaces U1's synthesized Group) #prism #a11y
+  \### G3: The UIA snapshot and map carry the host and the set position
+- [ ] `01M9VJ860` G4: Win32 native: the group box precedes its members in z-order; WS_GROUP follows the group key #prism #a11y
+  \### G4: Win32 native: the group box precedes its members in z-order; `WS_GROUP` follows the group key
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
