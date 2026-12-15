@@ -94,6 +94,7 @@ pub const Expander = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Expander = @fieldParentPtr("control", c);
+        self.control.sem_state.expanded = self.expanded; // an app may write `expanded` directly; every projection follows a measure
         if (avail.h == 0) return .{ .w = 0, .h = 0 };
         const header_h = ctx.nativeControlH(avail.h);
         self._header_h = header_h;
@@ -431,4 +432,16 @@ test "Expander native: the header is nativeControlH for measure, arrange and the
     var collapsed = Expander.init("Title", &content.control);
     const dw = collapsed.control.measure(.{ .w = 200, .h = 200 }, .{ .textWidthFn = wide, .line_height = 8 });
     try testing.expectEqual(@as(u16, 6 * ("> Title".len)), dw.w);
+}
+
+test "Expander: sem_state.expanded follows a direct write to `expanded` after a measure" {
+    var content = TextBlock.init("hello");
+    var exp = Expander.init("Section", &content.control);
+    try testing.expectEqual(@as(?bool, false), exp.control.sem_state.expanded);
+    exp.expanded = true;
+    _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(@as(?bool, true), exp.control.sem_state.expanded);
+    exp.expanded = false;
+    _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    try testing.expectEqual(@as(?bool, false), exp.control.sem_state.expanded);
 }

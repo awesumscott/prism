@@ -205,7 +205,9 @@ fn altKey(key: Key, char: u21, apple: bool) ?Key {
     if (char > 0x7E and apple) return null;
     if (char >= 0x20 and char <= 0x7E) {
         if (ctrlLetter(key, char)) |letter| return letter;
-        if (char >= '0' and char <= '9') return @fromBackingInt(@intCast(@backingInt(Key.digit0) + @as(u8, @intCast(char - '0'))));
+        // Only the digit row: Alt+numpad digits are Windows' Alt-codes (Alt+0233), no access key.
+        const dk = @backingInt(key);
+        if (char >= '0' and char <= '9' and dk >= @backingInt(Key.digit0) and dk <= @backingInt(Key.digit9)) return @fromBackingInt(@intCast(@backingInt(Key.digit0) + @as(u8, @intCast(char - '0'))));
         return null;
     }
     const k = @backingInt(key);
@@ -236,6 +238,9 @@ pub fn translateFor(apple: bool, key: Key, mods: Mods, char: u21, text_focused: 
     }
     if (mods.alt and !mods.ctrl and !mods.meta) {
         if (altKey(key, char, apple)) |k| return Keystroke.with(k, mods);
+        // An Alt+numpad digit is a Windows Alt-code's digit: neither an access key nor text.
+        const nk = @backingInt(key);
+        if (nk >= @backingInt(Key.numpad0) and nk <= @backingInt(Key.numpad9)) return null;
     }
     if (text_focused) return null;
     if (mods.meta or (mods.ctrl and !mods.alt)) return null;

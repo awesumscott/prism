@@ -144,9 +144,14 @@ pub fn stripInto(buf: []u8, raw: []const u8) []const u8 {
     var it = Spans.init(raw);
     while (it.next()) |sp| {
         const k = @min(sp.text.len, buf.len - n);
+        if (k < sp.text.len) {
+            // Cut the span itself (not the copy) so a scalar straddling the capacity is dropped whole.
+            const fit = unicode.cutScalar(sp.text, k);
+            @memcpy(buf[n..][0..fit.len], fit);
+            return buf[0 .. n + fit.len];
+        }
         @memcpy(buf[n..][0..k], sp.text[0..k]);
         n += k;
-        if (k < sp.text.len) return unicode.cutScalar(buf[0..n], n -| 3);
     }
     return buf[0..n];
 }
@@ -300,4 +305,12 @@ test "Spans: the stripped label as slices of raw, agreeing with parseMnemonic" {
         try testing.expectEqual(want.at, at);
         try testing.expectEqual(want.text.len, strippedLen(raw));
     }
+}
+
+test "stripInto: a label over the buffer is cut at the buffer's capacity, not three bytes short" {
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("abcdefgh", stripInto(&buf, "&abcdefghij"));
+    try testing.expectEqualStrings("abcdefgh", stripInto(&buf, "abcd&efghij"));
+    try testing.expectEqualStrings("abcdefg", stripInto(&buf, "abcdefg\u{e9}&x")); // a scalar is never split
+    try testing.expectEqualStrings("abcdefgh", stripInto(&buf, "abcdefgh")); // exact fit
 }

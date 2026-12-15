@@ -458,6 +458,8 @@ export function translateKey(ev, keyMap, apple = isApplePlatform(globalThis.navi
   if (Array.from(key).length !== 1) return 0;
   // Alt (+Shift) with an ASCII letter or digit is the access-key chord, keyed by the character the layout produced (AZERTY's A
   // is `KeyA` whatever the physical key); macOS Option's composed character is not ASCII, so it stays text.
+  // An ASCII digit is a chord only from the digit row (`Digit*`): Alt+numpad digits are Windows' Alt-codes (Alt+0233), no access key.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[0-9]$/.test(key) && !/^Digit[0-9]$/.test(ev.code || "")) return 0;
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[A-Za-z0-9]$/.test(key)) return chord((/[0-9]/.test(key) ? "Digit" : "Key") + key.toUpperCase(), mods & ~MODS.META);
   // Alt with a non-ASCII character off Apple platforms is a non-Latin layout (Cyrillic, Greek): the physical letter or digit key names
   // the Latin mnemonic, as the host does. Option on Apple composes the character: text.
@@ -489,7 +491,8 @@ export function isApplePlatform(nav) {
 export function isAccessChord(ev, wire) {
   if (!ev.altKey || ev.ctrlKey || ev.metaKey || typeof ev.key !== "string") return false;
   // a non-Latin layout's character reaches here as the physical key's chord (`translateKey`); on Apple it is text
-  return /^[A-Za-z0-9]$/.test(ev.key) || (Array.from(ev.key).length === 1 && ev.key.codePointAt(0) > 0x7f && !isText(wire));
+  if (/^[0-9]$/.test(ev.key)) return /^Digit[0-9]$/.test(ev.code || "");
+  return /^[A-Za-z]$/.test(ev.key) || (Array.from(ev.key).length === 1 && ev.key.codePointAt(0) > 0x7f && !isText(wire));
 }
 
 /** A wire value that is text (the input element produces it), not a chord. */

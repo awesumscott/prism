@@ -570,6 +570,7 @@
    "name": "Alt+7 is the access-key chord on a digit",
    "page": {
     "key": "7",
+    "code": "Digit7",
     "altKey": true
    },
    "host": {
@@ -583,6 +584,21 @@
     "dom": "Digit7",
     "mods": "a"
    }
+  },
+  {
+   "name": "Alt+Numpad1 (a Windows Alt-code digit) is no chord and no text",
+   "page": {
+    "key": "1",
+    "code": "Numpad1",
+    "altKey": true
+   },
+   "host": {
+    "key": "numpad1",
+    "mods": "a",
+    "char": 49,
+    "text_focused": false
+   },
+   "expect": null
   },
   {
    "name": "Alt+a on AZERTY (the A character sits on the physical Q key) is the chord of the letter",
