@@ -479,6 +479,7 @@ pub fn build(b: *std.Build) !void {
     const win32_host_roots = [_]struct { file: []const u8, prism: bool, wgz_input: bool = false }{
         .{ .file = "win32_com", .prism = false }, // COM by hand: GUIDs, VARIANT/BSTR/SAFEARRAY, the provider and client vtables, checked against the headers (U2, 01M9V871T)
         .{ .file = "win32_uia", .prism = true }, // the UI Automation providers: hit test, runtime ids (U2, 01M9V871T)
+        .{ .file = "win32_uia_act", .prism = true }, // what a UI Automation pattern does to a control: cap-checked verbs, typed setters (U3, 01M9V871V)
         .{ .file = "win32_uia_map", .prism = true }, // UI Automation: role + kind to ControlType, patterns, properties, synthesized radio groups (U1, 01M9V871F)
         .{ .file = "win32_theme", .prism = true }, // colorToGdiRgb / themedButtonColors / themedItemColors
         .{ .file = "win32_tooltip", .prism = false }, // Tooltip TTM_*/TOOLINFOW helpers (01KXK2Q75)

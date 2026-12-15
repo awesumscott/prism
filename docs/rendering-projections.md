@@ -145,7 +145,14 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   provider per element, one object holding `(island, key)` that resolves against the island's current
   `SemanticNodeTable` on every call (a key no longer present answers `UIA_E_ELEMENTNOTAVAILABLE`), over the
   `win32_uia_map.zig` mapping; native controls keep their own UIA. The island thread is a COM STA and the providers
-  declare `UseComThreading`, so calls arrive on it. Patterns, `SetFocus` and events follow in U3 / U4.
+  declare `UseComThreading`, so calls arrive on it. The patterns (U3) are small objects over the same `(island, key)`: Invoke, Toggle,
+  ExpandCollapse, SelectionItem and Selection, Value, RangeValue, Grid, GridItem, Table and TableItem. Each acts through `win32_uia_act.zig`:
+  a verb the control offers runs through `invokeAction` with `activationCaps` (what the keyboard presents), a value (a number, text, a row)
+  through the control's typed setter after the same cap and disabled gate, so a cap not held answers `E_ACCESSDENIED` and a disabled
+  control `UIA_E_ELEMENTNOTENABLED`; the table is built with the public caps, so a cap-gated verb is not offered as a pattern. A `TableView`
+  is a DataGrid: the table node carries a header band and one HeaderItem per column (synthesized nodes, `Node.synth`), a row is a DataItem and
+  each cell a GridItem and TableItem. A Console or Repl is a Document whose read-only Value is its scrollback (`VTable.semanticText`). Fragment
+  `SetFocus` moves the ring and the island's window. Events follow in U4.
 
 What it **discards** (why it's a third framework, not cheap reuse):
 - **The event loop inverts.** `runLive` owns a poll loop; Win32 owns the message pump (`GetMessage`/

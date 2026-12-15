@@ -38,7 +38,7 @@ pub const Expander = struct {
     /// measured one in every projection.
     _header_h: u16 = 1,
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
@@ -63,6 +63,11 @@ pub const Expander = struct {
             .title = title,
             .content = content,
         };
+    }
+
+    /// `c` as the `Expander` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Expander {
+        return core.downcast(Expander, c);
     }
 
     /// Toggle between expanded and collapsed states. Invalidates at the measure level

@@ -654,6 +654,10 @@ pub const Control = struct {
         /// `null` (default) ⇒ the plain `name` field, unchanged for every other control — most controls'
         /// name is author-set once and never drifts from what it was constructed with.
         semanticName: ?*const fn (*const Control) []const u8 = null,
+        /// Long text the control shows that no widget carries (a Console's scrollback), written to `w` when a reader asks for it: the
+        /// node table (UI Automation's read-only Value) takes it; the wire, text and mirror projections do not carry it. `null` (default)
+        /// ⇒ none.
+        semanticText: ?*const fn (*const Control, w: *std.Io.Writer) std.Io.Writer.Error!void = null,
         /// The control's actions when they are DERIVED from the control's own state (a closable Tag's close),
         /// read at the live address on every use, so no stored slice can dangle after a move. Consulted by
         /// `actionList` only when the `actions` field is empty: a host that installs `actions` itself wins.

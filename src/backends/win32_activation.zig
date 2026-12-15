@@ -47,6 +47,7 @@ pub fn activationCaps(c: *Control) CapSet {
     if (prism.Button.fromControl(c)) |b| return b.invoke_caps;
     if (prism.Checkbox.fromControl(c)) |cb| return cb.invoke_caps;
     if (prism.RadioButton.fromControl(c)) |r| return r.invoke_caps;
+    if (prism.Tag.fromControl(c)) |t| return t.invoke_caps; // the chip's close: its keyboard path presents the same set
     return .{};
 }
 

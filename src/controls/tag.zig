@@ -47,7 +47,7 @@ pub const Tag = struct {
     invoke_caps: CapSet = .{},
     pub const Kind = union(enum) { label, closable: Action };
 
-    const vtable = Control.VTable{
+    pub const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
@@ -75,6 +75,11 @@ pub const Tag = struct {
 
     fn isClosable(self: *const Tag) bool {
         return self.kind == .closable;
+    }
+
+    /// `c` as the `Tag` embedding it, only if it really is one (vtable identity, not a descriptor kind).
+    pub fn fromControl(c: *Control) ?*Tag {
+        return core.downcast(Tag, c);
     }
 
     /// Create a non-closable label tag.

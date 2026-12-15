@@ -114,7 +114,23 @@ pub fn ConsoleTyped(
             .text_preedit = preeditFn,
             // widget = null — cell-composite only
             .native = .owner_draw,
+            .semanticText = semanticTextFn,
         };
+
+        /// The scrollback, oldest line first, one per line, then the partial line in progress: what a screen reader (UI Automation's
+        /// Value) reads. The input row is the user's own typing and is not in it.
+        fn semanticTextFn(c: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.writeScrollback(w);
+        }
+
+        pub fn writeScrollback(self: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            for (0..self.ring.count()) |i| {
+                try w.writeAll(self.ring.get(i).?);
+                try w.writeByte('\n');
+            }
+            if (self.partial) try w.writeAll(self.ring.head());
+        }
 
         // ── init ─────────────────────────────────────────────────────────────────────────────────────
 
