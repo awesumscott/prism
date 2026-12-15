@@ -587,6 +587,19 @@ check('ax-roles', 'the computed tree carries each control with the role and acce
 	one('region', 'demo rows'); // the Viewer: a focusable stop with a role and the app's own name, not a bare node
 	t.expect(axFind(tree, 'region', 'Scrollable area').length === 0, 'the Viewer shows the page fallback though the app named it');
 	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
+	// the radios share a signal, not a container: the mirror wraps them in one radiogroup; the toolbar is a toolbar of two buttons
+	one('radiogroup');
+	for (const r of ['Small', 'Medium', 'Large']) one('radio', r);
+	one('toolbar');
+	one('button', 'Bold');
+	one('button', 'Italic');
+	const kin = await page.evaluate(() => ({
+		radios: [...document.querySelectorAll('[role=radiogroup] > [role=radio]')].map((e) => e.getAttribute('aria-label')).join(),
+		buttons: [...document.querySelectorAll('[role=toolbar] > [role=button]')].map((e) => e.getAttribute('aria-label')).join(),
+		orient: document.querySelector('[role=toolbar]')?.getAttribute('aria-orientation'),
+	}));
+	t.expect(kin.radios === 'Small,Medium,Large', `the radiogroup holds: ${kin.radios}`);
+	t.expect(kin.buttons === 'Bold,Italic' && kin.orient === 'horizontal', `the toolbar holds: ${kin.buttons} (${kin.orient})`);
 	t.expect(axFind(tree, 'gridcell', 'ID').length === 3 && axFind(tree, 'gridcell', 'Name').length === 3, 'the table cells are not three ID and three Name gridcells');
 	t.expect(tree.some((n) => n.role === 'text' && /^keys held: /.test(n.name)), 'the status line is not in the tree as text');
 	// the canvas is aria-hidden: nothing of the tree is its (a second "prism web demo" would be the canvas read through)
@@ -643,9 +656,17 @@ check('ax-states', 'focus follows Tab in the tree; the selected row is selected;
 	t.expect(sel.length === 1 && sel[0].role === 'row' && sel[0].name === 'A-101', `selected: ${sel.map(axDesc).join('; ') || 'nothing'}, wanted row A-101`);
 	const domSel = await page.evaluate(() => [...document.querySelectorAll('[aria-selected]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-selected')).join());
 	t.expect(domSel === 'A-101=true,B-202=false,C-303=false', `the mirror's aria-selected: ${domSel}`);
-	// the demo has no checkbox, disabled node or disclosure: none may claim those states
-	const other = tree.filter((n) => n.st.has('checked') || n.st.has('disabled') || n.st.has('expanded'));
+	// roving tabindex: the radiogroup's one tabbable radio is the checked one, the toolbar's one tabbable button its first
+	const tabs = await page.evaluate(() => ({
+		radios: [...document.querySelectorAll('[role=radio]')].map((e) => e.getAttribute('tabindex')).join(),
+		buttons: [...document.querySelectorAll('[role=toolbar] > [role=button]')].map((e) => e.getAttribute('tabindex')).join(),
+	}));
+	t.expect(tabs.radios === '-1,0,-1', `the radios' tabindex: ${tabs.radios}, wanted -1,0,-1 (the checked radio is the stop)`);
+	t.expect(tabs.buttons === '0,-1', `the toolbar buttons' tabindex: ${tabs.buttons}, wanted 0,-1`);
+	// the demo has no checkbox, disabled node or disclosure; its one checked node is the Medium radio
+	const other = tree.filter((n) => n.st.has('disabled') || n.st.has('expanded') || (n.st.has('checked') && !(n.role === 'radio' && n.name === 'Medium')));
 	t.expect(other.length === 0, `nodes claiming checked, disabled or expanded: ${other.map(axDesc).join('; ')}`);
+	t.expect(axFind(tree, 'radio', 'Medium').every((n) => n.st.has('checked')), 'the Medium radio is not checked in the tree');
 });
 
 check('ax-menu', 'the context menu is a menu of menuitems: a keyboard-opened one has focus on its first item, a pointer-opened one on the menu itself; it leaves the tree on Escape', async (t) => {

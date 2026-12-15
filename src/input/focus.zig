@@ -88,6 +88,12 @@ pub const FocusRing = struct {
         }
         return c == (preferred orelse first.?);
     }
+    /// The identity of the "one Tab stop, arrows inside" group `c` belongs to (a radio group's shared signal, a roving
+    /// container's address), or null for a control in none. Public for the same reason as `isTabStop`.
+    pub fn groupKey(c: *const Control) ?*const anyopaque {
+        const m = memberOf(c) orelse return null;
+        return m.key;
+    }
     /// The eligible ring member of `m`'s group after (`forward`) or before the focused one, wrapping; or the
     /// first/last when `edge`. Null when there is none other than the focused one.
     fn groupNeighbour(self: *const FocusRing, m: Member, forward: bool, edge: bool) ?usize {
