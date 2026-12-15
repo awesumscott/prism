@@ -170,6 +170,15 @@ pub fn scrollText(t: Target, offset: usize, top: bool, caps: CapSet) Outcome {
     return .done;
 }
 
+pub const ScrollPlan = enum { act, done, unsupported };
+
+/// What ScrollIntoView does for a text node: a control that scrolls its text (`has_hook`) is asked to; one that cannot is done when the
+/// range start is already drawn (`shown`) and cannot otherwise.
+pub fn scrollPlan(has_hook: bool, shown: bool) ScrollPlan {
+    if (has_hook) return .act;
+    return if (shown) .done else .unsupported;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const ADMIN: prism.Cap = @fromBackingInt(@intCast(1));

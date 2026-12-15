@@ -340,15 +340,22 @@ pub const NativeWidget = struct {
     }
 };
 
-/// A text control's caret, selection anchor and first visible line (`VTable.semanticCaret`), as byte offsets into its text.
+/// A text control's caret, selection anchor and where its text is drawn (`VTable.semanticCaret`), as byte offsets into its text.
 pub const SemanticCaret = struct {
     caret: usize,
     anchor: usize,
-    /// The first visible row's offset: a row start (`VTable.semanticRows`), or a hard line's start with no hook.
+    /// The first drawn row's offset: a row start (`VTable.semanticRows`), or a hard line's start with no hook.
     view: usize = 0,
-    /// How many rows of the text the control shows from `view`; 0 (default) ⇒ as many as its rect holds. A Console shows one row less
-    /// than its rect (the input row is not in its text), a scrolled-up Repl too.
-    view_rows: usize = 0,
+    /// How many lines (rows) of the text are drawn from `view`, one screen row each from the top of the control; `null` (default) ⇒ as
+    /// many as the rect holds. A Console draws the committed scrollback lines only: its input row is no part of its text and a partial
+    /// line is not drawn, so a short or scrolled-up scrollback draws fewer than the rect holds.
+    view_rows: ?usize = null,
+    /// The text's LAST line is drawn on this screen row, apart from the lines counted by `view_rows` (a Repl's input row, always the
+    /// control's bottom row); every other line outside `view_rows`, an undrawn partial line included, has no row. `null` (default) ⇒
+    /// the last line has no place of its own.
+    tail_row: ?usize = null,
+    /// The caret moves on its own (a typed input row) though a client cannot set a selection: the node reports caret changes.
+    live: bool = false,
 };
 
 /// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a

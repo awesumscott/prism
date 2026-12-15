@@ -172,10 +172,15 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
 
   **Text pattern** (`win32_uia_text.zig` is the pure model, the COM objects are in `win32_uia.zig`). A node is a text node (`Node.text`) when its
   control is an unmasked TextInput or TextArea or has `semanticText` (a Console, a Repl); a masked field offers no Text pattern (its Value is the
-  stars). The text is the node's own `value`, with the caret, selection anchor, first visible row and rows shown (`VTable.semanticCaret`, byte
-  offsets; a `semanticText` control without the hook has its caret at the end of its text). A Repl's text is its scrollback and then its input
+  stars). The text is the node's own `value`, with the caret, selection anchor and where it is drawn (`VTable.semanticCaret`, byte offsets: `view`, the first drawn
+  row; `view_rows`, how many lines are drawn from it, one screen row each from the top; `tail_row`, the screen row the LAST line is drawn on besides;
+  `live`, a caret that moves though a client cannot select; a `semanticText` control without the hook has its caret at the end of its text). A Repl's text is its scrollback and then its input
   row (prompt and typed input, on a row of its own after an open partial line), with the caret and anchor at the input cursor, so a typed key is a
-  `TextChanged`; a Console's text stays its output (its input row is not in it). A range is a byte span held with its provider and resolved against the
+  `TextChanged` and a caret move a `TextSelectionChanged` (`SupportedTextSelection` is Single, `Select` still `UIA_E_NOTSUPPORTED`); a Console's text stays
+  its output (its input row is not in it). Both draw the committed scrollback lines from the top and never the partial line; a Repl draws its input row on the
+  control's bottom row whatever the scrollback shows, so its node has `view_rows` = the committed lines drawn (fewer than the rect holds for a short or
+  scrolled-up scrollback) and `tail_row` = the bottom row: a line outside those (the partial line) has no box, `GetVisibleRanges` answers the scrollback drawn and
+  the input row as two ranges (one when they meet), and `RangeFromPoint` on the input row finds it. A range is a byte span held with its provider and resolved against the
   island's current table on every call, clamped to the text as it then is (a range keeps its bytes, so it does not grow with the text; ask for
   `DocumentRange` again). Units: a character is a scalar; a line is a hard line (`\n` ends it and belongs to it, and a text ending in `\n` has
   the empty line the caret sits on); a word is a run of letters/digits or of other marks with the blanks after it and one line break (`\r\n` is one break, one character, and not part of the line's text); an empty range is an insertion point: `Move` moves it by units and keeps it empty (a count of 0 changes nothing), and expanding it at the end of the text by Character or Word leaves it empty; Format and
@@ -183,12 +188,14 @@ What it reuses + supplies (the genuine value — these are what raw USER32 *lack
   of each row's first byte for the wrap width it last laid out in, taken from the control's own wrap code; the TextArea's `rowsOfLine`), and the
   node carries them (`Node.rows`): the Line unit is then a screen row (a soft wrap ends a row, a hard break ends it and belongs to it), and
   `view` is a row start. Boxes (`GetBoundingRectangles`, `RangeFromPoint`, `GetVisibleRanges`) are on the island's cell grid from the node's
-  rect, one per row (per hard line for a control with no rows hook, a Console), counting the rows shown as the control reports them (`view_rows`; a Console shows its
-  rect less the input row). `Select` goes through `VTable.semanticSelect`
+  rect, one per row (per hard line for a control with no rows hook, a Console), for the lines the control reports drawn (`view_rows`, `tail_row`); a point
+  past the end of a soft-wrapped row is on that row's last scalar. The node table accepts a rows answer only when it is ascending from 0, inside the text, on no
+  scalar or CRLF interior, and starts a row after every `\n`. `Select` goes through `VTable.semanticSelect`
   (TextInput, TextArea; a Console's scrollback has none and answers `UIA_E_NOTSUPPORTED`, and `SupportedTextSelection` is None for it).
   `ScrollIntoView` goes through `VTable.semanticScroll` (TextArea, Console, Repl): the control scrolls so the range start's row is at the top
   (`alignToTop`) or the bottom of its view, as far as the text allows, gated by the `scroll` verb and the disabled flag like the other
-  pattern verbs; a control with no such hook (a TextInput) answers `S_OK` when the start is already shown and `UIA_E_NOTSUPPORTED` otherwise.
+  pattern verbs; a control with no such hook (a TextInput, which never scrolls its text: what its width cuts off is out of reach) answers `S_OK` when the start is drawn (on a
+  drawn line and in a column the width holds) and `UIA_E_NOTSUPPORTED` otherwise.
   `FindAttribute` and the attribute values other than IsReadOnly are not supported. A change of text raises `TextChanged`, a
   change of caret or selection (a node that can select) `TextSelectionChanged`, both from the snapshot diff (3b).
 

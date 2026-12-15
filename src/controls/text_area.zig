@@ -131,9 +131,11 @@ pub fn TextAreaTyped(comptime cap: usize) type {
                 self: *const Self,
                 list: *std.ArrayList(u32),
                 alloc: std.mem.Allocator,
+                t: []const u8,
                 failed: bool = false,
                 pub fn row(f: *@This(), r: Row) bool {
                     const at: u32 = @intCast(f.self.unkey(r.start));
+                    if (at > 0 and at < f.t.len and f.t[at - 1] == '\r' and f.t[at] == '\n') return true; // a CRLF is one break: no row starts inside it
                     if (f.list.items.len > 0 and at <= f.list.items[f.list.items.len - 1]) return true;
                     f.list.append(f.alloc, at) catch {
                         f.failed = true;
@@ -144,7 +146,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
             };
             var list: std.ArrayList(u32) = .empty;
             errdefer list.deinit(alloc);
-            var col = Collect{ .self = self, .list = &list, .alloc = alloc };
+            var col = Collect{ .self = self, .list = &list, .alloc = alloc, .t = t };
             const w = self.wrapW();
             const m = self.measurer();
             var ls: usize = 0;
@@ -179,7 +181,7 @@ pub fn TextAreaTyped(comptime cap: usize) type {
         /// `VTable.semanticCaret`: the caret, the selection anchor and the first visible row, as bytes of `slice()`.
         fn semanticCaretFn(c: *const Control) core.SemanticCaret {
             const self: *const Self = @fieldParentPtr("control", c);
-            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())), .view_rows = self.last_view_rows };
+            return .{ .caret = self.ed.caret, .anchor = self.ed.anchor orelse self.ed.caret, .view = self.unkey(self.resolveTop(self.viewRows())), .view_rows = if (self.last_view_rows == 0) null else self.last_view_rows };
         }
 
         /// `VTable.semanticSelect`: the selection `[lo, hi)` with the caret at `hi` (UI Automation's `Select`); both ends snap down to a scalar.
@@ -2485,3 +2487,34 @@ test "semanticScroll puts the row holding an offset at the top or the bottom of 
     cold.control.vtable.semanticScroll.?(&cold.control, 0, true);
     try testing.expectEqual(was, cold.control.vtable.semanticCaret.?(&cold.control).view);
 }
+
+test "semanticRows: a CRLF break gives no row start between the CR and the LF" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "abc\r\ndef", 20, 3);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const rows = try ta.control.vtable.semanticRows.?(&ta.control, arena.allocator());
+    try testing.expectEqualSlices(u32, &.{ 0, 5 }, rows);
+    // and every answer of the hook is one the node table accepts
+    try testing.expect(prism_node_table.validRows(rows, ta.slice()));
+}
+
+test "semanticRows: with a composition active the rows are folded back to buffer offsets and still ascend" {
+    var ta = TextAreaTyped(128).init();
+    try wrapped(128, &ta, "aaaa bbbb", 6, 4);
+    caretAt(&ta, 4);
+    try testing.expect(ta.control.setPreedit(" xxxx", null));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const rows = try ta.control.vtable.semanticRows.?(&ta.control, arena.allocator());
+    // display rows "aaaa" / " xxxx" / "bbbb": the composition's own row starts at the caret, the next row where "bbbb" is in the buffer
+    try testing.expectEqualSlices(u32, &.{ 0, 4, 5 }, rows);
+    try testing.expect(prism_node_table.validRows(rows, ta.slice()));
+    // a composition that fills a row alone adds no row of its own
+    try testing.expect(ta.control.setPreedit("xxxxxxxxxxxx", null));
+    const wide = try ta.control.vtable.semanticRows.?(&ta.control, arena.allocator());
+    try testing.expect(prism_node_table.validRows(wide, ta.slice()));
+    for (wide[1..], 0..) |r, i| try testing.expect(r > wide[i]);
+}
+
+const prism_node_table = @import("../semantic/node_table.zig"); // tests only: what the node table accepts of the hook's rows

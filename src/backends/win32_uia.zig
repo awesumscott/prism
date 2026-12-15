@@ -901,15 +901,19 @@ fn txDoc(x: Tx) txt.Doc {
     return .{ .t = x.body, .rows = x.n.rows };
 }
 
-/// How many rows are shown from the node's `view`.
-fn txRows(x: Tx) usize {
-    if (x.n.view_rows > 0) return x.n.view_rows;
-    return if (x.t.cell_h == 0) 1 else @max(1, x.n.rect.h / x.t.cell_h);
-}
-
 fn txFrame(x: Tx) txt.Frame {
     const r = x.n.rect;
-    return .{ .x = @intCast(r.x), .y = @intCast(r.y), .w = r.w, .h = r.h, .cell_w = x.t.cell_w, .cell_h = x.t.cell_h, .view = x.n.view };
+    return .{
+        .x = @intCast(r.x),
+        .y = @intCast(r.y),
+        .w = r.w,
+        .h = r.h,
+        .cell_w = x.t.cell_w,
+        .cell_h = x.t.cell_h,
+        .view = x.n.view,
+        .shown = if (x.n.view_rows) |v| v else std.math.maxInt(usize),
+        .tail_row = if (x.n.tail_row) |v| v else null,
+    };
 }
 
 fn txCur(x: Tx) Cur {
@@ -1146,9 +1150,11 @@ fn rAdd(this: *anyopaque) callconv(.winapi) HRESULT {
 /// (gated like the other verbs); one that cannot is done when the start is already shown, and otherwise says it cannot.
 fn rScroll(this: *anyopaque, top: i32) callconv(.winapi) HRESULT {
     const q = rx(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
-    if (q.x.n.text_scroll) return doAct(txCur(q.x), .{ .scroll_text = .{ .offset = q.sp.start, .top = top != 0 } });
-    if (txt.isShown(txDoc(q.x), q.x.n.view, txRows(q.x), q.sp.start)) return com.S_OK;
-    return com.UIA_E_NOTSUPPORTED;
+    return switch (act.scrollPlan(q.x.n.text_scroll, txt.isShown(txDoc(q.x), txFrame(q.x), q.sp.start))) {
+        .act => doAct(txCur(q.x), .{ .scroll_text = .{ .offset = q.sp.start, .top = top != 0 } }),
+        .done => com.S_OK,
+        .unsupported => com.UIA_E_NOTSUPPORTED,
+    };
 }
 
 fn rChildren(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
@@ -1213,7 +1219,9 @@ fn tSelection(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT
 fn tVisible(this: *anyopaque, out: *?*com.SAFEARRAY) callconv(.winapi) HRESULT {
     out.* = null;
     const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
-    return rangeArray(patSelf(this).prov, &.{txt.visible(txDoc(x), x.n.view, txRows(x))}, out);
+    var spans: [2]txt.Span = undefined;
+    const n = txt.visibleSpans(txDoc(x), txFrame(x), &spans);
+    return rangeArray(patSelf(this).prov, spans[0..n], out);
 }
 
 fn tFromChild(this: *anyopaque, child: ?*com.IRawElementProviderSimple, out: *?*com.ITextRangeProvider) callconv(.winapi) HRESULT {
@@ -1244,7 +1252,7 @@ fn tDocument(this: *anyopaque, out: *?*com.ITextRangeProvider) callconv(.winapi)
 
 fn tSupported(this: *anyopaque, out: *i32) callconv(.winapi) HRESULT {
     const x = tPat(this) orelse return com.UIA_E_ELEMENTNOTAVAILABLE;
-    out.* = if (x.n.text_sel) com.SupportedTextSelection.single else com.SupportedTextSelection.none;
+    out.* = if (x.n.text_caret) com.SupportedTextSelection.single else com.SupportedTextSelection.none;
     return com.S_OK;
 }
 

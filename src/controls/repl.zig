@@ -1361,15 +1361,19 @@ test "Repl: the document is the scrollback then the prompt and the typed input, 
     sc = r.control.vtable.semanticCaret.?(&r.control);
     try testing.expectEqual(@as(usize, 9), sc.caret); // the selection is still "h": caret before it, anchor after
     try testing.expectEqual(@as(usize, 10), sc.anchor);
-    // the input row counts among the rows shown at the bottom, not when scrolled up
-    try testing.expectEqual(@as(usize, 5), sc.view_rows);
+    // the scrollback lines drawn are the one committed line; the input row is the bottom row of the control, the partial line is not drawn
+    try testing.expectEqual(@as(usize, 1), sc.view_rows.?);
+    try testing.expectEqual(@as(usize, 4), sc.tail_row.?);
+    try testing.expect(sc.live);
     var up = Repl.init();
     up.console.appendLine("a");
     up.console.appendLine("b");
     up.console.control.rect = r.control.rect;
     up.control.rect = r.control.rect;
     up.console.scrollUp(1);
-    try testing.expectEqual(@as(usize, 4), up.control.vtable.semanticCaret.?(&up.control).view_rows);
+    const usc = up.control.vtable.semanticCaret.?(&up.control);
+    try testing.expectEqual(@as(usize, 1), usc.view_rows.?); // "a" only: "b" is below the view
+    try testing.expectEqual(@as(usize, 4), usc.tail_row.?); // the input row is still drawn on the bottom row
 }
 
 test "Repl: semanticScroll scrolls the scrollback, and the input row's offset is the bottom" {

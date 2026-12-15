@@ -165,12 +165,13 @@ pub fn ConsoleTyped(
             }
             if (view_start >= count) bytes = end;
             if (self.partial) end += self.ring.head().len;
-            return .{ .caret = end, .anchor = end, .view = bytes, .view_rows = @max(1, @as(usize, rows_high) -| 1) };
+            // the committed lines drawn from the top: `renderFn` and `paintFn` draw no more, the partial line never
+            return .{ .caret = end, .anchor = end, .view = bytes, .view_rows = view_end - @min(view_start, view_end) };
         }
 
         /// A Repl's document: the scrollback, then (a row of its own after an open partial line) the input row, the prompt and the typed
-        /// input, so a reader follows what is typed. Its caret and anchor are the input's, and the rows shown count the input row while the
-        /// view is at the bottom.
+        /// input, so a reader follows what is typed. Its caret and anchor are the input's, the scrollback lines drawn are `view_rows` and
+        /// the input row is the `tail_row` (the bottom row), wherever the scrollback is scrolled to.
         pub fn writeDocument(self: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
             try self.writeScrollback(w);
             if (self.partial) try w.writeByte('\n');
@@ -183,7 +184,8 @@ pub fn ConsoleTyped(
             const input_at = sc.caret + @intFromBool(self.partial) + self.prompt.len;
             sc.caret = input_at + self.ed.caret;
             sc.anchor = input_at + (self.ed.anchor orelse self.ed.caret);
-            if (self.scroll_up == 0) sc.view_rows = @max(1, @as(usize, rows_high));
+            sc.tail_row = @as(usize, rows_high) -| 1; // the input row is always the bottom row, whatever the scrollback shows above it
+            sc.live = true; // the input cursor moves as it is typed in
             return sc;
         }
 
@@ -1323,4 +1325,25 @@ test "Console: semanticScroll puts a scrollback line at the top or bottom of the
     try testing.expectEqual(@as(usize, 0), c.scroll_up);
     f(&c.control, 0, true);
     try testing.expectEqual(@as(usize, 0), c.control.vtable.semanticCaret.?(&c.control).view);
+}
+
+test "Console: the rows drawn are the committed lines, so a short or scrolled-up scrollback does not overcount, and the partial line is not drawn" {
+    var c = Console.init();
+    c.appendLine("a");
+    c.appendLine("b");
+    c.appendLine("c");
+    c.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 10 }; // nine scrollback rows, three lines
+    var sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 3), sc.view_rows.?);
+    try testing.expect(sc.tail_row == null); // a Console's input row is no part of its text
+    c.scrollUp(1); // "a" and "b" are drawn
+    sc = c.control.vtable.semanticCaret.?(&c.control);
+    try testing.expectEqual(@as(usize, 2), sc.view_rows.?);
+    try testing.expectEqual(@as(usize, 0), sc.view);
+    c.scrollDown(1);
+    c.append("par"); // a partial line is never drawn: it is not among the rows
+    try testing.expectEqual(@as(usize, 3), c.control.vtable.semanticCaret.?(&c.control).view_rows.?);
+    var empty = Console.init();
+    empty.control.rect = c.control.rect;
+    try testing.expectEqual(@as(usize, 0), empty.control.vtable.semanticCaret.?(&empty.control).view_rows.?);
 }

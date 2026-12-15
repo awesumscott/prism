@@ -1191,3 +1191,94 @@ test "uia text: a Repl's typing is TextChanged on it, the Console beside it stay
     try testing.expectEqualSlices(u32, &.{ 0, 5, 10, 15 }, tn.rows); // the control's own wrap: "aaaa" "bbbb" "cccc" "xx"
     try testing.expect(tn.text_scroll and tn.text_sel);
 }
+
+/// A text node with `semanticText` and no scroll hook, as a plain host-side stand-in for a control that cannot scroll.
+const StillText = struct {
+    control: Control,
+    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children, .semanticText = text };
+    fn init() StillText {
+        return .{ .control = .{ .vtable = &vt, .role = .region } };
+    }
+    fn measure(_: *Control, _: prism.Size, _: prism.LayoutContext) prism.Size {
+        return .{};
+    }
+    fn arrange(_: *Control, _: prism.Rect) void {}
+    fn render(_: *const Control, _: *prism.Surface) void {}
+    fn children(_: *Control) []const *Control {
+        return &.{};
+    }
+    fn text(_: *const Control, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeAll("one\ntwo\nthree");
+    }
+};
+
+test "uia text: a control with text and no scroll hook is done when the range start is drawn and cannot scroll otherwise" {
+    const act_mod = @import("win32_uia_act.zig");
+    const txt_mod = @import("win32_uia_text.zig");
+    var st = StillText.init();
+    st.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 2 }; // two rows drawn from the top
+    var kids = [_]*Control{&st.control};
+    var root = controls.StackPanel.init(&kids);
+    var t = Table.init(testing.allocator);
+    defer t.deinit();
+    try build(&t, &root.control, &.{});
+    const n = t.get(t.find(@intFromPtr(&st.control)).?);
+    try testing.expect(n.text and !n.text_scroll);
+    const f = txt_mod.Frame{ .x = 0, .y = 0, .w = 80, .h = 32, .cell_w = 8, .cell_h = 16, .view = 0 };
+    const d = txt_mod.Doc{ .t = n.value };
+    try testing.expect(txt_mod.isShown(d, f, 5)); // "two"
+    try testing.expectEqual(act_mod.ScrollPlan.done, act_mod.scrollPlan(n.text_scroll, txt_mod.isShown(d, f, 5)));
+    try testing.expect(!txt_mod.isShown(d, f, 9)); // "three": the third row of two
+    try testing.expectEqual(act_mod.ScrollPlan.unsupported, act_mod.scrollPlan(n.text_scroll, txt_mod.isShown(d, f, 9)));
+    // text wider than the frame is cut: a start past its columns is not drawn
+    const wide = txt_mod.Doc{ .t = "0123456789abcdef" };
+    const narrow = txt_mod.Frame{ .x = 0, .y = 0, .w = 32, .h = 16, .cell_w = 8, .cell_h = 16, .view = 0 };
+    try testing.expect(txt_mod.isShown(wide, narrow, 2));
+    try testing.expect(!txt_mod.isShown(wide, narrow, 8));
+    try testing.expectEqual(act_mod.ScrollPlan.act, act_mod.scrollPlan(true, false));
+}
+
+test "uia text: a Repl's input caret moving raises TextSelectionChanged and reports one selection; a Console's does not; the node places the input row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var repl = controls.Repl.init();
+    repl.console.appendLine("ok");
+    repl.console.appendInput("abc");
+    repl.control.rect = .{ .x = 0, .y = 0, .w = 20, .h = 6 };
+    repl.console.control.rect = repl.control.rect;
+    var con = controls.Console.init();
+    con.appendLine("one");
+    var kids = [_]*Control{ &repl.control, &con.control };
+    var root = controls.StackPanel.init(&kids);
+    var old = Table.init(testing.allocator);
+    defer old.deinit();
+    var new = Table.init(testing.allocator);
+    defer new.deinit();
+    try build(&old, &root.control, &.{});
+    const on = old.get(old.find(@intFromPtr(&repl.control)).?);
+    try testing.expect(on.text_caret and !on.text_sel); // a selection a client cannot set, a caret it hears
+    try testing.expectEqual(@as(?u32, 5), on.tail_row); // the input row is the bottom row of six
+    try testing.expectEqual(@as(?u32, 1), on.view_rows); // the one committed line
+    const cn = old.get(old.find(@intFromPtr(&con.control)).?);
+    try testing.expect(!cn.text_caret and cn.tail_row == null);
+    _ = repl.control.keystroke(prism.Keystroke.key(.arrow_left));
+    con.appendLine("two");
+    try build(&new, &root.control, &.{});
+    var rs: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs);
+    var repl_sel: usize = 0;
+    var con_sel: usize = 0;
+    var repl_changed: usize = 0;
+    for (rs.items) |r| switch (r) {
+        .automation => |e| {
+            if (e.id == evt.text_selection_changed and e.key == @intFromPtr(&repl.control)) repl_sel += 1;
+            if (e.id == evt.text_selection_changed and e.key == @intFromPtr(&con.control)) con_sel += 1;
+            if (e.id == evt.text_changed and e.key == @intFromPtr(&repl.control)) repl_changed += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), repl_sel);
+    try testing.expectEqual(@as(usize, 0), con_sel);
+    try testing.expectEqual(@as(usize, 0), repl_changed); // a caret move is not a change of the text
+}

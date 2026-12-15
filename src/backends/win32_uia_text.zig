@@ -313,18 +313,55 @@ pub fn offsetAtColumn(t: []const u8, ls: usize, le: usize, col: u32) usize {
     return le;
 }
 
-/// Where the text is drawn: the node's rect and the cell, and the first visible line's offset.
-pub const Frame = struct { x: i32, y: i32, w: u32, h: u32, cell_w: u32, cell_h: u32, view: usize };
+/// Where the text is drawn: the node's rect and the cell, and the first drawn line's offset. `shown` is how many lines (rows) are drawn
+/// from `view`, one screen row each from the top (more than fit are cut at the rect's rows); `tail_row` is the screen row the LAST line is
+/// drawn on besides (a Repl's input row at the bottom). A line neither among the shown ones nor the tail (a Console's partial line) is not
+/// drawn and has no box.
+pub const Frame = struct {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    cell_w: u32,
+    cell_h: u32,
+    view: usize,
+    shown: usize = std.math.maxInt(usize),
+    tail_row: ?usize = null,
+};
 
 pub const Box = struct { x: i32, y: i32, w: u32, h: u32 };
 
-/// The boxes (island pixels) a span covers, one per line (a screen row, with rows) it touches that is on screen, clipped to the frame; an
+fn rectRows(f: Frame) usize {
+    return if (f.cell_h == 0) 1 else @max(1, f.h / f.cell_h); // a field is at least its one row
+}
+
+fn lastLine(d: Doc) usize {
+    return lineIndex(d, d.t.len);
+}
+
+/// The screen row line `li` is drawn on, or null when it is not drawn.
+fn screenRow(d: Doc, f: Frame, li: usize) ?usize {
+    const rows = rectRows(f);
+    if (f.tail_row) |tr| if (li == lastLine(d)) return if (tr < rows) tr else null;
+    const first = lineIndex(d, f.view);
+    if (li < first or li - first >= @min(f.shown, rows)) return null;
+    return li - first;
+}
+
+/// The line drawn on screen row `row`, or null for a row with none.
+fn lineAtRow(d: Doc, f: Frame, row: usize) ?usize {
+    if (f.tail_row) |tr| if (row == tr) return lastLine(d);
+    if (row >= @min(f.shown, rectRows(f))) return null;
+    const li = lineIndex(d, f.view) + row;
+    if (f.tail_row != null and li >= lastLine(d)) return null;
+    return if (lineStartOf(d, li) != null) li else null;
+}
+
+/// The boxes (island pixels) a span covers, one per line (a screen row, with rows) it touches that is drawn, clipped to the frame; an
 /// empty span is one box of no width where it sits. At most `out.len` are written; the count is returned.
 pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
     const t = d.t;
     if (f.cell_w == 0 or f.cell_h == 0 or f.w == 0 or f.h == 0) return 0;
-    const first = lineIndex(d, f.view);
-    const rows: usize = f.h / f.cell_h;
     var n: usize = 0;
     var li = lineIndex(d, sp.start);
     var ls = lineStartOf(d, li) orelse return 0;
@@ -332,14 +369,14 @@ pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
         const le = textEndOf(d, ls);
         const a = @max(sp.start, ls);
         const b = @min(sp.end, le);
-        if (li >= first and li - first < rows and a <= b) {
+        if (screenRow(d, f, li)) |row| if (a <= b) {
             const x0 = columns(t, ls, a) * f.cell_w;
             const x1 = columns(t, ls, b) * f.cell_w;
             if (x0 < f.w) {
-                out[n] = .{ .x = f.x + @as(i32, @intCast(x0)), .y = f.y + @as(i32, @intCast((li - first) * f.cell_h)), .w = @min(x1, f.w) - x0, .h = f.cell_h };
+                out[n] = .{ .x = f.x + @as(i32, @intCast(x0)), .y = f.y + @as(i32, @intCast(row * f.cell_h)), .w = @min(x1, f.w) - x0, .h = f.cell_h };
                 n += 1;
             }
-        }
+        };
         if (sp.end <= fullEndOf(d, ls)) break; // the span ends on this line, break included; one reaching past it goes on to the next
         ls = (nextStart(d, ls, .line)) orelse break;
         li += 1;
@@ -347,18 +384,50 @@ pub fn boxes(d: Doc, f: Frame, sp: Span, out: []Box) usize {
     return n;
 }
 
-/// The offset nearest the point (island pixels): the line (row) and column the cell under it holds; the ends of the text for a point beyond.
+/// The offset nearest the point (island pixels): the line (row) and column the cell under it holds; the ends of the text for a point
+/// beyond. A point past the end of a soft-wrapped row is on that row's last scalar, not the next row's start.
 pub fn offsetAtPoint(d: Doc, f: Frame, px: i32, py: i32) usize {
     if (f.cell_w == 0 or f.cell_h == 0) return 0;
-    const first = lineIndex(d, f.view);
     const row: i64 = @divFloor(@as(i64, py) - f.y, f.cell_h);
     const col: i64 = @divFloor(@as(i64, px) - f.x, f.cell_w);
     if (row < 0) return f.view;
-    const ls = lineStartOf(d, first + @as(usize, @intCast(row))) orelse return d.t.len;
-    return offsetAtColumn(d.t, ls, textEndOf(d, ls), @intCast(@max(col, 0)));
+    const li = lineAtRow(d, f, @intCast(row)) orelse return d.t.len;
+    const ls = lineStartOf(d, li) orelse return d.t.len;
+    const te = textEndOf(d, ls);
+    const at = offsetAtColumn(d.t, ls, te, @intCast(@max(col, 0)));
+    if (at == te and at > ls and d.rows.len > 0 and rowAfter(d.rows, ls) == te) return prevScalarStart(d.t, te); // soft break: stay on this row
+    return at;
 }
 
-/// The span from the first visible line (row) through `rows` of them: what `GetVisibleRanges` answers.
+/// The spans `GetVisibleRanges` answers: the `shown` lines from `view`, and (with a `tail_row`) the last line, one span when they meet.
+/// Returns how many of `out` (at least two) are set.
+pub fn visibleSpans(d: Doc, f: Frame, out: []Span) usize {
+    const rows = @min(f.shown, rectRows(f));
+    const view = @min(f.view, d.t.len);
+    var n: usize = 0;
+    if (rows > 0) {
+        out[0] = visible(d, view, rows);
+        n = 1;
+    }
+    if (f.tail_row != null) {
+        const ls = lineStartOf(d, lastLine(d)) orelse d.t.len;
+        if (n == 1 and out[0].end >= ls) {
+            out[0].end = d.t.len;
+        } else if (n == 1 and ls < out[0].end) {
+            // the tail row is inside the span already
+        } else {
+            out[n] = .{ .start = ls, .end = d.t.len };
+            n += 1;
+        }
+    }
+    if (n == 0) {
+        out[0] = .{ .start = view, .end = view };
+        n = 1;
+    }
+    return n;
+}
+
+/// The span from the first drawn line (row) through `rows` of them.
 pub fn visible(d: Doc, view: usize, rows: usize) Span {
     var e = @min(view, d.t.len);
     var n: usize = 0;
@@ -366,11 +435,13 @@ pub fn visible(d: Doc, view: usize, rows: usize) Span {
     return .{ .start = @min(view, d.t.len), .end = e };
 }
 
-/// Is the line (row) holding byte `p` among the `rows` shown from `view`? The end of the text counts as on its last row.
-pub fn isShown(d: Doc, view: usize, rows: usize, p: usize) bool {
-    const first = lineIndex(d, view);
-    const at = lineIndex(d, @min(p, d.t.len));
-    return at >= first and at - first < rows;
+/// Is the byte `p` drawn: on a drawn line, and for a line wider than the frame, in a column that fits.
+pub fn isShown(d: Doc, f: Frame, p: usize) bool {
+    const li = lineIndex(d, @min(p, d.t.len));
+    if (screenRow(d, f, li) == null) return false;
+    if (f.cell_w == 0 or f.w == 0) return true;
+    const ls = lineStartOf(d, li) orelse return true;
+    return columns(d.t, ls, @min(p, textEndOf(d, ls))) * f.cell_w < f.w or p == ls;
 }
 
 /// UTF-16 units of `s` cut at `max` (a negative `max` is no limit), at a scalar: the length `GetText(max)` returns.
@@ -701,9 +772,84 @@ test "text model rows: boxes are one per row, a point on a wrapped row finds its
     try testing.expectEqual(@as(usize, 15), offsetAtPoint(d, g, 10, 116));
     // the visible span: two rows from row 1
     try testing.expectEqual(Span{ .start = 5, .end = 15 }, visible(d, 5, 2));
-    try testing.expect(isShown(d, 5, 2, 12));
-    try testing.expect(!isShown(d, 5, 2, 15));
-    try testing.expect(isShown(d, 0, 9, t.len));
+    var h2 = f;
+    h2.view = 5;
+    h2.shown = 2;
+    try testing.expect(isShown(d, h2, 12));
+    try testing.expect(!isShown(d, h2, 15));
+    try testing.expect(!isShown(d, h2, 0));
+    try testing.expect(!isShown(d, f, t.len)); // the fifth row of a three-row frame
+    // a point past the end of a soft-wrapped row is on that row's last scalar, not the next row's start; the last row ends at the text's end
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(d, f, 10 + 70, 100 + 16 + 2)); // row 1 "bbbb "
+    try testing.expectEqual(@as(usize, 14), offsetAtPoint(d, f, 10 + 70, 100 + 32 + 2)); // row 2 ends in a hard break: before it
+    const e2 = Doc{ .t = "aaaa bbbb", .rows = &.{ 0, 5 } };
+    try testing.expectEqual(@as(usize, 9), offsetAtPoint(e2, f, 10 + 70, 100 + 16 + 2)); // the last row: the end of the text
+}
+
+// A Repl draws its committed scrollback lines from the top and always its input row on the bottom screen row; a partial line is not drawn.
+const repl_text = "one\ntwo\nthree\npart\n> hi"; // lines: one two three, a partial "part", the input row "> hi"
+const repl_frame = Frame{ .x = 0, .y = 0, .w = 400, .h = 80, .cell_w = 8, .cell_h = 16, .view = 0, .shown = 3, .tail_row = 4 };
+
+test "text model repl geometry: at the bottom with a partial line open the input row has its box and the partial line none" {
+    const d = Doc{ .t = repl_text };
+    var out: [4]Box = undefined;
+    const inp = repl_text.len - 4;
+    try testing.expectEqual(@as(usize, 1), boxes(d, repl_frame, .{ .start = inp + 2, .end = inp + 2 }, &out)); // the caret
+    try testing.expectEqual(@as(i32, 4 * 16), out[0].y); // the bottom row
+    try testing.expectEqual(@as(i32, 2 * 8), out[0].x);
+    const part = std.mem.indexOf(u8, repl_text, "part").?;
+    try testing.expectEqual(@as(usize, 0), boxes(d, repl_frame, .{ .start = part, .end = part + 4 }, &out)); // never drawn
+    try testing.expectEqual(@as(usize, inp + 2), offsetAtPoint(d, repl_frame, 2 * 8 + 1, 4 * 16 + 1)); // a point on the input row finds it
+    try testing.expectEqual(@as(usize, repl_text.len), offsetAtPoint(d, repl_frame, 1, 3 * 16 + 1)); // the empty row between: no line
+    var sp: [2]Span = undefined;
+    try testing.expectEqual(@as(usize, 2), visibleSpans(d, repl_frame, &sp));
+    try testing.expectEqual(Span{ .start = 0, .end = 14 }, sp[0]); // the three lines drawn: not the partial one
+    try testing.expectEqual(Span{ .start = inp, .end = repl_text.len }, sp[1]);
+    try testing.expect(isShown(d, repl_frame, inp));
+    try testing.expect(!isShown(d, repl_frame, part));
+}
+
+test "text model repl geometry: a short scrollback leaves the input row on the bottom row, and a scrolled-up one still draws it" {
+    const t = "one\n> hi";
+    const d = Doc{ .t = t };
+    var f = repl_frame;
+    f.shown = 1;
+    var out: [2]Box = undefined;
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 6, .end = 6 }, &out));
+    try testing.expectEqual(@as(i32, 4 * 16), out[0].y); // not the row after the scrollback
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 0, .end = 3 }, &out));
+    try testing.expectEqual(@as(i32, 0), out[0].y);
+    var sp: [2]Span = undefined;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(d, f, &sp)); // the scrollback meets the input row: one run
+    try testing.expectEqual(Span{ .start = 0, .end = t.len }, sp[0]);
+    // scrolled up: lines two and three drawn, the input row (the last line) too, with the lines between and after not
+    const up = Doc{ .t = "a\nb\nc\nd\ne\n> x" };
+    var g = repl_frame;
+    g.view = 2;
+    g.shown = 2;
+    try testing.expectEqual(@as(usize, 1), boxes(up, g, .{ .start = 10, .end = 10 }, &out));
+    try testing.expectEqual(@as(i32, 4 * 16), out[0].y);
+    try testing.expectEqual(@as(usize, 0), boxes(up, g, .{ .start = 6, .end = 7 }, &out)); // "d" is not drawn
+    try testing.expectEqual(@as(usize, 1), boxes(up, g, .{ .start = 4, .end = 5 }, &out)); // "c" is the second row
+    try testing.expectEqual(@as(i32, 16), out[0].y);
+    try testing.expectEqual(@as(usize, 2), visibleSpans(up, g, &sp));
+    try testing.expectEqual(Span{ .start = 2, .end = 6 }, sp[0]);
+    try testing.expectEqual(Span{ .start = 10, .end = 13 }, sp[1]);
+    // nothing drawn above the input row (an empty scrollback): the input row alone
+    const none = Doc{ .t = "> " };
+    var z = repl_frame;
+    z.shown = 0;
+    try testing.expectEqual(@as(usize, 1), visibleSpans(none, z, &sp));
+    try testing.expectEqual(Span{ .start = 0, .end = 2 }, sp[0]);
+}
+
+test "text model: a Console draws only the lines it is told to, so its undrawn partial line has no box" {
+    const d = Doc{ .t = "a\nb\npar" };
+    var f = Frame{ .x = 0, .y = 0, .w = 400, .h = 80, .cell_w = 8, .cell_h = 16, .view = 0, .shown = 2 };
+    var out: [2]Box = undefined;
+    try testing.expectEqual(@as(usize, 0), boxes(d, f, .{ .start = 4, .end = 7 }, &out));
+    f.shown = std.math.maxInt(usize);
+    try testing.expectEqual(@as(usize, 1), boxes(d, f, .{ .start = 4, .end = 7 }, &out));
 }
 
 test "text model rows: a CRLF break ends its row, belongs to it, and is no part of its box" {

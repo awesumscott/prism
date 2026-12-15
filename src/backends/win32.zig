@@ -15029,14 +15029,18 @@ test "uia text: a client reads a wrapped TextArea by screen row, and ScrollIntoV
     try uiaOnWorker(&job);
 }
 
-test "uia text: a client follows a Repl's typing: the document ends in the prompt row and its caret, TextChanged fires on each edit, and a Console stays output-only" {
+test "uia text: a client follows a Repl's typing and reads its geometry: the input row has its box and a point, the undrawn partial line none, and ScrollIntoView scrolls a Repl and a Console" {
     var shell = prism.Repl.init();
     shell.control.name = "Shell";
     shell.console.prompt = "% ";
-    shell.console.appendLine("welcome");
     var log = prism.Console.init();
     log.control.name = "Output";
-    log.appendLine("done");
+    var nb: [8]u8 = undefined;
+    for (0..10) |i| {
+        shell.console.appendLine(std.fmt.bufPrint(&nb, "r{d:0>2}", .{i}) catch "");
+        log.appendLine(std.fmt.bufPrint(&nb, "c{d:0>2}", .{i}) catch "");
+    }
+    shell.console.append("par"); // an open partial line: never drawn
     var ring_items = [_]*prism.Control{&shell.control};
     var ring = prism.FocusRing.init(&ring_items);
     var w = try Window.open("verify uia repl", 520, 380);
@@ -15069,6 +15073,22 @@ test "uia text: a client follows a Repl's typing: the document ends in the promp
             self.req.store(2, .release);
         }
 
+        /// The texts of the visible ranges of `tp`.
+        fn visibleTexts(tp: *com.IUIAutomationTextPattern, bufs: *[2][128]u8, texts: *[2][]const u8) !usize {
+            var vis: ?*com.IUIAutomationTextRangeArray = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.GetVisibleRanges(tp, &vis));
+            defer com.release(vis.?);
+            var n: i32 = 0;
+            try testing.expectEqual(com.S_OK, vis.?.vtbl.get_Length(vis.?, &n));
+            for (0..@min(@as(usize, @intCast(n)), 2)) |i| {
+                var one: ?*com.IUIAutomationTextRange = null;
+                try testing.expectEqual(com.S_OK, vis.?.vtbl.GetElement(vis.?, @intCast(i), &one));
+                defer com.release(one.?);
+                texts[i] = try uiaRangeText(one.?, &bufs[i]);
+            }
+            return @intCast(n);
+        }
+
         fn run(self: *@This()) !void {
             const s = self.sink;
             const ui = try UiaClient.open();
@@ -15078,14 +15098,25 @@ test "uia text: a client follows a Repl's typing: the document ends in the promp
             defer com.release(top.?);
             defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
             var buf: [256]u8 = undefined;
+            var bufs: [2][128]u8 = undefined;
+            var texts: [2][]const u8 = undefined;
+            var moved: i32 = 0;
             const el = try uiaMust(ui, top.?, "Shell");
             defer com.release(el);
             const tp = uiaPattern(com.IUIAutomationTextPattern, el, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
             defer com.release(tp);
+            var supported: i32 = -1;
+            try testing.expectEqual(com.S_OK, tp.vtbl.get_SupportedTextSelection(tp, &supported));
+            try testing.expectEqual(@as(i32, 1), supported); // the input caret is the one selection
             var doc: ?*com.IUIAutomationTextRange = null;
             try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &doc));
             defer com.release(doc.?);
-            try testing.expectEqualStrings("welcome\n% ", try uiaRangeText(doc.?, &buf)); // the scrollback, then the prompt row
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\nr04\nr05\nr06\nr07\nr08\nr09\npar\n% ", try uiaRangeText(doc.?, &buf));
+
+            // the visible ranges: the four scrollback lines drawn, apart from the input row; the undrawn partial line is in neither
+            try testing.expectEqual(@as(usize, 2), try visibleTexts(tp, &bufs, &texts));
+            try testing.expectEqualStrings("r06\nr07\nr08\nr09\n", texts[0]);
+            try testing.expectEqualStrings("% ", texts[1]);
             try s.attachText(ui, top.?);
 
             self.req.store(1, .release);
@@ -15093,11 +15124,11 @@ test "uia text: a client follows a Repl's typing: the document ends in the promp
             while (self.req.load(.acquire) != 2 and GetTickCount64() < end) Sleep(5);
             try testing.expectEqual(@as(u32, 2), self.req.load(.acquire));
             try testing.expect(s.waitFor(.automation, uia_evt.text_changed, "Shell") != null);
+            try testing.expect(s.waitFor(.automation, uia_evt.text_selection_changed, "Shell") != null); // the input caret moved with the typing
             var again: ?*com.IUIAutomationTextRange = null;
             try testing.expectEqual(com.S_OK, tp.vtbl.get_DocumentRange(tp, &again));
             defer com.release(again.?);
-            try testing.expectEqualStrings("welcome\n% ls", try uiaRangeText(again.?, &buf));
-            // the caret is at the input cursor: the end of the typed input
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\nr04\nr05\nr06\nr07\nr08\nr09\npar\n% ls", try uiaRangeText(again.?, &buf));
             var sel: ?*com.IUIAutomationTextRangeArray = null;
             try testing.expectEqual(com.S_OK, tp.vtbl.GetSelection(tp, &sel));
             defer com.release(sel.?);
@@ -15108,11 +15139,38 @@ test "uia text: a client follows a Repl's typing: the document ends in the promp
             var cmp: i32 = -9;
             try testing.expectEqual(com.S_OK, one.?.vtbl.CompareEndpoints(one.?, 0, again.?, 1, &cmp));
             try testing.expectEqual(@as(i32, 0), cmp);
-            // the input row is the last line of the document
-            try testing.expectEqual(com.S_OK, one.?.vtbl.ExpandToEnclosingUnit(one.?, uia_unit.line));
-            try testing.expectEqualStrings("% ls", try uiaRangeText(one.?, &buf));
 
-            // a Console beside it has no input row
+            // the caret has a box, on the control's bottom row, and a point there finds the input row (not the undrawn partial line)
+            var er: com.Rect = undefined;
+            try testing.expectEqual(com.S_OK, el.vtbl.get_CurrentBoundingRectangle(el, &er));
+            var rects: ?*com.SAFEARRAY = null;
+            try testing.expectEqual(com.S_OK, one.?.vtbl.GetBoundingRectangles(one.?, &rects));
+            var rv: [16]f64 = undefined;
+            const got = com.takeDoubles(rects.?, &rv);
+            try testing.expectEqual(@as(usize, 4), got.len);
+            try testing.expect(got[3] > 0 and got[1] + got[3] <= @as(f64, @floatFromInt(er.bottom)) + 1);
+            try testing.expect(got[1] >= @as(f64, @floatFromInt(er.bottom)) - 2 * got[3]); // the last row of the control
+            var at: ?*com.IUIAutomationTextRange = null;
+            try testing.expectEqual(com.S_OK, tp.vtbl.RangeFromPoint(tp, .{ .x = @as(i32, @intFromFloat(got[0])) - 1, .y = @as(i32, @intFromFloat(got[1] + got[3] / 2)) }, &at));
+            defer com.release(at.?);
+            try testing.expectEqual(com.S_OK, at.?.vtbl.ExpandToEnclosingUnit(at.?, uia_unit.line));
+            try testing.expectEqualStrings("% ls", try uiaRangeText(at.?, &buf));
+
+            // ScrollIntoView on the Repl: the scrollback moves (the input row stays its own range), top and bottom
+            const first = try uiaCollapsed(doc.?);
+            defer com.release(first);
+            try testing.expectEqual(com.S_OK, first.vtbl.ScrollIntoView(first, 1));
+            vPump(100);
+            try testing.expectEqual(@as(usize, 2), try visibleTexts(tp, &bufs, &texts));
+            try testing.expectEqualStrings("r00\nr01\nr02\nr03\n", texts[0]);
+            try testing.expectEqualStrings("% ls", texts[1]);
+            try testing.expectEqual(com.S_OK, first.vtbl.Move(first, uia_unit.line, 5, &moved));
+            try testing.expectEqual(com.S_OK, first.vtbl.ScrollIntoView(first, 0)); // r05 at the bottom
+            vPump(100);
+            _ = try visibleTexts(tp, &bufs, &texts);
+            try testing.expectEqualStrings("r02\nr03\nr04\nr05\n", texts[0]);
+
+            // ... and on a Console: c04 at the top
             const out = try uiaMust(ui, top.?, "Output");
             defer com.release(out);
             const otp = uiaPattern(com.IUIAutomationTextPattern, out, uia_pat.text, &com.IID_IUIAutomationTextPattern) orelse return error.NoText;
@@ -15120,7 +15178,14 @@ test "uia text: a client follows a Repl's typing: the document ends in the promp
             var odoc: ?*com.IUIAutomationTextRange = null;
             try testing.expectEqual(com.S_OK, otp.vtbl.get_DocumentRange(otp, &odoc));
             defer com.release(odoc.?);
-            try testing.expectEqualStrings("done\n", try uiaRangeText(odoc.?, &buf));
+            try testing.expectEqualStrings("c00\nc01\nc02\nc03\nc04\nc05\nc06\nc07\nc08\nc09\n", try uiaRangeText(odoc.?, &buf)); // no input row
+            const oc = try uiaCollapsed(odoc.?);
+            defer com.release(oc);
+            try testing.expectEqual(com.S_OK, oc.vtbl.Move(oc, uia_unit.line, 4, &moved));
+            try testing.expectEqual(com.S_OK, oc.vtbl.ScrollIntoView(oc, 1));
+            vPump(100);
+            try testing.expectEqual(@as(usize, 1), try visibleTexts(otp, &bufs, &texts));
+            try testing.expectEqualStrings("c04\nc05\nc06\nc07\n", texts[0]);
         }
     };
     var job = Job{ .shell = &shell, .win = &w, .sink = &sink, .hwnd = isl.hwnd };
