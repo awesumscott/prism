@@ -96,6 +96,8 @@ Design: desktop-host.md. Why: a prism program that shows a framebuffer (the FPGA
 - [c] [`01M9VC1N0`](#01M9VC1N0Y20KTV87ED9DQWVNZ) Web accessibility mirror: radio groups (role=radiogroup) and toolbars (role=toolbar) with roving tabindex, matching prism's one-Tab-stop groups
 - [c] [`01M9VDHAT`](#01M9VDHATAVMK3F6Z7G6PF8D3Q) C ABI: List context requests (an on_context export for List, carrying the request source like TableView/TreeView)
 - [c] [`01M9VDHZT`](#01M9VDHZTYCVKAGQ9T03SHR1Q4) paintNode: under .override=.native or .pure with a pixel-less theme, a node takes the native branch, its paint body no-ops, and neither it nor its descendants are flushed as cells (blank region)
+- [ ] `01M9VHK06` Radio groups can be named: an accessible name for the group (web role=radiogroup, UIA Group) that today is synthesized unnamed #prism #a11y #design
+  From 01M9VC1N0 (2026-12-14): radios share a Signal and no container node, so the web mirror synthesizes one role=radiogroup per (parent,…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
