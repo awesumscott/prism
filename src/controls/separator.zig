@@ -5,7 +5,7 @@
 //! **Cell render**: horizontal draws `─` (U+2500, or `-` on ascii7) across its full width;
 //! vertical draws `│` (U+2502, or `|`) down its full height, one column wide.
 //!
-//! **Native mapping**: no native widget — a separator is purely visual chrome; `widget` is null.
+//! **Native mapping**: `WidgetKind.separator`; a target that does not realize it draws this control's own render / paint.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -32,9 +32,14 @@ pub const Separator = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — no native widget (purely visual)
-        .native = .owner_draw,
+        // `.separator`: realized by a target that maps it, else an island drawn by this control's own `render` / `paint`.
+        .native = .{ .widget = widgetFn },
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Separator = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .separator = .{ .horizontal = self.orientation == .horizontal } } };
+    }
 
     /// A rule along `o` (`.horizontal` is a row's rule, `.vertical` a column's).
     pub fn init(o: Orientation) Separator {
@@ -150,10 +155,13 @@ test "Separator: avail h=0 → zero height (horizontal)" {
     try testing.expectEqual(@as(u16, 0), d.h);
 }
 
-test "Separator: not focusable (on_keystroke is null), no native widget" {
+test "Separator: not focusable (on_keystroke is null), maps to WidgetKind.separator with its axis" {
     const sep = Separator.init(.horizontal);
     try testing.expect(!sep.control.takesKeys());
-    try testing.expect(sep.control.nativeWidget() == null);
+    try testing.expectEqual(core.WidgetKind.separator, sep.control.nativeWidget().?.kind());
+    try testing.expect(sep.control.nativeWidget().?.payload.separator.horizontal);
+    const v = Separator.init(.vertical);
+    try testing.expect(!v.control.nativeWidget().?.payload.separator.horizontal);
 }
 
 test "Separator(horizontal): renders a line glyph in border color across its width" {

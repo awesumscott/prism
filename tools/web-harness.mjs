@@ -1837,10 +1837,10 @@ await test("mirror diff: radios in split columns under one host are one radiogro
   } finally { r.restore(); }
 });
 
-await test("mirror decode: a v6 stream reads as nothing; a v7 header with no nodes reads as empty", () => {
+await test("mirror decode: a v7 stream reads as nothing; a v8 header with no nodes reads as empty", () => {
   const hdr = (v) => { const b = new Uint8Array(16); new DataView(b.buffer).setUint32(0, v, true); return b; };
-  assert.equal(decodeMirror(hdr(6)), null);
-  assert.deepEqual(decodeMirror(hdr(7)).roots, []);
+  assert.equal(decodeMirror(hdr(7)), null);
+  assert.deepEqual(decodeMirror(hdr(8)).roots, []);
 });
 
 await test("mirror diff: park drops every stop to tabindex -1 (Escape leaves the page's Tab sequence clear); the next focus inside re-arms them", async () => {

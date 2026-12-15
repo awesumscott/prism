@@ -193,6 +193,13 @@ pub const WidgetKind = enum {
     // BEFORE `mappedClass` (no arm for it there either), and `win32.zig`'s OVERLAY RECONCILE (not the
     // generic tree walk) realizes it, casting back to `*Tooltip`. the `.widget` arm stays set for the same
     // discoverable-contract reason the popup family's does.
+    // ── per-target native split (append-only). A kind a target does not realize (`win32_realize.realizes`) takes the
+    // island path: the control's own `render` / `paint` draw it, as an `.owner_draw` composite's do. A target that does
+    // realize one carries the model through the payload.
+    calendar, // Calendar → win32 `SysMonthCal32` (design N2); prism-drawn until a target maps it. Payload: the shown month + selected day.
+    datepicker, // DatePicker → win32 `SysDateTimePick32` (N3); payload: the date.
+    timepicker, // TimePicker → win32 `SysDateTimePick32` with `DTS_TIMEFORMAT | DTS_UPDOWN` (N3); payload: hour + minute.
+    separator, // Separator → win32 an etched STATIC (N4); payload: the axis.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
@@ -244,6 +251,9 @@ pub const NativeWidget = struct {
         range_value: f32 = 0,
     };
 
+    /// A date as the date kinds carry it: `day` 0 is no selection.
+    pub const Date = struct { year: u16 = 1, month: u8 = 1, day: u8 = 0 };
+
     /// One arm per `WidgetKind`; `void` where the kind carries nothing beyond `text`.
     pub const Payload = union(WidgetKind) {
         /// `wrap`: word-wrap to the rect (`TextBlock.wrap`); off, the native label clips to one row.
@@ -286,6 +296,11 @@ pub const NativeWidget = struct {
         flyout_popup: void,
         completion_list: Items,
         tooltip: void,
+        calendar: Date,
+        datepicker: Date,
+        timepicker: struct { hour: u8 = 0, minute: u8 = 0 },
+        /// `horizontal`: a rule across (the default) or down.
+        separator: struct { horizontal: bool = true },
     };
 
     /// The kind this descriptor is (the payload's tag).

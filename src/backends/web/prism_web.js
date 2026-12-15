@@ -306,7 +306,7 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 7;
+const MIRROR_VERSION = 8;
 /** A mirror record's tag byte, and the bits of a node's `state` and `flags` bytes (mirror_sink.zig `Tag`, `state_*`, `flag_*`;
  * a host test in mirror_sink.zig compares these tables with the Zig ones, as it does ROLES, KINDS and VERB). */
 const MIRROR_TAG = Object.freeze({ OPEN: 1, TOMB: 2, CLOSE: 3, LAYER: 4 });
@@ -316,7 +316,7 @@ const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", 
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
   10: "tab", 11: "listbox", 12: "statusbar", 13: "tree", 14: "table", 15: "scrollbar", 16: "numericupdown",
-  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip", 21: "scrollviewer", 22: "toolbar",
+  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip", 21: "scrollviewer", 22: "toolbar", 23: "calendar", 24: "datepicker", 25: "timepicker", 26: "separator",
 };
 
 /**

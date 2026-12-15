@@ -107,9 +107,23 @@ property of the control's role, not a backlog; read the per-control `VTable.nati
 | `toolbar`, `rebar` | `items` |
 | `scrollviewer` | `content_w`, `content_h`, `scroll_x`, `scroll_y` |
 | `textarea` | `follow_tail`, `read_only`, `text_room` |
+| `calendar`, `datepicker` | `year`, `month` (1..12), `day` (0 = no selection) |
+| `timepicker` | `hour`, `minute` |
+| `separator` | `horizontal` |
 | `button`, `group`, `context_menu`, `flyout_popup`, `tooltip` | none |
 
 `Control.nativeWidget()` is the descriptor or null; `hasNativeWidget()` / `isOwnerDraw()` test the arm.
+
+**The per-target split.** A control that can be native somewhere supplies both faces: its `NativeWidget` descriptor and its own `render` / `paint`. A native backend declares the kinds it realizes (`pub fn realizes(kind) bool`, an exhaustive `switch`: Win32's is `win32_realize.zig`); a `.widget` control whose kind it does not realize takes the island path, exactly as an `.owner_draw` composite does (`win32_realize.isIsland`), painted from the control's own `render` / `paint`. `.owner_draw` stays for a control with no native kind on any target. A kind is "available" on a target when the native control can carry the prism control's model (its values, events and bindings) inside the control's layout slot; a target whose native control cannot is not given the kind, and the control is drawn there. A native target uses native controls only where one is available, and what it draws itself is reachable by UI Automation (3b).
+
+| kind | control | Win32 | web, wgz desktop, terminal |
+|---|---|---|---|
+| `calendar` | Calendar | island (a `SysMonthCal32` mapping is N2) | drawn |
+| `datepicker`, `timepicker` | DatePicker, TimePicker | island (`SysDateTimePick32` is N3) | drawn |
+| `separator` | Separator | island (an etched STATIC is N4) | drawn |
+| every other kind | | native (`mappedClass`) | drawn |
+
+Spinner, ColorPicker, Expander, PropertyGrid, Breadcrumb, Pagination, Tag, Badge, Avatar, Card, Image, Console and Repl have no native control that carries their model, so they stay `.owner_draw` islands on Win32.
 
 **Z-order and radio runs (win32).** Every widget is a child of the one top-level HWND, and a later-created child sits BELOW the earlier ones, so a container realized before its members is above them. A group box (`BS_GROUPBOX`) stays there: created `WS_EX_TRANSPARENT` (the siblings beneath are not clipped out of its paint, and it answers `HTTRANSPARENT`, so clicks reach its members), never `WS_CLIPSIBLINGS`, never sunk. The reason is the screen reader's lookup: Win32 gives a radio no group name through MSAA or UIA, and NVDA finds the caption by walking `GW_HWNDPREV` from the control for a visible group box whose rect contains it, so the box must precede its members. A group name on this target is therefore a GroupBox; a named plain container realizes as nothing and names nothing here. A `SysTabControl32` is the opposite: it fills its whole client on every hot-track repaint, so it keeps `WS_CLIPSIBLINGS` and is sunk below its pages (`realize_plan.clipsSiblings`, 01M8X8EN2). `WS_GROUP` follows the group key, not adjacency: it goes on a radio whose `radioGroup` key differs from the previous HWND-creating widget's and on the first non-radio after a run, so two groups realized as neighbours are two exclusion runs.
 

@@ -108,12 +108,17 @@ pub const Calendar = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
-        // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
-        // in native mode — keyboard day-navigation rides the focused control, not native clicks).
-        .native = .owner_draw,
+        // `.calendar`: a target that realizes the kind takes the model from the descriptor; one that does not (`realizes`
+        // false) draws this control's own `render` / `paint` as an island (display-only there: keyboard day-navigation rides the
+        // focused control, not native clicks).
+        .native = .{ .widget = widgetFn },
         .semanticValue = semanticValueFn,
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Calendar = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .calendar = .{ .year = self.year, .month = @backingInt(self.month), .day = self.currentDay() } } };
+    }
 
     /// A grid for `year`/`month` with day 1 selected. `error.InvalidDate` for a month outside 1..12 or a
     /// year outside 1..9999.
@@ -406,7 +411,9 @@ test "Calendar: init defaults" {
     try testing.expectEqual(@as(u8, 1), cal.day.local);
     try testing.expectEqual(core.Role.group, cal.control.role);
     try testing.expect(cal.control.on_keystroke != null);
-    try testing.expect(cal.control.nativeWidget() == null);
+    const wgt = cal.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.calendar, wgt.kind());
+    try testing.expectEqual(core.NativeWidget.Date{ .year = 2025, .month = 6, .day = 1 }, wgt.payload.calendar);
 }
 
 test "Calendar: measure clamps to avail; zero avail → zero size" {

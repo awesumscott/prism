@@ -64,8 +64,8 @@ pub const DatePicker = struct {
         .children = childrenFn,
         .paint = paintFn,
         .semanticValue = semanticValueFn,
-        // widget = null — composite cell control
-        .native = .owner_draw,
+        // `.datepicker`: realized by a target that maps it, else an island drawn by this control's own `render` / `paint`.
+        .native = .{ .widget = widgetFn },
     };
 
     /// The picker's current value as a typed property on ITS OWN node (Scott's 01M28M28Q ruling: a
@@ -76,6 +76,11 @@ pub const DatePicker = struct {
     fn semanticValueFn(c: *const Control) core.SemanticValue {
         const self: *const DatePicker = @fieldParentPtr("control", c);
         return self.calendar.control.vtable.semanticValue.?(&self.calendar.control);
+    }
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const DatePicker = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .datepicker = .{ .year = self.calendar.year, .month = @backingInt(self.calendar.month), .day = self.calendar.currentDay() } } };
     }
 
     /// A picker on `year`/`month` with `day` selected. `error.InvalidDate` unless the month is 1..12, the
@@ -244,7 +249,9 @@ test "DatePicker: init sets year/month/day" {
     try testing.expectEqual(@as(u8, 15), dp.getDay());
     try testing.expectEqual(core.Role.field, dp.control.role);
     try testing.expect(dp.control.on_keystroke != null);
-    try testing.expect(dp.control.nativeWidget() == null);
+    const wgt = dp.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.datepicker, wgt.kind());
+    try testing.expectEqual(core.NativeWidget.Date{ .year = 2025, .month = 6, .day = 15 }, wgt.payload.datepicker);
 }
 
 test "DatePicker: measure returns CAL_MIN_W x DATE_PICKER_H when avail is large" {

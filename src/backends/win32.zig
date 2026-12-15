@@ -2930,7 +2930,7 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // Popup-family kinds and Tooltip are OWNED surfaces, not fixed-class WS_CHILD widgets: `realize()` returns before
         // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
         // cannot fall through unmapped.
-        .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+        .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
     };
 }
 
@@ -3667,7 +3667,7 @@ pub const Window = struct {
         // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages),
         // sunk below them once they exist. See `sinkBelowSiblings`.
         var sink_after: HWND = null;
-        if (c.nativeWidget()) |spec| {
+        if (realize_plan.realizedWidget(c)) |spec| {
             // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
             // `realizeEntry`), not WS_CHILD widgets of the static walk, so they return here (the reconcile re-enters for a shell's CONTENTS).
             // Embedded directly in the static tree they are a silent no-HWND no-op, matching their hidden => no `children()` cell semantics.
@@ -3815,7 +3815,7 @@ pub const Window = struct {
                     .scrollviewer => {}, // handled below (swapped-parent recursion + SCROLLINFO setup)
                     // Popup-family kinds + Tooltip never reach this switch — `realize()` returns before
                     // `mappedClass` (and thus before any `CreateWindowExW`/this population switch) runs for them.
-                    .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                    .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -3971,8 +3971,8 @@ pub const Window = struct {
             // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
             // trailing recursion below (an island would rasterize a native pane into a bitmap).
             try self.realizeSash(parent, c, sashFn(c));
-        } else if (c.isOwnerDraw()) {
-            // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
+        } else if (realize_plan.isIsland(c)) {
+            // A COMPOSITE control with no native widget, or a widget of a kind `realizes` answers false for: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
             // into its children (they're the composite's own internal cell structure, not native widgets).
             try self.realizeOwnerDraw(parent, c);
@@ -4533,7 +4533,7 @@ pub const Window = struct {
                 .scrollviewer => self.pushScrollHost(e),
                 // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
-                .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+                .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -4977,7 +4977,7 @@ pub const Window = struct {
             // Same readback as `.edit`; a read-only log's only EN_CHANGEs are echoes of our own pushes.
             .textarea => if (notify == w32.EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
-            .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
+            .context_menu, .flyout_popup, .completion_list, .tooltip, .calendar, .datepicker, .timepicker, .separator => unreachable,
         }
     }
 
@@ -8518,6 +8518,36 @@ test "Separator island: its slot is the window colour with a rule drawn across i
     for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
 }
 
+test "N1: a Calendar, a DatePicker, a TimePicker and a Separator carry a widget kind this backend does not realize, so each is one island that paints its own render" {
+    var cal = try prism.Calendar.init(2025, 6);
+    var dp = try prism.DatePicker.init(2025, 6, 15);
+    var tp = prism.TimePicker.init(9, 30);
+    var sep = prism.Separator.init(.horizontal);
+    const cases = [_]*prism.Control{ &cal.control, &dp.control, &tp.control, &sep.control };
+    for (cases) |c| {
+        try testing.expect(c.hasNativeWidget() and !realize_plan.realizes(c.nativeWidget().?.kind()));
+        var w = try Window.open("verify unrealized kind", 400, 300);
+        defer {
+            w.close();
+            w.deinit();
+        }
+        try w.present(c);
+        try testing.expectEqual(@as(usize, 1), w.n_widgets); // the island, and nothing else
+        const isl = vOwnerDraw(&w) orelse return error.TestUnexpectedResult;
+        try testing.expect(isl.control == c);
+        var pw: i32 = 0;
+        var ph: i32 = 0;
+        const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+        defer testing.allocator.free(px);
+        const face: u32 = w.sys.bg;
+        var ink = false; // the control's own paint put something besides the window colour in its slot
+        for (px) |p| {
+            if (p & 0xFFFFFF != face) ink = true;
+        }
+        try testing.expect(ink);
+    }
+}
+
 /// The colour most pixels of an island's paint are, and how many pixels carry `want`.
 fn vDominant(px: []const u32) struct { color: u32, count: usize } {
     var best: u32 = 0;
@@ -8901,13 +8931,10 @@ test "controls in a ScrollViewer: a tree, a list view, a slider, a spinner and a
     var roots = [_]prism.TreeNode{ .{ .label = "A", .children = &leaves }, .{ .label = "B" }, .{ .label = "C" } };
     var tree = try prism.TreeView.init(arena.allocator(), &roots);
     defer tree.deinit();
-    tree.theme = &prism.theme.default;
     var table = try prism.TableView.init(arena.allocator(), &v_tbl_cols, &v_tbl_rows); // 40 rows: taller than the viewport, so the host scrolls
-    table.theme = &prism.theme.default;
     var slider = try prism.Slider.init(.{ .min = 0, .max = 10, .step = 1, .value = 2 });
     var nud = try prism.NumericUpDown.init(.{ .min = 0, .max = 100, .step = 5, .value = 10 });
     var btn = prism.Button.init("Press", &.{.{ .verb = .invoke, .handler = vBtnClicked }});
-    btn.theme = &prism.theme.default;
     var kids = [_]*prism.Control{ &tree.control, &table.control, &slider.control, &nud.control, &btn.control };
     var stack = prism.StackPanel.init(&kids);
     var sv = prism.ScrollViewer.init(arena.allocator(), &stack.control);

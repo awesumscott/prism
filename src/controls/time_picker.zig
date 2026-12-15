@@ -10,7 +10,7 @@
 //!
 //! Optional `Signal(u8)` bindings for hour and minute follow the NumericUpDown pattern.
 //!
-//! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`).
+//! **Semantic face**: `role = .field`, focusable. `WidgetKind.timepicker`; a target that does not realize it draws this control's own render / paint.
 //! **Composite**: single row, measures to `HH:MM ^v` = 8 columns in cells; native, one control high, text plus a spin box.
 
 const std = @import("std");
@@ -60,9 +60,14 @@ pub const TimePicker = struct {
         .render = renderFn,
         .children = core.noopChildren,
         .paint = paintFn,
-        // widget = null — composite cell control
-        .native = .owner_draw,
+        // `.timepicker`: realized by a target that maps it, else an island drawn by this control's own `render` / `paint`.
+        .native = .{ .widget = widgetFn },
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const TimePicker = @fieldParentPtr("control", c);
+        return .{ .payload = .{ .timepicker = .{ .hour = self.currentHour(), .minute = self.currentMinute() } } };
+    }
 
     pub fn init(hour: u8, minute: u8) TimePicker {
         return .{
@@ -432,11 +437,15 @@ test "TimePicker: renders HH:MM ^v in ascii7" {
     try testing.expectEqualStrings("v", s.at(7, 0).glyph());
 }
 
-test "TimePicker: role = .field, focusable, no native widget" {
+test "TimePicker: role = .field, focusable, maps to WidgetKind.timepicker" {
     const tp = TimePicker.init(0, 0);
     try testing.expectEqual(core.Role.field, tp.control.role);
     try testing.expect(tp.control.on_keystroke != null);
-    try testing.expect(tp.control.nativeWidget() == null);
+    const wgt = tp.control.nativeWidget().?;
+    try testing.expectEqual(core.WidgetKind.timepicker, wgt.kind());
+    try testing.expectEqual(@as(u8, 0), wgt.payload.timepicker.hour);
+    const t2 = TimePicker.init(13, 45);
+    try testing.expectEqual(@as(u8, 45), t2.control.nativeWidget().?.payload.timepicker.minute);
 }
 
 // ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────
