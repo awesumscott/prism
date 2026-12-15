@@ -971,7 +971,7 @@ pub const TableView = struct {
         const tdy = pixel_surface.centerOffset(row_h, lh); // vertical inset to centre the glyph line in the taller row
 
         // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border); `inner` is the grid content rect.
-        const inner = painter.sunkenField(r, theme, m, .recessed);
+        const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
         const bevel = painter.bevelPairPx(theme, .raised); // lit/dark reused for the RAISED header bevel
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow

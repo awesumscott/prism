@@ -531,7 +531,7 @@ pub const List = struct {
         const r = pc.r;
 
         // 1) Recessed field fill + the sunken frame (the LISTBOX border); `inner` is the content rect.
-        const inner = painter.sunkenField(r, theme, m, .recessed);
+        const inner = painter.sunkenField(r, theme, m, c.style.elevationOr(.recessed));
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
         //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.

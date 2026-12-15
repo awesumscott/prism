@@ -5,8 +5,8 @@
 //! Every visual control in `controls.zig` is probed. Not probed: the layout-only panels (StackPanel, Grid, Canvas, DockPanel,
 //! WrapPanel, UniformGrid, TileBox; StackPanel's bg is covered by the no-cascade test), Mount and Themed (draw nothing),
 //! RemotePane and WindowLeaf (opaque / reconstructed content with no theme-coloured cells of their own).
-//! `known_gaps` lists the controls that do not yet show a channel; the test FAILS when a listed control
-//! passes, so a fix has to delete its entry. The no-cascade half: a styled container leaves the content
+//! `known_gaps` lists the controls that cannot show a channel, each with the reason; the test FAILS when a
+//! listed control passes, so an entry cannot go stale. The no-cascade half: a styled container leaves the content
 //! child it was handed untouched, in both projections.
 
 const std = @import("std");
@@ -122,30 +122,20 @@ fn census(c: *Control, cw: u16, ch: u16, pw: u16, ph: u16) !Seen {
     return r;
 }
 
-/// Controls known not to show a channel yet: the name and the channels observed missing (measured by this
-/// census, not root-caused control by control; the S2 migration and the part targets close them).
-/// Tag and Stepper: the pixel paint inks from other tokens (border / accent), not `fg`; Badge: a fixed chip
-/// colour in both projections.
+/// Controls that cannot show a channel, with the reason: shape-only chrome (no text, so no content ink), the
+/// chip a Badge derives its text from, and containers whose content keeps its own ink (no cascade).
 const Gap = struct { name: []const u8, why: []const u8 };
 const known_gaps = [_]Gap{
-    .{ .name = "Badge", .why = "fixed chip colour" },
-    .{ .name = "Stepper", .why = "pixel ink from border/accent" },
-    .{ .name = "ProgressBar", .why = "cell and pixel fill/frame ink not fg" },
-    .{ .name = "Spinner", .why = "pixel glyph ink not fg" },
-    .{ .name = "Separator", .why = "line ink from border, not fg" },
-    .{ .name = "Slider", .why = "track/thumb ink not fg" },
-    .{ .name = "ScrollBar", .why = "pixel track/thumb ink not fg" },
-    .{ .name = "Image", .why = "alt text cell ink and pixel bg not styled" },
-    .{ .name = "ToolBar", .why = "container: children keep their own ink; pixel neither channel" },
-    .{ .name = "Rebar", .why = "container: children keep their own ink; cell fg not shown" },
-    .{ .name = "SplitView", .why = "divider ink from border, not fg" },
-    .{ .name = "Accordion", .why = "header ink not fg" },
-    .{ .name = "Avatar", .why = "initials ink not fg" },
-    .{ .name = "Tooltip", .why = "cell text ink not fg" },
-    .{ .name = "Popup", .why = "frame ink from border, not fg" },
-    .{ .name = "ContextMenu", .why = "item ink not fg" },
-    .{ .name = "CompletionPopup", .why = "cell candidate ink not fg" },
-    .{ .name = "Repl", .why = "cell output ink left default, not fg" },
+    .{ .name = "Badge", .why = "the chip is its own `fill` colour with the text derived from it; no content ink to override" },
+    .{ .name = "Stepper", .why = "pixel rail is marker shapes (accent / border tokens) with no text; the cell strip does show fg" },
+    .{ .name = "ProgressBar", .why = "trough and bar are shapes drawn in border / accent tokens; there is no text" },
+    .{ .name = "Separator", .why = "a rule: one line in the border token, no content ink" },
+    .{ .name = "Slider", .why = "track and thumb are shapes in border / accent tokens; there is no text" },
+    .{ .name = "ScrollBar", .why = "pixel track and thumb are shapes in border / accent tokens; the cell glyphs do show fg" },
+    .{ .name = "ToolBar", .why = "container: its face is a bevel gradient to the bg token and its buttons keep their own ink" },
+    .{ .name = "Rebar", .why = "container: its buttons keep their own ink (no cascade); only bg and the pixel frame change" },
+    .{ .name = "SplitView", .why = "container: only the divider is its own, drawn in the border token; both panes are content" },
+    .{ .name = "Popup", .why = "container: its frame is the border bevel around app content, which keeps its own ink" },
 };
 
 var failures: usize = 0;
@@ -203,7 +193,8 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var pb = ProgressBar.init("p");
     try expectSeen("ProgressBar", try census(&pb.control, 12, 1, 120, 24));
     var spin = Spinner.init();
-    try expectSeen("Spinner", try census(&spin.control, 4, 1, 40, 24));
+    spin.label = "go";
+    try expectSeen("Spinner", try census(&spin.control, 8, 1, 80, 24));
     var sep = Separator.init(.horizontal);
     try expectSeen("Separator", try census(&sep.control, 8, 1, 80, 8));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -239,7 +230,7 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var nud = try NumericUpDown.initRange(0, 10, 1, 3);
     try expectSeen("NumericUpDown", try census(&nud.control, 8, 1, 100, 24));
     var img = Image.initSized("alt", 4, 2);
-    try expectSeen("Image", try census(&img.control, 6, 2, 60, 40));
+    try expectSeen("Image", try census(&img.control, 14, 4, 140, 70));
     var ex = Expander.init("title", &inner.control);
     try expectSeen("Expander", try census(&ex.control, 14, 3, 140, 70));
     var tb_btn = Button.init("go", &.{});
@@ -268,13 +259,13 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var cpick = ColorPicker.init(.red);
     try expectSeen("ColorPicker", try census(&cpick.control, 24, 6, 240, 140));
     var tip = Tooltip.init("tip");
-    try expectSeen("Tooltip", try census(&tip.control, 8, 1, 80, 24));
+    try expectSeen("Tooltip", try census(&tip.control, 8, 3, 80, 70));
     var pop = Popup.init(&inner.control);
     try expectSeen("Popup", try census(&pop.control, 10, 3, 100, 70));
-    var cmenu = ContextMenu.init(&.{.{ .menu_item = .{ .label = "Item" } }});
-    try expectSeen("ContextMenu", try census(&cmenu.control, 12, 3, 120, 70));
+    var cmenu = ContextMenu.init(&.{ .{ .menu_item = .{ .label = "Item" } }, .{ .menu_item = .{ .label = "Next" } } });
+    try expectSeen("ContextMenu", try census(&cmenu.control, 12, 4, 120, 90));
     var cpop = CompletionPopup.init(&.{ "alpha", "beta" });
-    try expectSeen("CompletionPopup", try census(&cpop.control, 10, 3, 100, 70));
+    try expectSeen("CompletionPopup", try census(&cpop.control, 10, 4, 100, 90));
     var rich = RichText.init(&.{.{ .text = "rich" }});
     try expectSeen("RichText", try census(&rich.control, 8, 1, 80, 24));
     var con = Console.init();

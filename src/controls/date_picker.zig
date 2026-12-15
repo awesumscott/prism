@@ -49,8 +49,6 @@ pub const DatePicker = struct {
     control: Control,
     /// The embedded calendar. Owned by the DatePicker; positioned below the header row.
     calendar: Calendar,
-    /// Per-instance foreground override. null ⇒ theme fg.
-    fg: ?Color = null,
     /// The `children()` return slice's backing: `childrenFn` points it at `self.calendar.control` on every
     /// call (at the walked address, so a value move cannot leave it stale).
     _cal_kids: [1]*Control = undefined,
@@ -157,7 +155,7 @@ pub const DatePicker = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end_x = r.x +| r.w;
-        const base: Color = s.theme.contentInk(self.fg, false);
+        const base: Color = s.theme.ink(.{});
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
 
@@ -202,12 +200,12 @@ pub const DatePicker = struct {
         const split = pixel_surface.PixelPainter.dropSplit(.{ .x = r.x, .y = r.y, .w = r.w, .h = field_h }, m);
 
         // 1) Sunken recessed field (left) + 2) the raised drop button (right), ComboBox's own affordance.
-        const inner = painter.sunkenField(split.field, theme, m, .recessed);
+        const inner = painter.sunkenField(split.field, theme, m, c.style.elevationOr(.recessed));
         const bg_rgba = painter.fill(theme, .bg);
         painter.dropAffordance(split.button, theme, m, painter.ink(theme, .fg));
 
         // 3) The formatted date text, inked fg (accent when focused), inset by the bevel + pad.
-        const txt_col: Color = theme.contentInk(self.fg, c.focusLit(painter.ps.host_focused));
+        const txt_col: Color = theme.ink(.{ .lit = c.focusLit(painter.ps.host_focused) });
         const txt_rgba = painter.resolveColor(txt_col, false);
         var buf: [10]u8 = undefined;
         const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{

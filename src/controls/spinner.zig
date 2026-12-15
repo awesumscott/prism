@@ -33,8 +33,6 @@ pub const Spinner = struct {
     frame: usize = 0,
     /// Optional label shown to the right of the glyph.
     label: []const u8 = "",
-    /// Per-instance foreground; null ⇒ `s.theme.color(.fg)`.
-    fg: ?Color = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -101,7 +99,7 @@ pub const Spinner = struct {
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
-        const col: Color = s.theme.contentInk(self.fg, false);
+        const col: Color = s.theme.ink(.{});
         const glyph_str = currentGlyph(self.frame);
         var x = render.drawText(s, r.x, r.y, end, glyph_str, col);
         if (self.label.len > 0 and x < end) {
@@ -144,7 +142,7 @@ pub const Spinner = struct {
 
         // Optional label, to the right of the glyph cell, inked fg over bg.
         if (self.label.len > 0) {
-            const col: Color = theme.contentInk(self.fg, false);
+            const col: Color = theme.ink(.{});
             const fg_rgba = painter.resolveColor(col, false);
             const bg_rgba = painter.fill(theme, .bg);
             const gcw = glyphCellW(painter.ps.metrics.textWidth(currentGlyph(self.frame)), painter.ps.metrics.line_height);
