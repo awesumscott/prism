@@ -191,6 +191,51 @@ pub fn toNative(buf: *[native_cap]u8, raw: []const u8, marked: bool) []const u8 
     return buf[0..n];
 }
 
+/// `toNative` without the cap: the whole label, in memory `gpa` owns (free the returned slice). For a label over `display_cap` bytes that a native
+/// control must show and name whole, as the projections do (`strippedLen` sizes it).
+pub fn toNativeAlloc(gpa: std.mem.Allocator, raw: []const u8, marked: bool) error{OutOfMemory}![]u8 {
+    const text_buf = try gpa.alloc(u8, raw.len); // the stripped text is never longer than `raw`
+    defer gpa.free(text_buf);
+    const m: Mnemonic = if (marked) parseMnemonic(text_buf, raw) catch unreachable else .{ .text = raw };
+    var need: usize = if (marked and m.at != null) 1 else 0;
+    for (m.text) |c| need += if (c == '&') @as(usize, 2) else 1;
+    const out = try gpa.alloc(u8, need);
+    var n: usize = 0;
+    for (m.text, 0..) |c, i| {
+        if (marked and m.at != null and m.at.? == i) {
+            out[n] = '&';
+            n += 1;
+        }
+        if (c == '&') {
+            out[n] = '&';
+            n += 1;
+        }
+        out[n] = c;
+        n += 1;
+    }
+    return out;
+}
+
+test "toNativeAlloc: a label over the display cap is canonical whole, marked and unmarked; short ones equal toNative" {
+    const a = testing.allocator;
+    const xs: [600]u8 = @splat('x');
+    const long = "&Save " ++ xs ++ " && more";
+    const marked = try toNativeAlloc(a, long, true);
+    defer a.free(marked);
+    try testing.expectEqual(@as(usize, 1 + 5 + 600 + 1 + 2 + 5), marked.len);
+    try testing.expect(std.mem.startsWith(u8, marked, "&Save xxx") and std.mem.endsWith(u8, marked, "x && more"));
+    const unmarked = try toNativeAlloc(a, long, false);
+    defer a.free(unmarked);
+    try testing.expectEqual(@as(usize, 2 + 5 + 600 + 1 + 4 + 5), unmarked.len);
+    try testing.expect(std.mem.startsWith(u8, unmarked, "&&Save xxx") and std.mem.endsWith(u8, unmarked, "x &&&& more"));
+    var nb: [native_cap]u8 = undefined;
+    for ([_]bool{ true, false }) |mk| {
+        const w = try toNativeAlloc(a, "E&xit && go", mk);
+        defer a.free(w);
+        try testing.expectEqualStrings(toNative(&nb, "E&xit && go", mk), w);
+    }
+}
+
 test "parseMnemonic: &x strips the marker and yields the lowercased accelerator" {
     var buf: [32]u8 = undefined;
     const m = try parseMnemonic(&buf, "&File");

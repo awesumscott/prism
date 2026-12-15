@@ -148,6 +148,19 @@ pub const TimePicker = struct {
         }
     }
 
+    /// Set hour and minute together (each clamps as in `setHour`/`setMinute`): one `on_change`, with the final pair, when either changed,
+    /// so a host that sets a whole time (a native picker's single change) never shows a callback a time that was never the value.
+    pub fn setTime(self: *TimePicker, h: u8, m: u8) void {
+        const ch: u8 = @min(h, 23);
+        const cm: u8 = @min(m, 59);
+        const changed = ch != self.currentHour() or cm != self.currentMinute();
+        self.hour.set(ch);
+        self.minute.set(cm);
+        if (!changed) return;
+        self.control.invalidate(.visual);
+        if (self.on_change) |f| f(&self.control, self.currentHour(), self.currentMinute(), self.control.ctx);
+    }
+
     /// Increment/decrement the active field by `delta` (±1), wrapping.
     pub fn adjustActive(self: *TimePicker, delta: i8) void {
         switch (self.active) {
@@ -360,6 +373,32 @@ test "TimePicker: Tab cycles hour→minute; second Tab passes through" {
     try testing.expect(tp.control.keystroke(Keystroke.key(.tab))); // consumed: hour→minute
     try testing.expectEqual(Field.minute, tp.active);
     try testing.expect(!tp.control.keystroke(Keystroke.key(.tab))); // not consumed: pass to FocusRing
+}
+
+test "TimePicker: setTime is one change: one on_change with the final time, none for the same time, clamped like init" {
+    const Ctx = struct { last_h: u8, last_m: u8, count: u32 };
+    var ctx_data = Ctx{ .last_h = 0, .last_m = 0, .count = 0 };
+    var tp = TimePicker.init(9, 30);
+    tp.on_change = struct {
+        fn f(c: *Control, h: u8, m: u8, ctx: ?*anyopaque) void {
+            _ = c;
+            const cx: *Ctx = @ptrCast(@alignCast(ctx.?));
+            cx.last_h = h;
+            cx.last_m = m;
+            cx.count += 1;
+        }
+    }.f;
+    tp.control.ctx = &ctx_data;
+    tp.setTime(17, 45);
+    try testing.expectEqual(@as(u32, 1), ctx_data.count); // never the mixed 17:30
+    try testing.expectEqual(@as(u8, 17), ctx_data.last_h);
+    try testing.expectEqual(@as(u8, 45), ctx_data.last_m);
+    tp.setTime(17, 45);
+    try testing.expectEqual(@as(u32, 1), ctx_data.count);
+    tp.setTime(99, 99);
+    try testing.expectEqual(@as(u8, 23), tp.currentHour());
+    try testing.expectEqual(@as(u8, 59), tp.currentMinute());
+    try testing.expectEqual(@as(u32, 2), ctx_data.count);
 }
 
 test "TimePicker: on_change fires on hour + minute change, not on same value" {

@@ -216,6 +216,14 @@ pub fn available() bool {
     return live().available();
 }
 
+/// Whether uxtheme exports `ordinal` on this machine: a probe of the module's own export table, not gated by the build or the kill switch
+/// (the W1 real-Windows test reads it to check `available()` against the ordinals, so nothing outside this file names an ordinal).
+pub fn ordinalPresent(ordinal: u16) bool {
+    if (!is_windows) return false;
+    _ = live();
+    return uxthemeOrdinal(ordinal) != null;
+}
+
 /// Is high contrast on (`SPI_GETHIGHCONTRAST`, `HCF_HIGHCONTRASTON`)? Not an ordinal: documented, so not gated.
 pub fn highContrast() bool {
     if (!is_windows) return false;

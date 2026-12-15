@@ -150,7 +150,7 @@ pub fn mnemonicChord(ch: u8) ?prism.Keystroke {
     return prism.Keystroke.with(key, .{ .alt = true });
 }
 
-/// What the pump does with an Alt+letter/digit: offered through `ctx.mnemonic(ch) bool` BEFORE `TranslateAcceleratorW` and the
+/// What the pump does with an Alt+letter/digit: offered through `ctx.mnemonic(ch) bool` BEFORE the
 /// system's own handling. Only a `WM_SYSKEYDOWN` of an access-key VK with Alt and no Ctrl (Ctrl+Alt is AltGr on many layouts, which types
 /// text); a chord the context declines (the menu bar owns the letter, nothing matches) passes to the system untouched.
 pub fn dispatchMnemonic(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mods) Outcome {
@@ -159,8 +159,8 @@ pub fn dispatchMnemonic(ctx: anytype, msg: u32, wparam: usize, mods: prism.Mods)
     return if (ctx.mnemonic(ch)) .swallow else .pass;
 }
 
-/// The 36 access keys (a-z, 0-9) the menu owns: filled when a bar is set from its top-level labels and its leaf commands'
-/// accelerators, so the bar wins a letter a control also marks.
+/// The 36 access keys (a-z, 0-9) the menu bar owns: filled when a bar is set from its top-level labels only, so the bar wins a letter
+/// a control also marks. A leaf's letter is the menu loop's while its popup is open (native Windows) and claims nothing window-wide.
 pub const MenuMnemonics = struct {
     bits: u64 = 0,
 
@@ -444,7 +444,7 @@ test "dispatchMnemonic: only WM_SYSKEYDOWN of an access key with Alt and no Ctrl
     try testing.expectEqual(Outcome.swallow, dispatchMnemonic(&p, w32.WM_SYSKEYDOWN, 0x53, .{ .alt = true, .shift = true }));
 }
 
-test "MenuMnemonics: the bar's top-level letters and its leaf accelerators are the menu's; the rest are not" {
+test "MenuMnemonics: the bar's top-level letters are the menu's; the rest are not" {
     var set = MenuMnemonics{};
     try testing.expect(!set.has('f'));
     set.add("&File");
