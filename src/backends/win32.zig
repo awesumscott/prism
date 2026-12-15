@@ -12858,6 +12858,392 @@ test "W2 (real Windows): a light theme on a dark OS returns every controlled kin
     a.deinit();
 }
 
+// ── UI Automation events (U4, 01M9V871W) ────────────────────────────────────────────────────────────────────
+// A real client registers focus, property and structure handlers and the island raises from its snapshot diff: what a screen reader
+// is told when the ring moves or a control changes. The handler runs on UI Automation's own thread; the sender's name is read there
+// (a call back into the provider, answered by the pumping window thread) and logged for the worker to assert on.
+
+const UiaLogEntry = struct {
+    kind: enum { focus, property, structure, automation },
+    id: i32 = 0, // the property id, the structure change type, the event id
+    int: i32 = 0, // an integer new value (a toggle or expand state)
+    real: f64 = 0, // a real new value (a range)
+    name: [48]u8 = undefined,
+    name_len: usize = 0,
+    fn nameStr(self: *const UiaLogEntry) []const u8 {
+        return self.name[0..self.name_len];
+    }
+};
+
+const UiaSink = struct {
+    focus_if: com.IUIAutomationFocusChangedEventHandler = .{ .vtbl = &focus_vtbl },
+    prop_if: com.IUIAutomationPropertyChangedEventHandler = .{ .vtbl = &prop_vtbl },
+    struct_if: com.IUIAutomationStructureChangedEventHandler = .{ .vtbl = &struct_vtbl },
+    event_if: com.IUIAutomationEventHandler = .{ .vtbl = &event_vtbl },
+    log: [64]UiaLogEntry = undefined,
+    ready: [64]std.atomic.Value(bool) = @splat(.init(false)),
+    n: std.atomic.Value(usize) = .init(0),
+
+    fn from(this: *anyopaque, comptime field: []const u8) *UiaSink {
+        const f: *@FieldType(UiaSink, field) = @ptrCast(@alignCast(this));
+        return @fieldParentPtr(field, f);
+    }
+
+    fn put(self: *UiaSink, e: UiaLogEntry, sender: ?*com.IUIAutomationElement) void {
+        var entry = e;
+        if (sender) |s| entry.name_len = uiaName(s, &entry.name).len;
+        const i = self.n.fetchAdd(1, .acq_rel);
+        if (i >= self.log.len) return;
+        self.log[i] = entry;
+        self.ready[i].store(true, .release);
+    }
+
+    /// The number of events logged so far.
+    fn count(self: *const UiaSink) usize {
+        return @min(self.n.load(.acquire), 64);
+    }
+
+    /// Wait (the window thread pumps meanwhile) for an entry of this kind, id and sender name; its index, or null.
+    fn waitFor(self: *UiaSink, kind: @FieldType(UiaLogEntry, "kind"), id: i32, name: []const u8) ?usize {
+        const end = GetTickCount64() + 5000;
+        while (GetTickCount64() < end) {
+            if (self.find(kind, id, name)) |i| return i;
+            Sleep(10);
+        }
+        return self.find(kind, id, name);
+    }
+
+    fn find(self: *UiaSink, kind: @FieldType(UiaLogEntry, "kind"), id: i32, name: []const u8) ?usize {
+        for (0..self.count()) |i| {
+            if (!self.ready[i].load(.acquire)) continue;
+            const e = &self.log[i];
+            if (e.kind == kind and (id < 0 or e.id == id) and (name.len == 0 or std.mem.eql(u8, e.nameStr(), name))) return i;
+        }
+        return null;
+    }
+
+    fn qi(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque, comptime field: []const u8) com.HRESULT {
+        const self = from(this, field);
+        out.* = null;
+        if (iid.eql(&com.IID_IUnknown)) {
+            out.* = &@field(self, field);
+        } else if (iid.eql(&com.IID_IUIAutomationFocusChangedEventHandler)) {
+            out.* = &self.focus_if;
+        } else if (iid.eql(&com.IID_IUIAutomationPropertyChangedEventHandler)) {
+            out.* = &self.prop_if;
+        } else if (iid.eql(&com.IID_IUIAutomationStructureChangedEventHandler)) {
+            out.* = &self.struct_if;
+        } else if (iid.eql(&com.IID_IUIAutomationEventHandler)) {
+            out.* = &self.event_if;
+        } else return com.E_NOINTERFACE;
+        return com.S_OK;
+    }
+    fn addRef(_: *anyopaque) callconv(.winapi) u32 {
+        return 2; // the sink lives on the test's stack, past every handler call
+    }
+    fn release(_: *anyopaque) callconv(.winapi) u32 {
+        return 1;
+    }
+    fn qiFocus(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "focus_if");
+    }
+    fn qiProp(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "prop_if");
+    }
+    fn qiStruct(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "struct_if");
+    }
+    fn qiEvent(this: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.winapi) com.HRESULT {
+        return qi(this, iid, out, "event_if");
+    }
+    fn onFocus(this: *anyopaque, sender: ?*com.IUIAutomationElement) callconv(.winapi) com.HRESULT {
+        from(this, "focus_if").put(.{ .kind = .focus }, sender);
+        return com.S_OK;
+    }
+    fn onProp(this: *anyopaque, sender: ?*com.IUIAutomationElement, id: i32, v: com.VARIANT) callconv(.winapi) com.HRESULT {
+        var e = UiaLogEntry{ .kind = .property, .id = id };
+        if (v.vt == com.VT_I4) e.int = v.data.l;
+        if (v.vt == com.VT_R8) e.real = v.data.r8;
+        if (v.vt == com.VT_BOOL) e.int = if (v.data.b != 0) 1 else 0;
+        from(this, "prop_if").put(e, sender);
+        return com.S_OK;
+    }
+    fn onStruct(this: *anyopaque, sender: ?*com.IUIAutomationElement, kind: i32, _: ?*com.SAFEARRAY) callconv(.winapi) com.HRESULT {
+        from(this, "struct_if").put(.{ .kind = .structure, .id = kind }, sender);
+        return com.S_OK;
+    }
+    fn onEvent(this: *anyopaque, sender: ?*com.IUIAutomationElement, id: i32) callconv(.winapi) com.HRESULT {
+        from(this, "event_if").put(.{ .kind = .automation, .id = id }, sender);
+        return com.S_OK;
+    }
+
+    const focus_vtbl = com.IUIAutomationFocusChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiFocus, .AddRef = addRef, .Release = release }, .HandleFocusChangedEvent = onFocus };
+    const prop_vtbl = com.IUIAutomationPropertyChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiProp, .AddRef = addRef, .Release = release }, .HandlePropertyChangedEvent = onProp };
+    const struct_vtbl = com.IUIAutomationStructureChangedEventHandler.Vtbl{ .base = .{ .QueryInterface = qiStruct, .AddRef = addRef, .Release = release }, .HandleStructureChangedEvent = onStruct };
+    const event_vtbl = com.IUIAutomationEventHandler.Vtbl{ .base = .{ .QueryInterface = qiEvent, .AddRef = addRef, .Release = release }, .HandleAutomationEvent = onEvent };
+
+    /// Register every handler on `top`'s subtree (and focus globally), for the property ids a screen reader follows.
+    fn attach(self: *UiaSink, ui: UiaClient, top: *com.IUIAutomationElement) !void {
+        const props = [_]i32{ uia_prop.name, uia_prop.enabled, uia_prop.value, uia_prop.range_value, uia_prop.toggle_state, uia_prop.expand_state, uia_prop.is_selected };
+        const arr = com.safeArrayOfI4(&props) orelse return error.NoArray;
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddFocusChangedEventHandler(ui.au, null, &self.focus_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddPropertyChangedEventHandler(ui.au, top, com.TreeScope_Subtree, null, &self.prop_if, arr));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddStructureChangedEventHandler(ui.au, top, com.TreeScope_Subtree, null, &self.struct_if));
+        try testing.expectEqual(com.S_OK, ui.au.vtbl.AddAutomationEventHandler(ui.au, uia_evt.element_selected, top, com.TreeScope_Subtree, null, &self.event_if));
+    }
+};
+
+const uia_prop = struct {
+    const name: i32 = 30005;
+    const enabled: i32 = 30010;
+    const value: i32 = 30045;
+    const range_value: i32 = 30047;
+    const toggle_state: i32 = 30086;
+    const expand_state: i32 = 30070;
+    const is_selected: i32 = 30079;
+};
+const uia_evt = struct {
+    const focus: i32 = 20005;
+    const element_selected: i32 = 20012;
+};
+
+test "uia events: a ring move raises focus, a toggle, an expand and a page raise property changes, an expander's content raises structure" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia events", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        sink: *UiaSink,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            // the client reads the tree first, as a screen reader does, then listens
+            const one = try uiaMust(ui, top.?, "One");
+            defer com.release(one);
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const more = try uiaMust(ui, top.?, "More");
+            defer com.release(more);
+            const pages = try uiaMust(ui, top.?, "Pages");
+            defer com.release(pages);
+            try s.attach(ui, top.?);
+
+            // a ring move: focus changed names the element that took it
+            try testing.expectEqual(com.S_OK, one.vtbl.SetFocus(one));
+            try testing.expect(s.waitFor(.focus, -1, "One") != null);
+
+            // a toggle: ToggleState changed on the checkbox, now on
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            const t = s.waitFor(.property, uia_prop.toggle_state, "Wrap") orelse return error.NoToggleEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[t].int);
+
+            // an expand: ExpandCollapseState changed (expanded), and the content it reveals is a structure change
+            const ec = uiaPattern(com.IUIAutomationExpandCollapsePattern, more, uia_pat.expand, &com.IID_IUIAutomationExpandCollapsePattern) orelse return error.NoExpand;
+            defer com.release(ec);
+            try testing.expectEqual(com.S_OK, ec.vtbl.Expand(ec));
+            const x = s.waitFor(.property, uia_prop.expand_state, "More") orelse return error.NoExpandEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[x].int);
+            try testing.expect(s.waitFor(.structure, com.StructureChange.child_added, "") != null);
+
+            // a page: RangeValue's value changed, the new page
+            const pr = uiaPattern(com.IUIAutomationRangeValuePattern, pages, uia_pat.range, &com.IID_IUIAutomationRangeValuePattern) orelse return error.NoRange;
+            defer com.release(pr);
+            try testing.expectEqual(com.S_OK, pr.vtbl.SetValue(pr, 3));
+            const p = s.waitFor(.property, uia_prop.range_value, "Pages") orelse return error.NoRangeEvent;
+            try testing.expectEqual(@as(f64, 3), s.log[p].real);
+        }
+    };
+    var job = Job{ .sink = &sink, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+fn uiaNobodyListens() bool {
+    return false;
+}
+
+test "uia events: none is raised, built or logged while no client listens; the same changes raise once one does" {
+    var fx = UiaPatFixture{};
+    fx.init();
+    var w = try Window.open("verify uia quiet", 520, 380);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    var outer = [_]*prism.Control{&fx.card.control};
+    var root = prism.StackPanel.init(&outer);
+    const isl = try uiaOpenIsland(&w, &root.control, &fx.ring);
+    var sink = UiaSink{};
+    const Job = struct {
+        sink: *UiaSink,
+        island: *uia.Island,
+        hwnd: HWND,
+        fn run(self: *@This()) !void {
+            const s = self.sink;
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.hwnd, &top));
+            defer com.release(top.?);
+            defer _ = ui.au.vtbl.RemoveAllEventHandlers(ui.au);
+            const wrap = try uiaMust(ui, top.?, "Wrap");
+            defer com.release(wrap);
+            const one = try uiaMust(ui, top.?, "One");
+            defer com.release(one);
+            try s.attach(ui, top.?);
+            const tg = uiaPattern(com.IUIAutomationTogglePattern, wrap, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) orelse return error.NoToggle;
+            defer com.release(tg);
+
+            // handlers are registered, but the island is told nobody listens: toggles and a ring move raise nothing at all
+            self.island.host.listening = uiaNobodyListens;
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            try testing.expectEqual(com.S_OK, one.vtbl.SetFocus(one));
+            Sleep(400);
+            try testing.expectEqual(@as(u32, 0), self.island.raised);
+            try testing.expect(s.find(.property, uia_prop.toggle_state, "") == null);
+            // and the table a read sees is still the tree as the last sync left it (marked stale, rebuilt by the read)
+            var st: i32 = -1;
+            try testing.expectEqual(com.S_OK, tg.vtbl.get_CurrentToggleState(tg, &st));
+            try testing.expectEqual(@as(i32, 0), st);
+
+            // a client is listening again: the next change raises, and only what changed since (not the two toggles missed)
+            self.island.host.listening = uia.clientsListening;
+            try testing.expectEqual(com.S_OK, tg.vtbl.Toggle(tg));
+            const t = s.waitFor(.property, uia_prop.toggle_state, "Wrap") orelse return error.NoToggleEvent;
+            try testing.expectEqual(@as(i32, 1), s.log[t].int);
+            try testing.expect(self.island.raised > 0);
+        }
+    };
+    var job = Job{ .sink = &sink, .island = isl.od_data.?.uiaIsland(isl.hwnd) orelse return error.NoUia, .hwnd = isl.hwnd };
+    try uiaOnWorker(&job);
+}
+
+test "uia events: a popup shell's controls are reachable from the shell, and the top-level window's from its handle" {
+    var fx = UiaFixture{ .card = undefined, .text = undefined, .save = undefined, .remember = undefined };
+    fx.init();
+    var main_label = prism.TextBlock.init("main");
+    var layer = prism.OverlayLayer{};
+    var w = try Window.open("verify uia popup", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&main_label.control);
+    w.setOverlay(&layer);
+    var pop = prism.Popup.init(&fx.card.control);
+    _ = try layer.push(&pop.control, .{ .x = 10, .y = 10, .w = 260, .h = 160 }, null);
+    w.sync();
+    vPump(80);
+    const shell = w.shellHwndFor(&pop.control);
+    try testing.expect(shell != null);
+    const Job = struct {
+        shell: HWND,
+        top: HWND,
+        fn run(self: *@This()) !void {
+            const ui = try UiaClient.open();
+            defer ui.close();
+            var el: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.shell, &el));
+            defer com.release(el.?);
+            const save = try uiaMust(ui, el.?, "Save");
+            defer com.release(save);
+            const rem = try uiaMust(ui, el.?, "Remember me");
+            defer com.release(rem);
+            try testing.expect(uiaPattern(com.IUIAutomationTogglePattern, rem, uia_pat.toggle, &com.IID_IUIAutomationTogglePattern) != null);
+            var top: ?*com.IUIAutomationElement = null;
+            try testing.expectEqual(com.S_OK, ui.au.vtbl.ElementFromHandle(ui.au, self.top, &top));
+            defer com.release(top.?);
+            const lbl = uiaFind(ui, top.?, "main");
+            try testing.expect(lbl != null);
+            if (lbl) |l| com.release(l);
+        }
+    };
+    var job = Job{ .shell = shell, .top = w.hwnd };
+    try uiaOnWorker(&job);
+}
+
+fn vEnv(name: [*:0]const u16, buf: []u8) ?[]const u8 {
+    var wbuf: [300]u16 = undefined;
+    const n = GetEnvironmentVariableW(name, &wbuf, wbuf.len);
+    if (n == 0 or n >= wbuf.len) return null;
+    const len = std.unicode.utf16LeToUtf8(buf, wbuf[0..n]) catch return null;
+    return buf[0..len];
+}
+
+/// Does `<dir>\<name>` exist?
+fn vFileIn(dir: []const u8, name: []const u8) bool {
+    var path: [400]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "{s}\\{s}", .{ dir, name }) catch return false;
+    var wpath: [400]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, p) catch return false;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x80000000, 7, null, 3, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return false;
+    _ = CloseHandle(f);
+    return true;
+}
+
+/// Create `<dir>\<name>` holding `text`.
+fn vWriteIn(dir: []const u8, name: []const u8, text: []const u8) void {
+    var path: [400]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "{s}\\{s}", .{ dir, name }) catch return;
+    var wpath: [400]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&wpath, p) catch return;
+    wpath[n] = 0;
+    const f = CreateFileW(@ptrCast(&wpath), 0x40000000, 0, null, 2, 0x80, null);
+    if (f == null or @intFromPtr(f) == std.math.maxInt(usize)) return;
+    defer _ = CloseHandle(f);
+    var wrote: DWORD = 0;
+    _ = WriteFile(f, text.ptr, @intCast(text.len), &wrote, null);
+}
+
+// The window `tools/nvda/win32-nvda-check.sh` reads with a portable NVDA (U4, 01M9V871W): an island (a Card with a button and a checkbox) beside a native
+// radio group in a GroupBox. Held open until `<PRISM_NVDA_DIR>\stop` exists (or 4 minutes); nothing runs without the variable.
+test "nvda target: the window the NVDA drive reads, held open while PRISM_NVDA_DIR holds no stop file" {
+    var dir_buf: [300]u8 = undefined;
+    const dir = vEnv(std.unicode.utf8ToUtf16LeStringLiteral("PRISM_NVDA_DIR"), &dir_buf) orelse return error.SkipZigTest;
+    var fx = UiaFixture{ .card = undefined, .text = undefined, .save = undefined, .remember = undefined };
+    fx.init();
+    var sig = prism.Signal(usize).init(0);
+    var r0 = prism.RadioButton.init("Small", 0, &sig);
+    var r1 = prism.RadioButton.init("Large", 1, &sig);
+    var rkids = [_]*prism.Control{ &r0.control, &r1.control };
+    var rstack = prism.StackPanel.init(&rkids);
+    var gb = prism.GroupBox.init("Size", &rstack.control);
+    var kids = [_]*prism.Control{ &fx.card.control, &gb.control };
+    var root = prism.StackPanel.init(&kids);
+    var items = [_]*prism.Control{ &fx.save.control, &fx.remember.control };
+    var ring = prism.FocusRing.init(&items);
+    var w = try Window.open("prism nvda target", 520, 420);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&root.control);
+    w.setFocusRing(&ring);
+    w.sync();
+    vPump(200);
+    var hb: [64]u8 = undefined;
+    vWriteIn(dir, "target.txt", std.fmt.bufPrint(&hb, "{x}\n", .{@intFromPtr(w.hwnd)}) catch "");
+    const end = GetTickCount64() + 240_000;
+    while (GetTickCount64() < end and !vFileIn(dir, "stop")) vPump(100);
+}
+
 // `PRISM_W2_SHOT=<prefix>` saves the matrix under four looks as `<prefix><look>-A.bmp` / `-B.bmp`: what each native control painted for itself
 // (`vComposeClient`), for a person to look at when the docs table is refreshed. Nothing runs without the variable.
 test "W2 pictures: the control matrix under a dark theme, a light theme, the system theme and a style, saved when PRISM_W2_SHOT is set" {

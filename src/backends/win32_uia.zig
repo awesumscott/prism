@@ -11,7 +11,7 @@
 //! objects over the same `(island, key)`: each call resolves the node, asks the host to act on the live control (`Host.act`, which
 //! goes through `win32_uia_act`: prism's own cap-checked verbs and setters, never around them), and answers the outcome as an
 //! HRESULT (`E_ACCESSDENIED` for a cap not held, `UIA_E_ELEMENTNOTENABLED` for a disabled control, `UIA_E_NOTSUPPORTED` for
-//! nothing to do). Events are U4.
+//! nothing to do). Events (U4): while a client listens, `noteSync` rebuilds into a spare table, diffs it against the snapshot and raises focus, property and structure events (`win32_uia_map.raises` decides what; `UiaRaise*` carries it); with none listening a sync only marks the table stale.
 //!
 //! Threading: the island's thread is a COM STA (`win32_com.initializeApartment`) and the providers declare
 //! `ProviderOptions_UseComThreading`, so UI Automation calls arrive on that thread; prism is single-threaded and a call on an RPC
@@ -47,7 +47,14 @@ pub const Host = struct {
     act: *const fn (ctx: *anyopaque, key: u64, parent_key: u64, index: usize, req: Request) act.Outcome,
     /// Move keyboard focus to the control with node key `key`: the ring, and the island's HWND. False when it cannot take focus.
     focus: *const fn (ctx: *anyopaque, key: u64) bool,
+    /// Is any UI Automation client listening for events? The island rebuilds and diffs after a sync only while one is: a window nobody
+    /// listens to pays nothing per sync. A seam so a test can hold it false while a real client has handlers registered.
+    listening: *const fn () bool = clientsListening,
 };
+
+pub fn clientsListening() bool {
+    return com.UiaClientsAreListening() != 0;
+}
 
 /// What a pattern asks of a control (see `win32_uia_act`).
 pub const Request = union(enum) {
@@ -78,15 +85,24 @@ pub const Island = struct {
     hwnd: ?*anyopaque,
     host: Host,
     table: Table,
+    /// The table the next eager rebuild goes into; after the swap it holds the previous snapshot, which the events read their old values from.
+    spare: Table,
     built: bool = false,
     /// A sync ran since the last build: the next read rebuilds.
     dirty: bool = false,
+    /// A sync ran with no client listening, so `table` is not the tree as of the sync before: the first listening sync takes a fresh
+    /// baseline and raises nothing (a client hears changes from when it began listening, not the ones it missed).
+    silent: bool = false,
+    /// Raising is under way: a sync inside it only marks stale.
+    raising: bool = false,
+    /// Events raised so far (a counter for the tests).
+    raised: u32 = 0,
     /// The provider handed to `WM_GETOBJECT`, kept so `disconnect` can name it.
     root: ?*Provider = null,
 
     pub fn create(hwnd: ?*anyopaque, host: Host) ?*Island {
         const isl = gpa.create(Island) catch return null;
-        isl.* = .{ .hwnd = hwnd, .host = host, .table = Table.init(gpa) };
+        isl.* = .{ .hwnd = hwnd, .host = host, .table = Table.init(gpa), .spare = Table.init(gpa) };
         return isl;
     }
 
@@ -96,25 +112,110 @@ pub const Island = struct {
         if (!self.built or self.dirty) {
             self.built = self.host.build(self.host.ctx, &self.table);
             self.dirty = false;
+            self.silent = false;
             if (!self.built) return null;
         }
         return &self.table;
     }
 
     /// After each `sync`: a table that exists may be stale, so the next read rebuilds. Marking is free; the rebuild is paid only by a
-    /// read. (U3 adds the eager rebuild and snapshot diff for events, which is the part gated on `UiaClientsAreListening`.)
+    /// read, unless a client listens: then the island rebuilds now, diffs against the snapshot it had, and raises what changed.
     pub fn noteSync(self: *Island) void {
-        if (self.alive and self.built) self.dirty = true;
+        if (!self.alive) return;
+        if (self.built) self.dirty = true;
+        if (self.raising) return;
+        if (!self.host.listening()) {
+            self.silent = true;
+            return;
+        }
+        self.raiseChanges();
+    }
+
+    /// The root provider, made once and kept (the island's own reference, dropped by `disconnect`).
+    fn rootProvider(self: *Island) ?*Provider {
+        if (self.root == null) self.root = Provider.create(self, 0);
+        return self.root;
+    }
+
+    /// Rebuild into the spare table, diff it against the snapshot, make it the snapshot, and raise the events the diff implies (design
+    /// section 5: focus, property changes, structure changes). The first listening sync only takes the baseline.
+    fn raiseChanges(self: *Island) void {
+        if (!self.built or self.silent) {
+            self.dirty = true;
+            _ = self.current();
+            return;
+        }
+        self.raising = true;
+        _ = self.refs.fetchAdd(1, .monotonic); // a client's reaction to an event must not free the island under this walk
+        defer {
+            self.raising = false;
+            self.unref();
+        }
+        if (!self.host.build(self.host.ctx, &self.spare)) return; // `dirty` stays: the next read rebuilds
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var changes: std.ArrayList(prism.node_table.Change) = .empty;
+        prism.node_table.diff(a, &self.table, &self.spare, &changes) catch return;
+        std.mem.swap(Table, &self.table, &self.spare);
+        self.dirty = false;
+        if (changes.items.len == 0) return;
+        var rs: std.ArrayList(map.Raise) = .empty;
+        map.raises(a, &self.spare, &self.table, changes.items, &rs) catch return;
+        for (rs.items) |r| {
+            if (!self.alive) return;
+            self.raiseOne(r);
+        }
+    }
+
+    /// A provider for node `key` of the current snapshot (null: the island root), as a raise target. The reference is the caller's.
+    fn raiseTarget(self: *Island, key: ?u64) ?*Provider {
+        var k = key orelse 0;
+        if (self.table.first_root) |r| if (self.table.get(r).key == k) {
+            k = 0;
+        };
+        return Provider.create(self, k);
+    }
+
+    fn raiseOne(self: *Island, r: map.Raise) void {
+        switch (r) {
+            .focus => |key| {
+                const p = self.raiseTarget(key) orelse return;
+                defer _ = p.unref();
+                _ = com.UiaRaiseAutomationEvent(&p.simple, map.evt.focus_changed);
+            },
+            .automation => |e| {
+                const p = self.raiseTarget(e.key) orelse return;
+                defer _ = p.unref();
+                _ = com.UiaRaiseAutomationEvent(&p.simple, e.id);
+            },
+            .property => |pc| {
+                const p = self.raiseTarget(pc.key) orelse return;
+                defer _ = p.unref();
+                var old = eventVariant(pc.old);
+                var new = eventVariant(pc.new);
+                defer {
+                    clearVariant(&old);
+                    clearVariant(&new);
+                }
+                _ = com.UiaRaiseAutomationPropertyChangedEvent(&p.simple, pc.id, old, new);
+            },
+            .structure => |sc| {
+                const p = self.raiseTarget(sc.provider) orelse return;
+                defer _ = p.unref();
+                if (sc.child != 0) {
+                    const rid = runtimeId(sc.child);
+                    _ = com.UiaRaiseStructureChangedEvent(&p.simple, sc.kind, &rid, rid.len);
+                } else _ = com.UiaRaiseStructureChangedEvent(&p.simple, sc.kind, null, 0);
+            },
+        }
+        self.raised += 1;
     }
 
     /// `WM_GETOBJECT` (`UiaRootObjectId`): the root provider as `UiaReturnRawElementProvider` answers it.
     pub fn getObject(self: *Island, wparam: usize, lparam: isize) isize {
         if (!self.alive) return 0;
-        const root = self.root orelse blk: {
-            const p = Provider.create(self, 0) orelse return 0;
-            self.root = p; // the island's reference, dropped by `disconnect`
-            break :blk p;
-        };
+        const root = self.rootProvider() orelse return 0;
         return com.UiaReturnRawElementProvider(self.hwnd, wparam, lparam, &root.simple);
     }
 
@@ -130,6 +231,7 @@ pub const Island = struct {
             _ = r.unref();
         }
         self.table.deinit();
+        self.spare.deinit();
     }
 
     /// The owner lets go (after `disconnect`); the island is freed with the last provider.
@@ -317,6 +419,22 @@ const prop_is_offscreen = 30022;
 const prop_framework_id = 30024;
 const prop_position_in_set = 30152;
 const prop_size_of_set = 30153;
+
+/// An event value as a VARIANT; text is a BSTR the caller clears with `clearVariant`.
+fn eventVariant(v: map.EventValue) com.VARIANT {
+    return switch (v) {
+        .none => .{},
+        .int => |i| com.VARIANT.int(i),
+        .boolean => |b| com.VARIANT.boolean(b),
+        .real => |f| com.VARIANT.float(f),
+        .text => |t| stringProperty(t),
+    };
+}
+
+fn clearVariant(v: *com.VARIANT) void {
+    if (v.vt == com.VT_BSTR) com.freeBstr(v.data.bstr);
+    v.* = .{};
+}
 
 fn stringProperty(s: []const u8) com.VARIANT {
     if (s.len == 0) return .{};

@@ -418,6 +418,137 @@ pub fn properties(t: *const Table, e: Element, key_buf: *[8]u8) Properties {
     };
 }
 
+// ── events: the snapshot diff as UI Automation raises (U4) ────────────────────────────────────────────────
+
+/// `UIA_*PropertyId` and `UIA_*EventId` (UIAutomationClient.h) the island raises.
+pub const prop = struct {
+    pub const name: i32 = 30005;
+    pub const is_enabled: i32 = 30010;
+    pub const value: i32 = 30045;
+    pub const range_value: i32 = 30047;
+    pub const is_selected: i32 = 30079;
+    pub const expand_collapse_state: i32 = 30070;
+    pub const toggle_state: i32 = 30086;
+    pub const position_in_set: i32 = 30152;
+    pub const size_of_set: i32 = 30153;
+};
+pub const evt = struct {
+    pub const focus_changed: i32 = 20005;
+    pub const element_selected: i32 = 20012;
+};
+/// `StructureChangeType`.
+pub const structure = struct {
+    pub const child_added: i32 = 0;
+    pub const child_removed: i32 = 1;
+    pub const children_invalidated: i32 = 2;
+    pub const children_reordered: i32 = 5;
+};
+
+/// A property value as the event carries it; text lives in the arena the caller gave `raises`.
+pub const EventValue = union(enum) { none, int: i32, boolean: bool, real: f64, text: []const u8 };
+
+/// One thing to raise. Keys are node keys; a null provider key is the island's root (the parent of a node whose parent is gone, or of
+/// a root node).
+pub const Raise = union(enum) {
+    focus: u64,
+    property: struct { key: u64, id: i32, old: EventValue, new: EventValue },
+    automation: struct { key: u64, id: i32 },
+    /// `provider` is the element the event is raised on; `child` the added or removed node (0 for none).
+    structure: struct { provider: ?u64, kind: i32, child: u64 },
+};
+
+/// More structure changes than this are one `children_invalidated` on the root: a client refetches the subtree rather than being told
+/// each node (UI Automation's own guidance for bulk changes).
+pub const bulk_structure = 16;
+
+fn toggleValue(n: Node) EventValue {
+    return .{ .int = if (n.state.tree.checked) 1 else 0 };
+}
+
+fn expandValue(n: Node) EventValue {
+    return .{ .int = if (n.state.tree.expanded) |x| (if (x) @as(i32, 1) else 0) else 3 };
+}
+
+fn textValue(arena: std.mem.Allocator, n: Node) std.mem.Allocator.Error!EventValue {
+    var buf: [64]u8 = undefined;
+    return .{ .text = try arena.dupe(u8, valueText(n, &buf)) };
+}
+
+/// What to raise for the changes `nt.diff(old, new)` found, in order: focus, then each changed property as the pattern property the
+/// client reads it as (a toggle's checked state as ToggleState, a radio's as IsSelected, a ranged value as RangeValue and its text as
+/// Value), a selection that took as ElementSelected, then structure. `bounds` is not raised: nothing a screen reader speaks follows it.
+/// Text is copied into `arena`.
+pub fn raises(arena: std.mem.Allocator, old: *const Table, new: *const Table, changes: []const nt.Change, out: *std.ArrayList(Raise)) std.mem.Allocator.Error!void {
+    var structural: usize = 0;
+    for (changes) |ch| if (ch == .structure and ch.structure.kind != .reordered) {
+        structural += 1;
+    };
+    for (changes) |ch| switch (ch) {
+        .focus => |f| if (f.to) |to| try out.append(arena, .{ .focus = to }),
+        .property => |pc| {
+            const ni = new.find(pc.key) orelse continue;
+            const oi = old.find(pc.key) orelse continue;
+            const n = new.get(ni).*;
+            const o = old.get(oi).*;
+            if (n.synth != .none or n.tomb) continue;
+            switch (pc.prop) {
+                .name => try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.name, .old = .{ .text = try arena.dupe(u8, o.name) }, .new = .{ .text = try arena.dupe(u8, n.name) } } }),
+                .value => {
+                    const ps = patternsOf(new, ni);
+                    if (ps.contains(.range_value)) {
+                        if (rangeOf(n)) |r| try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.range_value, .old = .{ .real = if (rangeOf(o)) |ro| ro.value else r.value }, .new = .{ .real = r.value } } });
+                    } else if (ps.contains(.value)) {
+                        try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.value, .old = try textValue(arena, o), .new = try textValue(arena, n) } });
+                    }
+                },
+                .checked, .selected => {
+                    // a radio's checked state and any other item's selected state are one thing to a client: IsSelected
+                    if ((pc.prop == .checked) == (n.kind == .radio)) {
+                        const now = isSelected(n);
+                        try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.is_selected, .old = .{ .boolean = isSelected(o) }, .new = .{ .boolean = now } } });
+                        if (now) try out.append(arena, .{ .automation = .{ .key = pc.key, .id = evt.element_selected } });
+                    } else if (pc.prop == .checked and patternsOf(new, ni).contains(.toggle)) {
+                        try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.toggle_state, .old = toggleValue(o), .new = toggleValue(n) } });
+                    }
+                },
+                .expanded => if (n.state.tree.expanded != null) try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.expand_collapse_state, .old = expandValue(o), .new = expandValue(n) } }),
+                .enabled => try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.is_enabled, .old = .{ .boolean = !o.state.tree.disabled }, .new = .{ .boolean = !n.state.tree.disabled } } }),
+                .group => if (n.kind == .radio) {
+                    try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.position_in_set, .old = .{ .int = @intCast(o.group_pos) }, .new = .{ .int = @intCast(n.group_pos) } } });
+                    try out.append(arena, .{ .property = .{ .key = pc.key, .id = prop.size_of_set, .old = .{ .int = @intCast(o.group_size) }, .new = .{ .int = @intCast(n.group_size) } } });
+                },
+                .bounds => {},
+            }
+        },
+        .structure => |sc| {
+            if (sc.kind == .reordered) {
+                try out.append(arena, .{ .structure = .{ .provider = if (sc.key == 0) null else sc.key, .kind = structure.children_reordered, .child = 0 } });
+                continue;
+            }
+            if (structural > bulk_structure) continue; // one invalidation below
+            switch (sc.kind) {
+                .added => try out.append(arena, .{ .structure = .{ .provider = parentIn(new, new, sc.key), .kind = structure.child_added, .child = sc.key } }),
+                .removed => try out.append(arena, .{ .structure = .{ .provider = parentIn(old, new, sc.key), .kind = structure.child_removed, .child = sc.key } }),
+                .moved => {
+                    try out.append(arena, .{ .structure = .{ .provider = parentIn(old, new, sc.key), .kind = structure.child_removed, .child = sc.key } });
+                    try out.append(arena, .{ .structure = .{ .provider = parentIn(new, new, sc.key), .kind = structure.child_added, .child = sc.key } });
+                },
+                .reordered => unreachable,
+            }
+        },
+    };
+    if (structural > bulk_structure) try out.append(arena, .{ .structure = .{ .provider = null, .kind = structure.children_invalidated, .child = 0 } });
+}
+
+/// The key of node `key`'s parent in `from`, as long as that parent still exists in `live`; null (the island root) otherwise.
+fn parentIn(from: *const Table, live: *const Table, key: u64) ?u64 {
+    const i = from.find(key) orelse return null;
+    const p = from.get(i).parent orelse return null;
+    const pk = from.get(p).key;
+    if (live.find(pk) == null) return null;
+    return pk;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 const Control = prism.Control;
@@ -706,4 +837,164 @@ test "uia map: a Console and a Repl surface their scrollback as a read-only Valu
     con.appendLine("third");
     try build(&t, &root.control, &.{});
     try testing.expect(std.mem.find(u8, valueText(t.get(t.find(@intFromPtr(&con.control)).?).*, &vb), "third") != null);
+}
+
+fn diffOf(arena: std.mem.Allocator, old: *const Table, new: *const Table, out: *std.ArrayList(Raise)) !void {
+    var changes: std.ArrayList(nt.Change) = .empty;
+    defer changes.deinit(testing.allocator);
+    try nt.diff(testing.allocator, old, new, &changes);
+    try raises(arena, old, new, changes.items, out);
+}
+
+fn findProp(rs: []const Raise, key: u64, id: i32) ?@FieldType(Raise, "property") {
+    for (rs) |r| switch (r) {
+        .property => |p| if (p.key == key and p.id == id) return p,
+        else => {},
+    };
+    return null;
+}
+
+test "uia events: a toggle, an expand, a page, a selection and a ring move are the pattern properties and events a client follows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var chk = controls.Checkbox.init("Opt", false);
+    var inner = controls.TextBlock.init("inner");
+    var exp = controls.Expander.init("More", &inner.control);
+    var pager = controls.Pagination.init(5, 0);
+    pager.control.name = "Pages";
+    var list = try controls.List.init(a, &.{ "a", "b" });
+    var one = controls.Button.init("One", &.{.{ .verb = .invoke }});
+    var kids = [_]*Control{ &chk.control, &exp.control, &pager.control, &list.control, &one.control };
+    var root = controls.StackPanel.init(&kids);
+    var items = [_]*Control{ &chk.control, &one.control };
+    var ring = prism.FocusRing{ .items = &items };
+    var old = Table.init(testing.allocator);
+    defer old.deinit();
+    var new = Table.init(testing.allocator);
+    defer new.deinit();
+
+    old.begin(&ring);
+    prism.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &old);
+    try testing.expect(old.finish());
+
+    chk.set(true);
+    exp.toggle();
+    pager.setPage(3);
+    list.setSelected(1, false);
+    _ = ring.focus(&one.control);
+    new.begin(&ring);
+    prism.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &new);
+    try testing.expect(new.finish());
+
+    var rs: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs);
+
+    const tg = findProp(rs.items, @intFromPtr(&chk.control), prop.toggle_state).?;
+    try testing.expectEqual(EventValue{ .int = 0 }, tg.old);
+    try testing.expectEqual(EventValue{ .int = 1 }, tg.new);
+    const ex = findProp(rs.items, @intFromPtr(&exp.control), prop.expand_collapse_state).?;
+    try testing.expectEqual(EventValue{ .int = 0 }, ex.old);
+    try testing.expectEqual(EventValue{ .int = 1 }, ex.new);
+    const pg = findProp(rs.items, @intFromPtr(&pager.control), prop.range_value).?;
+    try testing.expectEqual(EventValue{ .real = 3 }, pg.new);
+    const row = @intFromPtr(&list.rows[1].control);
+    const sel = findProp(rs.items, row, prop.is_selected).?;
+    try testing.expectEqual(EventValue{ .boolean = true }, sel.new);
+    var selected_event = false;
+    var focus_to: ?u64 = null;
+    var added: ?u64 = null;
+    for (rs.items) |r| switch (r) {
+        .automation => |e| if (e.key == row and e.id == evt.element_selected) {
+            selected_event = true;
+        },
+        .focus => |k| focus_to = k,
+        .structure => |s| if (s.kind == structure.child_added) {
+            added = s.child;
+        },
+        else => {},
+    };
+    try testing.expect(selected_event);
+    try testing.expectEqual(@as(?u64, @intFromPtr(&one.control)), focus_to);
+    try testing.expectEqual(@as(?u64, @intFromPtr(&inner.control)), added); // the expander's content appears
+    try testing.expectEqual(@as(?u64, @intFromPtr(&exp.control)), blk: {
+        for (rs.items) |r| switch (r) {
+            .structure => |s| if (s.kind == structure.child_added) break :blk s.provider,
+            else => {},
+        };
+        break :blk null;
+    });
+
+    // nothing changed: nothing to raise
+    var again: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &new, &new, &again);
+    try testing.expectEqual(@as(usize, 0), again.items.len);
+}
+
+test "uia events: a text change raises Name and Value as text with the old and the new; bulk structure is one invalidation; a removed node's provider falls back to the root" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var one = controls.Button.init("One", &.{.{ .verb = .invoke }});
+    var lines: [20]controls.TextBlock = undefined;
+    var line_ptrs: [20]*Control = undefined;
+    for (&lines, 0..) |*l, i| {
+        l.* = controls.TextBlock.init("line");
+        line_ptrs[i] = &l.control;
+    }
+    var pad = controls.StackPanel.init(&line_ptrs);
+    var inner = controls.TextBlock.init("inner");
+    var exp = controls.Expander.init("More", &pad.control);
+    _ = &inner;
+    var kids = [_]*Control{ &one.control, &exp.control };
+    var root = controls.StackPanel.init(&kids);
+    var old = Table.init(testing.allocator);
+    defer old.deinit();
+    var new = Table.init(testing.allocator);
+    defer new.deinit();
+
+    old.begin(null);
+    prism.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &old);
+    try testing.expect(old.finish());
+    one.control.name = "Uno";
+    exp.toggle(); // twenty rows appear
+    new.begin(null);
+    prism.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &new);
+    try testing.expect(new.finish());
+
+    var rs: std.ArrayList(Raise) = .empty;
+    try diffOf(a, &old, &new, &rs);
+    const nm = findProp(rs.items, @intFromPtr(&one.control), prop.name).?;
+    try testing.expectEqualStrings("One", nm.old.text);
+    try testing.expectEqualStrings("Uno", nm.new.text);
+    var invalidated: usize = 0;
+    var added: usize = 0;
+    for (rs.items) |r| switch (r) {
+        .structure => |s| if (s.kind == structure.children_invalidated) {
+            invalidated += 1;
+        } else if (s.kind == structure.child_added) {
+            added += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), invalidated);
+    try testing.expectEqual(@as(usize, 0), added);
+
+    // the reverse: the rows go; with one row removed under a parent that stays, the parent is the provider
+    var rs2: std.ArrayList(Raise) = .empty;
+    exp.toggle();
+    old.deinit();
+    old = Table.init(testing.allocator);
+    old.begin(null);
+    prism.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &old);
+    try testing.expect(old.finish());
+    try diffOf(a, &new, &old, &rs2);
+    var inv2: usize = 0;
+    for (rs2.items) |r| switch (r) {
+        .structure => |s| if (s.kind == structure.children_invalidated) {
+            inv2 += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), inv2);
 }
