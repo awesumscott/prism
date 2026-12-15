@@ -1603,7 +1603,7 @@ pub fn paintControl(
     if (root.hasPaint()) {
         // Native root: paint its frame, THEN descend the MIXED subtree (a native container's cell or
         // native children each render independently — `paintNode`). The PURE seam ignores the backend
-        // policy entirely (S1 contract: dispatch on `hasPaint()` alone, no theme.pixel gate), so the walk
+        // policy entirely (S1 contract: no backend policy; a node paints iff `hasPaint()` and its paint engages), so the walk
         // runs in `.pure` mode — each node paints iff it `hasPaint()`, else its cells rasterize per-region.
         // The root's own rect is the initial clip.
         paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), pixelRectOf(root.rect), false);
@@ -1620,7 +1620,7 @@ fn pixelRectOf(r: core.Rect) PixelRect {
 }
 
 /// How the recursive walk decides a node's backend. `.pure` is the S1 seam — paint iff `hasPaint()`,
-/// ignoring the theme.pixel gate (the no-policy `paintControl` entry). `.policy` resolves the S7
+/// and engages (`paintEngages`), with no backend policy (the no-policy `paintControl` entry). `.policy` resolves the S7
 /// `BackendPolicy` against the theme per node (the `paintControlPolicy` entry); within a `.native`
 /// surface this still defers to `hasPaint()`, but a force-cell/cell-theme surface never reaches the
 /// recursion (it whole-flushes up front), so a `.policy` node here is always on a `.native` surface.
@@ -1628,10 +1628,11 @@ const Dispatch = union(enum) {
     pure,
     policy: BackendPolicy,
 
-    /// Does `node` paint natively under this dispatch + theme? `.pure` ⇒ purely `hasPaint()`. `.policy` ⇒
-    /// the resolved backend must be `.native` AND the node must `hasPaint()`.
+    /// Does `node` paint natively under this dispatch + theme? The node must `hasPaint()` AND its paint must
+    /// engage (`paintEngages`): a node whose body would no-op (pixel-less theme) takes the cell branch, so its
+    /// cells are flushed rather than left blank. `.policy` additionally needs the resolved backend `.native`.
     fn paintsNative(self: Dispatch, node: *const core.Control, theme: *const core.Theme) bool {
-        if (!node.hasPaint()) return false;
+        if (!node.hasPaint() or !node.paintEngages(theme)) return false;
         return switch (self) {
             .pure => true,
             .policy => |p| p.resolve(theme) == .native,
@@ -1671,11 +1672,10 @@ fn paintNode(
     const child_theme: *const core.Theme = if (scoped) |*t| t else theme;
 
     if (dispatch.paintsNative(node, theme)) {
-        // A set `style.bg` fills the node's rect before its paint body draws, but only when the body engages: a
-        // body that will not draw (`.pure` on a pixel-less theme) would leave the fill over cells a parent just
-        // flushed. A cell node needs no prefill: its `render` already put the bg in its cells
+        // A set `style.bg` fills the node's rect before its paint body draws (the body engages: `paintsNative`
+        // requires it). A cell node needs no prefill: its `render` already put the bg in its cells
         // (`Surface.fillDefaultBg`), and the flush below would overwrite one. Children get `theme` as given (never the node's styled one): no cascade; only a `scope_theme` node swaps it.
-        if (node.style.bg) |bg| if (node.paintEngages(theme)) ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
+        if (node.style.bg) |bg| ps.fillRect(node_clip, ps.theme.resolveCell(bg, true));
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.initCut(ps, node_clip, node_outer);
@@ -2724,7 +2724,7 @@ test "paintControl: a control WITH paint() is dispatched to paint (not the CellA
     var stub = PaintStub.init();
     stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 }); // arranged PIXEL rect
 
-    paintControl(&stub.control, &ps, core.default_theme, &adapter);
+    paintControl(&stub.control, &ps, &s7_native_theme, &adapter);
 
     // paint() ran; the CELL render body was NOT reached via this path.
     try std.testing.expect(stub.painted);
@@ -3551,7 +3551,7 @@ test "paintNode (a): native frame containing a CELL leaf — frame native AND th
     // Caller contract: render the cell tree into the adapter first (the leaf writes its 'h' cell).
     leaf.control.render(&adapter.surface);
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted); // the frame painted natively
     const accent = default_pixel_theme.color(.accent);
@@ -3581,7 +3581,7 @@ test "paintNode (b): native frame with a NATIVE child — both native, child cli
     var frame = FrameStub.init(&kids);
     frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted);
     try std.testing.expect(child.painted); // the native child painted directly to pixels
@@ -3608,7 +3608,7 @@ test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to t
     var frame = FrameStub.init(&kids);
     frame.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 16 };
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     const danger = default_pixel_theme.color(.danger);
     try std.testing.expectEqual(danger, ps.get(15, 15)); // inside the parent → painted
@@ -3669,7 +3669,7 @@ test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
     // Up-front cell render (the middle node's 'h' cell).
     middle.control.render(&adapter.surface);
 
-    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+    paintControl(&frame.control, &ps, &s7_native_theme, &adapter);
 
     try std.testing.expect(frame.painted);
     try std.testing.expect(gchild.painted);
@@ -3737,7 +3737,7 @@ test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat fl
     // Up-front render both leaves into the recursion adapter, then dispatch (paintless root ⇒ whole flush).
     l0.control.render(&adapter_rec.surface);
     l1.control.render(&adapter_rec.surface);
-    paintControl(&proot.control, &ps_rec, core.default_theme, &adapter_rec);
+    paintControl(&proot.control, &ps_rec, &s7_native_theme, &adapter_rec);
 
     // Byte-identical buffers.
     try std.testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
@@ -4377,7 +4377,7 @@ test "paintNode: the style.bg prefill is skipped when the paint body will not en
     const mark: Rgba = 0xFF123456; // stands for cells a parent just flushed
     for (ps.pixels[0 .. 20 * 20]) |*px| px.* = mark;
     paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
-    try std.testing.expectEqual(mark, ps.get(2, 2));
+    try std.testing.expect(ps.get(2, 2) != ps.theme.resolveCell(.blue, true)); // never prefilled: the node took the cell branch
     // the same node on a pixel theme still prefills (the existing behaviour)
     theme.pixel = .{};
     paintNode(&node, &ps, &theme, &adapter, .pure, pixelRectOf(node.rect), pixelRectOf(node.rect), false);
@@ -4418,6 +4418,28 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     paintControl(&container, &ps, &theme, &adapter);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
     try std.testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
+}
+
+test "paintNode: a paint node whose paint will not engage (pixel-less theme) takes the cell branch in every dispatch mode" {
+    const restore = core.glyphs.force(.unicode);
+    defer restore.restore();
+    const theme = core.Theme{ .bg = .black, .fg = .green, .accent = .yellow, .danger = .red, .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black };
+    const modes = [_]Dispatch{ .pure, .{ .policy = .{ .override = .native } }, .{ .policy = .{} } };
+    for (modes) |mode| {
+        var ps = try PixelSurface.init(std.testing.allocator, 24, 24);
+        defer ps.deinit(std.testing.allocator);
+        ps.theme = &default_pixel_theme;
+        var adapter = try CellAdapter.init(std.testing.allocator, &ps);
+        defer adapter.deinit(std.testing.allocator);
+        var kids = [_]*core.Control{};
+        var frame = FrameStub.init(&kids);
+        frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
+        // The node's own cells (what its render wrote): a glyph at cell (1,1).
+        adapter.surface.putCluster(1, 1, "h", 1, .default, .default);
+        paintNode(&frame.control, &ps, &theme, &adapter, mode, pixelRectOf(frame.control.rect), pixelRectOf(frame.control.rect), false);
+        try std.testing.expect(!frame.painted); // the paint body never ran
+        try std.testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8)); // its cells were flushed, not left blank
+    }
 }
 
 test "paintNode: a semantic stub child with a rect is never flushed or painted over its native parent (01M9STC93)" {
