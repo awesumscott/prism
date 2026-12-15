@@ -135,11 +135,8 @@ const known_gaps = [_]Gap{
     .{ .name = "ProgressBar", .why = "cell and pixel fill/frame ink not fg" },
     .{ .name = "Spinner", .why = "pixel glyph ink not fg" },
     .{ .name = "Separator", .why = "line ink from border, not fg" },
-    .{ .name = "List", .why = "cell row ink left default, not fg" },
     .{ .name = "Slider", .why = "track/thumb ink not fg" },
     .{ .name = "ScrollBar", .why = "pixel track/thumb ink not fg" },
-    .{ .name = "TreeView", .why = "cell and pixel row ink not fg" },
-    .{ .name = "TableView", .why = "cell and pixel row ink not fg" },
     .{ .name = "Image", .why = "alt text cell ink and pixel bg not styled" },
     .{ .name = "ToolBar", .why = "container: children keep their own ink; pixel neither channel" },
     .{ .name = "Rebar", .why = "container: children keep their own ink; cell fg not shown" },
@@ -236,13 +233,13 @@ test "style census: fg and bg are visible in cell render and pixel paint" {
     var sv_child = TextBlock.init("scroll");
     var sv = ScrollViewer.init(aa, &sv_child.control);
     try expectSeen("ScrollViewer", try census(&sv.control, 12, 3, 120, 70));
-    var roots = [_]TreeNode{.{ .label = "root" }};
+    var roots = [_]TreeNode{ .{ .label = "root" }, .{ .label = "next" } }; // the cursor row inks the accent; row 2 is plain
     var tree = try TreeView.init(aa, &roots);
-    try expectSeen("TreeView", try census(&tree.control, 12, 3, 120, 70));
+    try expectSeen("TreeView", try census(&tree.control, 12, 3, 120, 90));
     const cols = [_]Column{.{ .title = "a", .width = 6 }};
     const trow = [_][]const u8{"x"};
-    var table = try TableView.init(aa, &cols, &.{&trow});
-    try expectSeen("TableView", try census(&table.control, 12, 3, 120, 70));
+    var table = try TableView.init(aa, &cols, &.{ &trow, &trow }); // row 0 is the cursor row (accent); row 1 is plain
+    try expectSeen("TableView", try census(&table.control, 12, 3, 120, 90));
     var nud = try NumericUpDown.initRange(0, 10, 1, 3);
     try expectSeen("NumericUpDown", try census(&nud.control, 8, 1, 100, 24));
     var img = Image.initSized("alt", 4, 2);
