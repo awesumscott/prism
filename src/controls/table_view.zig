@@ -83,7 +83,14 @@ pub const CellButton = struct {
 /// CONTROL column (`buttons` non-null, one entry per data row, parallel to `rows`) hosts an interactive
 /// `Button` per row instead of text — participating in hit-testing, the cell cursor (Enter activates),
 /// native paint, and the semantic projection (the cell is an actionable `.button` child, not chrome).
-pub const Column = struct { title: []const u8, width: u16, buttons: ?[]const CellButton = null };
+pub const Column = struct {
+    title: []const u8,
+    width: u16,
+    buttons: ?[]const CellButton = null,
+    /// This column's data cells (not its header: that is `TableView.header_style`), laid over the table's own style
+    /// and under `TableView.row_style`.
+    style: core.Style = .{},
+};
 
 /// A row position in DISPLAY order — the order the user sees, the cursor moves in, and the native
 /// SysListView32 reports (`nmlv.iItem`). Under an active sort it is NOT a `rows` index; `sortedRow`
@@ -131,6 +138,13 @@ pub const TableView = struct {
     copy: Copy = .selection,
     /// Told what the clipboard answered, after a copy that offered text (an app words "copied" for `.ok`, "sent" for `.sent`).
     on_copied: ?OnCopied = null,
+    /// The header row, laid over the table's own style (`Control.style`). Unset: the header keeps its accent ink and the
+    /// table's surface.
+    header_style: core.Style = .{},
+    /// Row `row`'s style, laid over `Column.style` over the table's own (a cell resolves row over column over table).
+    /// null: no per-row style. Asked only for rows being drawn; `ctx` is `control.ctx`. The selection rule
+    /// (`rowCue`) stays above all three.
+    row_style: ?*const fn (table: *const TableView, row: DataRow, ctx: ?*anyopaque) core.Style = null,
     /// The row window over DISPLAY rows: `win.top` is the first visible data row (the header row is always
     /// rendered above the viewport; kept in sync with `row_cursor` so the cursor stays visible), `[win.lo,
     /// win.hi)` the display rows arranged at a real rect (every other row's rect is empty, so a row scrolled
@@ -847,12 +861,21 @@ pub const TableView = struct {
         return di;
     }
 
+    /// The style of the data cell (`row`, column `ci`): row over column over the table's own, in that fixed order.
+    fn cellStyle(self: *const TableView, row: DataRow, ci: usize) core.Style {
+        const col = if (ci < self.columns.len) self.columns[ci].style else core.Style{};
+        const under = col.over(self.control.style);
+        const f = self.row_style orelse return under;
+        return f(self, row, self.control.ctx).over(under);
+    }
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TableView = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const accent = s.theme.color(.accent);
-        const fg = s.theme.color(.fg);
+        const hdr_theme = self.header_style.themed(s.theme);
+        const hdr_ink: Color = self.header_style.fg orelse hdr_theme.accent;
+        const accent = hdr_theme.accent;
         // The grid's focus cue: a FOCUSED table fills the cursor row with the accent (bg ink over it); an
         // unfocused one keeps the selection visible as accent ink only (01M8Y11TZ). The conjunction, not the
         // raw bit, so a backgrounded window drops the cue (focus-model.md).
@@ -863,10 +886,11 @@ pub const TableView = struct {
             const cx = r.x +| self.colStart(ci);
             if (cx >= end) break;
             const cend = @min(end, cx +| col.width);
-            const after_title = render.drawText(s, cx, r.y, cend, col.title, accent);
+            const after_title = render.drawText(s, cx, r.y, cend, col.title, hdr_ink);
             const ind = self.sortIndicator(ci);
-            if (ind.len > 0) _ = render.drawText(s, after_title, r.y, cend, ind, accent);
+            if (ind.len > 0) _ = render.drawText(s, after_title, r.y, cend, ind, hdr_ink);
         }
+        if (self.header_style.bg) |bg| s.fillDefaultBg(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, bg);
         // data rows — virtualization: exactly `[win.top, win.top + viewport)`. Row di maps to screen
         // y = r.y + 1 + (di - win.top); the header occupies r.y.
         if (r.h < 2) return; // no room for data rows (only the header fits or less)
@@ -882,8 +906,10 @@ pub const TableView = struct {
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
             const cue = c.rowCue(d == self.row_cursor, s.host_focused);
-            const row_col: Color = if (cue == .plain) fg else accent; // tintRow recolours the focused cell span
             for (self.columns, 0..) |col, ci| {
+                const st = self.cellStyle(ri, ci);
+                const cell_theme = st.themed(s.theme);
+                const row_col: Color = if (cue == .plain) cell_theme.fg else accent; // the focused cell span is recoloured below
                 const cx = r.x +| self.colStart(ci);
                 if (cx >= end) break;
                 // A CONTROL-column cell renders the embedded Button's own cell chrome ("[ label ]",
@@ -895,13 +921,14 @@ pub const TableView = struct {
                 // `refreshCellFocus` at cursor-move (01M0DSSXS) — render-independent, so a semantic publish
                 // firing before this render still sees the current cursor's cell — never written here.
                 if (self.cellButton(ri, ci)) |cell| {
-                    cell.render(s);
+                    cell.renderAs(s, st);
                     continue;
                 }
                 const cend = @min(end, cx +| col.width);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 _ = render.drawText(s, cx, y, cend, text, row_col);
-                render.tintRow(s, cx, @min(end, cx +| col.width +| self.gutter), y, cue);
+                if (st.bg) |bg| s.fillDefaultBg(.{ .x = cx, .y = y, .w = cend - cx, .h = 1 }, bg);
+                if (cue == .selected_focused) render.tintSpan(s, cx, @min(end, cx +| col.width +| self.gutter), y, cell_theme.bg, accent);
             }
         }
     }
@@ -923,7 +950,8 @@ pub const TableView = struct {
         const m = pc.m;
         const r = pc.r;
 
-        const accent_fg = painter.ink(theme, .accent);
+        const hdr_theme = self.header_style.themed(theme);
+        const accent_fg = if (self.header_style.fg != null) painter.ink(&hdr_theme, .fg) else painter.ink(theme, .accent);
         // Focused: the cursor row is an accent-filled band. Unfocused: the selection stays visible as accent
         // ink over the plain bg, no fill (01M8Y11TZ).
         const divider = painter.ink(theme, .border);
@@ -956,7 +984,7 @@ pub const TableView = struct {
         const hdr_y = inner.y;
         if (hdr_y +| row_h <= inner_bottom) {
             const hdr = PixelRect{ .x = x0, .y = hdr_y, .w = inner_right -| x0, .h = row_h };
-            const hdr_face = painter.fill(theme, .border);
+            const hdr_face = if (self.header_style.bg != null) painter.fill(&hdr_theme, .bg) else painter.fill(theme, .border);
             painter.fillRect(hdr, hdr_face);
             painter.bevelFrame(hdr, lit_c, dark_c, m.bevel_width);
             for (self.columns, 0..) |col, ci| {
@@ -980,7 +1008,8 @@ pub const TableView = struct {
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
             const cue = c.rowCue(d == self.row_cursor, painter.ps.host_focused);
-            painter.rowBand(theme, .{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h }, cue);
+            const row_band = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h };
+            painter.rowBand(theme, row_band, cue);
             for (self.columns, 0..) |col, ci| {
                 const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
                 if (cx >= inner_right) break;
@@ -999,13 +1028,19 @@ pub const TableView = struct {
                         .w = @intCast(@min(bw, std.math.maxInt(u16))),
                         .h = @intCast(@min(row_h, std.math.maxInt(u16))),
                     };
-                    cell.paint(painter_opaque, cell_rect, theme);
+                    cell.paintAs(painter_opaque, cell_rect, theme, self.cellStyle(ri, ci));
                     continue;
                 }
                 // 1px divider just before this column (skip the first).
                 if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = row_h }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
-                painter.rowText(theme, cx, ty +| tdy, text, cue);
+                const st = self.cellStyle(ri, ci);
+                const cell_theme = st.themed(theme);
+                if (cue != .selected_focused and st.bg != null) {
+                    const cw_px = @min(@as(u32, col.width) *| cw, inner_right -| cx);
+                    painter.fillRect(.{ .x = cx, .y = ty, .w = cw_px, .h = row_h }, painter.fill(&cell_theme, .bg));
+                }
+                painter.rowText(&cell_theme, cx, ty +| tdy, text, cue);
             }
         }
     }
@@ -2930,4 +2965,105 @@ test "TableView: Home/End/PgUp/PgDn move the row cursor (a page is the viewport 
     try testing.expect(tbl.control.keystroke(Keystroke.key(.page_down)));
     try testing.expectEqual(DisplayRow.at(8), tbl.row_cursor);
     try testing.expect(tbl.win.top > 0); // the cursor was followed
+}
+
+/// The y span (min, max inclusive) of pixels equal to `c`, or null when none.
+fn pxSpan(ps: *const PixelSurface, c: Rgba) ?[2]u32 {
+    var lo: ?u32 = null;
+    var hi: u32 = 0;
+    var y: u32 = 0;
+    while (y < ps.height) : (y += 1) {
+        var x: u32 = 0;
+        while (x < ps.width) : (x += 1) {
+            if (ps.get(x, y) == c) {
+                if (lo == null) lo = y;
+                hi = y;
+            }
+        }
+    }
+    return if (lo) |l| .{ l, hi } else null;
+}
+
+fn rowTwoMagenta(_: *const TableView, row: DataRow, _: ?*anyopaque) core.Style {
+    return if (row.index() == 1) .{ .fg = .magenta } else .{};
+}
+
+fn tableCells(tbl: *TableView) !Surface {
+    _ = tbl.control.measure(.{ .w = 16, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 4 });
+    var s = try Surface.init(testing.allocator, 16, 4);
+    tbl.control.render(&s);
+    return s;
+}
+
+test "TableView style: Column.style colours that column's cells and no header" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5, .style = .{ .fg = .red } } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    var s = try tableCells(&tbl);
+    defer s.deinit(testing.allocator);
+    const x1: u16 = @intCast(tbl.colStart(1));
+    for ([_]u16{ 2, 3 }) |y| { // plain rows (row 0 is the cursor row)
+        try testing.expectEqual(Color.red, s.at(x1, y).fg);
+        try testing.expect(s.at(0, y).fg != Color.red);
+    }
+    try testing.expect(s.at(x1, 0).fg != Color.red); // the header
+    try testing.expect(s.at(0, 0).fg != Color.red);
+}
+
+test "TableView style: a cell resolves row over column over table; the selected row keeps the selection rule" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6, .style = .{ .fg = .red } }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    tbl.control.style = .{ .fg = .blue };
+    tbl.row_style = rowTwoMagenta;
+    var s = try tableCells(&tbl);
+    defer s.deinit(testing.allocator);
+    const x1: u16 = @intCast(tbl.colStart(1));
+    try testing.expectEqual(Color.magenta, s.at(0, 2).fg); // row over column
+    try testing.expectEqual(Color.magenta, s.at(x1, 2).fg); // row over table
+    try testing.expectEqual(Color.red, s.at(0, 3).fg); // column over table
+    try testing.expectEqual(Color.blue, s.at(x1, 3).fg); // table alone
+    // row 0 is the cursor row: accent ink whatever its column style says
+    try testing.expectEqual(s.theme.color(.accent), s.at(0, 1).fg);
+}
+
+test "TableView style: header_style inks and fills the header only" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    const rows = [_][]const []const u8{ &.{"alpha"}, &.{"beta"} };
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    tbl.header_style = .{ .fg = .magenta, .bg = .cyan };
+    var s = try tableCells(&tbl);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(Color.magenta, s.at(0, 0).fg);
+    try testing.expectEqual(Color.cyan, s.at(0, 0).bg);
+    try testing.expect(s.at(0, 2).fg != Color.magenta);
+    try testing.expect(s.at(0, 2).bg != Color.cyan);
+}
+
+test "TableView style: pixels: row over column over table, header_style on the header only" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6, .style = .{ .fg = .red } }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    tbl.row_style = rowTwoMagenta;
+    tbl.header_style = .{ .fg = .white };
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 120 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    tbl.control.paint(&painter, tbl.control.rect, &pxt.native_theme);
+    const lh: u32 = ps.metrics.line_height;
+    const hdr = pxSpan(&ps, pxt.rgbaOf(.white, false)).?;
+    const red = pxSpan(&ps, pxt.rgbaOf(.red, false)).?;
+    const row = pxSpan(&ps, pxt.rgbaOf(.magenta, false)).?;
+    try testing.expect(red[0] > hdr[1] and row[0] > hdr[1]); // header above every data row
+    try testing.expect(row[1] - row[0] >= lh / 2); // row 1 drew its colour
 }
